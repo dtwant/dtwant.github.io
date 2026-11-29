@@ -119,6 +119,10 @@ import { ACTION_LOG_SNAPSHOT } from '/js/ritual-action-data.mjs';
   let activeDate = '';
   let todayDate = localToday();
   let todaySegment = 'all';
+  // Open/closed state of TODAY <details> toggles, keyed by data-rg-details-key.
+  // renderToday() rebuilds innerHTML, so without this every status change
+  // snapped all toggles shut. Keys survive rebuilds for the whole session.
+  const todayOpenDetails = new Set();
   let gridFilter = 'all';
   let manageFilter = 'all';
   let manageQuery = '';
@@ -661,20 +665,26 @@ import { ACTION_LOG_SNAPSHOT } from '/js/ritual-action-data.mjs';
     return `<div class="rg-detail-row"><div class="rg-detail-label">${escapeHtml(name)}${hasMemo(memo) ? '<span class="rg-detail-note">  • メモあり</span>' : ''}</div>${statusCellHtml(day, columnId, value).replace('<td ', '<div ').replace('</td>', '</div>')}</div>`;
   }
 
+  function updateDateDetailSummary() {
+    if (!els.detailSummary || !activeDate) return;
+    const counts = dayCounts(activeDate);
+    els.detailSummary.textContent = counts.total
+      ? STATUS_ORDER.filter((value) => counts[value]).map((value) => `${STATUS_GLYPHS[value]} ${counts[value]}`).join(' · ') + ` — 合計 ${counts.total}件`
+      : 'この日の記録はまだありません';
+  }
+
   function renderDateDetail() {
     if (!els.detailList || !activeDate) return;
-    const counts = dayCounts(activeDate);
-    if (els.detailSummary) {
-      els.detailSummary.textContent = counts.total
-        ? STATUS_ORDER.filter((value) => counts[value]).map((value) => `${STATUS_GLYPHS[value]} ${counts[value]}`).join(' · ') + ` — 合計 ${counts.total}件`
-        : 'この日の記録はまだありません';
-    }
+    updateDateDetailSummary();
     const tasks = sortedTasks({ includeArchived: true }).filter((task) => taskActiveOn(task, activeDate) || Boolean(recordFor(activeDate, task.id)));
     els.detailList.innerHTML = tasks.map((task) => detailRowHtml(activeDate, task.id, task.name)).join('');
     els.detailList.querySelectorAll('[data-rg-status-cell]').forEach(bindStatusCell);
   }
 
-  function updateDetailIfOpen() { if (els.dateDialog?.open) renderDateDetail(); }
+  // Status changes inside the date sheet are already applied to the cell in
+  // place by updateStatus(); only the summary line needs refreshing. A full
+  // renderDateDetail() here rebuilt the whole sheet on every tap.
+  function updateDetailIfOpen() { if (els.dateDialog?.open) updateDateDetailSummary(); }
 
   /* ---------- memo ---------- */
   function openMemo(day, columnId, source) {
@@ -823,11 +833,15 @@ import { ACTION_LOG_SNAPSHOT } from '/js/ritual-action-data.mjs';
     if (task.cadence === 'interval') meta.push(`${task.intervalDays}日ごと`);
     if (task.cadence === 'weekly') meta.push((task.weekdays || []).map((d) => WEEKDAYS[d]).join('・'));
     const buttons = ['knife', 'peach', 'heart'].map((value) => `<button type="button" class="rg-rec-btn ${current === value ? 'is-active' : ''}" data-rg-record data-rg-task="${escapeHtml(task.id)}" data-rg-value="${value}" aria-pressed="${current === value}" aria-label="${escapeHtml(task.name)}を${STATUS_LABELS[value]}で記録">${STATUS_GLYPHS[value]}</button>`).join('');
-    return `<div class="rg-trow" data-cat="${task.category}"><span class="rg-trow-dot" style="background:${escapeHtml(task.color)}"></span><div class="rg-trow-info"><span class="rg-trow-name">${escapeHtml(task.name)}</span><span class="rg-trow-meta">${meta.join(' · ')}</span></div><div class="rg-trow-btns">${buttons}</div></div>`;
+    return `<div class="rg-trow" data-cat="${task.category}" data-rg-today-row="${escapeHtml(task.id)}"><span class="rg-trow-dot" style="background:${escapeHtml(task.color)}"></span><div class="rg-trow-info"><span class="rg-trow-name">${escapeHtml(task.name)}</span><span class="rg-trow-meta">${meta.join(' · ')}</span></div><div class="rg-trow-btns">${buttons}</div></div>`;
   }
 
   function renderToday() {
     if (!els.todayTelemetry || !els.todayMain) return;
+    // Snapshot toggle + scroll state before the rebuild so a status change
+    // does not close sections the user opened or jump the page.
+    const prevScrollY = els.todayMain.innerHTML ? window.scrollY : null;
+    els.todayMain.querySelectorAll('details[open][data-rg-details-key]').forEach((details) => todayOpenDetails.add(details.dataset.rgDetailsKey));
     const day = todayDate;
     const isToday = day === localToday();
     const index = buildDoneIndex();
@@ -864,7 +878,8 @@ import { ACTION_LOG_SNAPSHOT } from '/js/ritual-action-data.mjs';
       if (!items.length) return '';
       const rows = items.map(([task, info]) => todayRowHtml(task, info, day)).join('');
       if (open) return `<div class="rg-tsec ${cls}"><h3 class="rg-tsec-title">${title}<span>${items.length}</span></h3><div class="rg-tlist">${rows}</div></div>`;
-      return `<details class="rg-tsec ${cls}"><summary class="rg-tsec-title">${title}<span>${items.length}</span></summary><div class="rg-tlist">${rows}</div></details>`;
+      const detailsKey = `sec:${title}`;
+      return `<details class="rg-tsec ${cls}" data-rg-details-key="${escapeHtml(detailsKey)}" ${todayOpenDetails.has(detailsKey) ? 'open' : ''}><summary class="rg-tsec-title">${title}<span>${items.length}</span></summary><div class="rg-tlist">${rows}</div></details>`;
     };
     const groupedSection = (title, items) => {
       if (!items.length) return '';
@@ -875,7 +890,7 @@ import { ACTION_LOG_SNAPSHOT } from '/js/ritual-action-data.mjs';
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(item);
       });
-      const inner = [...groups.entries()].map(([key, group]) => `<details class="rg-tgroup"><summary>${escapeHtml(key)}<span>${group.length}</span></summary><div class="rg-tlist">${group.map(([task, info]) => todayRowHtml(task, info, day)).join('')}</div></details>`).join('');
+      const inner = [...groups.entries()].map(([key, group]) => { const detailsKey = `grp:${title}:${key}`; return `<details class="rg-tgroup" data-rg-details-key="${escapeHtml(detailsKey)}" ${todayOpenDetails.has(detailsKey) ? 'open' : ''}><summary>${escapeHtml(key)}<span>${group.length}</span></summary><div class="rg-tlist">${group.map(([task, info]) => todayRowHtml(task, info, day)).join('')}</div></details>`; }).join('');
       return `<div class="rg-tsec"><h3 class="rg-tsec-title">${title}<span>${items.length}</span></h3>${inner}</div>`;
     };
     const chips = [['all', 'すべて'], ['animal', '生き物'], ['house', '家事']].map(([value, label]) => `<button type="button" class="rg-chip ${todaySegment === value ? 'is-active' : ''}" data-rg-today-segment="${value}" data-rg-four-edge>${label}</button>`).join('');
@@ -887,6 +902,22 @@ import { ACTION_LOG_SNAPSHOT } from '/js/ritual-action-data.mjs';
       ${section('いつでも', buckets.adhoc.filter(inSegment), { open: false })}
       ${section('完了済み', buckets.done.filter(inSegment), { open: false, cls: 'is-done' })}
       ${!denom && !buckets.adhoc.filter(inSegment).length ? '<p class="rg-today-empty">この日の期限タスクはありません。</p>' : ''}`;
+    if (prevScrollY !== null && Math.abs(window.scrollY - prevScrollY) > 1) window.scrollTo(0, prevScrollY);
+  }
+
+  // Person-only switch (knife <-> peach <-> heart) keeps the row in the same
+  // bucket, so update just the row's buttons and the telemetry counts in
+  // place instead of rebuilding the whole TODAY list.
+  function updateTodayTelemetryCounts(day) {
+    if (!els.todayTelemetry) return;
+    const counts = dayCounts(day);
+    const countsEl = els.todayTelemetry.querySelector('.rg-tele-counts');
+    if (countsEl) countsEl.innerHTML = STATUS_ORDER.map((value) => `<span class="rg-tele-count rg-sum-${value}-text">${STATUS_GLYPHS[value]} ${counts[value]}</span>`).join('');
+    const barEl = els.todayTelemetry.querySelector('.rg-tele-bar');
+    if (barEl) {
+      const total = Math.max(1, counts.total);
+      barEl.innerHTML = STATUS_ORDER.filter((value) => counts[value]).map((value) => `<i class="rg-sum-seg rg-sum-${value}" style="width:${(counts[value] / total) * 100}%"></i>`).join('') || '<i class="rg-sum-seg rg-sum-none" style="width:100%"></i>';
+    }
   }
 
   /* ---------- PULSE ---------- */
@@ -1110,6 +1141,14 @@ import { ACTION_LOG_SNAPSHOT } from '/js/ritual-action-data.mjs';
   function restoreBackup() { const raw = localStorage.getItem(IMPORT_BACKUP_KEY); if (!raw) { showToast('直前のバックアップはありません。'); return; } openConfirm('直前のバックアップを復元', '現在の状態を、最後のJSON読み込み直前へ戻します。', () => { try { state = normalizeState(JSON.parse(raw)); state.updatedAt = timestamp(); persistLocal(); renderAll(); showToast('バックアップを復元しました。'); } catch (_) { showToast('バックアップを復元できませんでした。'); } }); }
 
   /* ---------- events ---------- */
+  // Track TODAY toggle state as the user opens/closes sections, so rebuilds
+  // (status changes, sync, segment switches) restore it instead of resetting.
+  root.addEventListener('toggle', (event) => {
+    const details = event.target;
+    const key = details?.dataset?.rgDetailsKey;
+    if (!key) return;
+    if (details.open) todayOpenDetails.add(key); else todayOpenDetails.delete(key);
+  }, true);
   root.addEventListener('click', (event) => {
     const tab = event.target.closest('[data-rg-tab]'); if (tab) { setView(tab.dataset.rgTab); return; }
     const close = event.target.closest('[data-rg-dialog-close]'); if (close) { closeDialog(close.closest('dialog')); return; }
@@ -1117,7 +1156,25 @@ import { ACTION_LOG_SNAPSHOT } from '/js/ritual-action-data.mjs';
     const recBtn = event.target.closest('[data-rg-record]'); if (recBtn) {
       const taskId = recBtn.dataset.rgTask; const value = recBtn.dataset.rgValue;
       const current = recordFor(todayDate, taskId)?.value || '';
-      if (setRecordValue(todayDate, taskId, current === value ? '' : value)) { renderToday(); refreshSummaryCell(todayDate); showToast(current === value ? '記録を取り消しました。' : '記録しました。'); }
+      const next = current === value ? '' : value;
+      if (!setRecordValue(todayDate, taskId, next)) return;
+      refreshSummaryCell(todayDate);
+      if (current && next) {
+        // Only the person changed; the row stays in 完了済み. Update it in
+        // place so no section is rebuilt and no toggle closes.
+        const row = els.todayMain?.querySelector(`[data-rg-today-row="${window.CSS?.escape ? CSS.escape(taskId) : taskId}"]`);
+        if (row) {
+          row.querySelectorAll('[data-rg-record]').forEach((btn) => {
+            const isActive = btn.dataset.rgValue === next;
+            btn.classList.toggle('is-active', isActive);
+            btn.setAttribute('aria-pressed', String(isActive));
+          });
+          updateTodayTelemetryCounts(todayDate);
+          showToast('記録しました。');
+          return;
+        }
+      }
+      renderToday(); showToast(next ? '記録しました。' : '記録を取り消しました。');
       return;
     }
     const todayNav = event.target.closest('[data-rg-today-nav]'); if (todayNav) {
