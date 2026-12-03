@@ -199,6 +199,34 @@
   
   <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&display=swap" rel="stylesheet">
 
+<script>
+  
+  
+  
+  document.addEventListener('DOMContentLoaded', function () {
+    if (window.location.pathname !== '/' && window.location.pathname !== '/index.html') return;
+    var headings = document.querySelectorAll('h1');
+    var target = null;
+    for (var i = 0; i < headings.length; i++) {
+      if ((headings[i].textContent || '').trim() === 'dt') { target = headings[i]; break; }
+    }
+    if (!target) return;
+    target.style.touchAction = 'manipulation';
+    var count = 0;
+    var timer = null;
+    target.addEventListener('click', function () {
+      count += 1;
+      if (timer) window.clearTimeout(timer);
+      if (count >= 3) {
+        count = 0;
+        window.location.href = '/0723/bookshelf/';
+        return;
+      }
+      timer = window.setTimeout(function () { count = 0; }, 1200);
+    });
+  });
+</script>
+
 <style>
    
   
