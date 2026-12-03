@@ -26,7 +26,7 @@
     [/\/lab\/attendance(?:\/|$)/, 'attendance'], [/\/0723\/(?:weight_log|weight-log)(?:\/|$)/, 'weight_log'],
     [/\/0723\/shift-clock(?:\/|$)/, 'shift_clock'], [/\/0723\/taskmanage(?:\/|$)/, 'taskmanage'],
     [/\/0723\/math-memo(?:\/|$)/, 'math_memo'], [/\/0723\/ritual-grid(?:\/|$)/, 'ritual_grid'],
-    [/\/0723\/oshi(?:\/|$)/, 'oshi'], [/\/lab\/heatmap(?:\/|$)/, 'habit_heatmap'],
+    [/\/0723\/oshi(?:\/|$)/, 'oshi'], [/\/0723\/dqm4-synth(?:\/|$)/, 'dqm4_synth'], [/\/lab\/heatmap(?:\/|$)/, 'habit_heatmap'],
     [/(?:^|\/)biome(?:-dashboard)?(?:\/|$)/, 'biome_archive']
   ];
   const LIVE_APP_KEYS = [
@@ -34,7 +34,7 @@
     'task_calendar', 'calendar', 'report_card', 'score_book', 'deadline', 'tasklist',
     'payment', 'vocal_range', 'library', 'attendance', 'weight_log',
     'shift_clock', 'taskmanage', 'math_memo', 'ritual_grid', 'oshi',
-    'habit_heatmap', 'biome_archive'
+    'habit_heatmap', 'biome_archive', 'dqm4_synth'
   ];
   const STATE_PREFIX = 'dt_d1_sync_state_';
   const CONFLICT_PREFIX = 'dt_d1_sync_conflict_';

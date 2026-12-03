@@ -13,7 +13,7 @@
     'task_calendar', 'calendar', 'report_card', 'score_book', 'deadline', 'tasklist',
     'payment', 'vocal_range', 'library', 'attendance', 'weight_log',
     'shift_clock', 'taskmanage', 'math_memo', 'ritual_grid', 'oshi',
-    'habit_heatmap', 'biome_archive'
+    'habit_heatmap', 'biome_archive', 'dqm4_synth'
   ];
   const TOOL_NAMES = {
     manga: '漫画棚', novel: '小説棚', movie: '映画トラッカー', feeding: '授乳・育児ログ',
@@ -23,7 +23,7 @@
     vocal_range: '音域トラッカー', library: '図書館棚', attendance: '出欠モニター',
     weight_log: '体重ログ', shift_clock: '出勤管理＆給与計算', taskmanage: 'タスクボード',
     math_memo: '数学メモ', ritual_grid: 'RITUAL GRID', oshi: '推し記録',
-    habit_heatmap: '習慣ヒートマップ', biome_archive: 'Biome Archive'
+    habit_heatmap: '習慣ヒートマップ', biome_archive: 'Biome Archive', dqm4_synth: 'DQM4配合ルート検索'
   };
   const REASON_JA = {
     both_changed: 'この端末とD1の両方で変更された',
@@ -1200,7 +1200,7 @@
       report_card: '#fbbf24', score_book: '#38bdf8', tasklist: '#94a3b8', payment: '#34d399',
       vocal_range: '#f472b6', library: '#fbbf24', weight_log: '#06b6d4', shift_clock: '#22d3ee',
       taskmanage: '#818cf8', math_memo: '#a78bfa', ritual_grid: '#7ad7f0', oshi: '#f472b6',
-      biome_archive: '#4ade80'
+      biome_archive: '#4ade80', dqm4_synth: '#E5B95C'
     };
     const HEADER_INSERT = {
       manga: ['.ms-header', 'before'], novel: ['.ns-header', 'before'], movie: ['.mt-header', 'before'],
@@ -1212,7 +1212,8 @@
       library: ['.bs-toolbar', 'before'], weight_log: ['.wl-topbar', 'before'],
       shift_clock: ['.sc-hdr', 'before'], taskmanage: ['.km-topbar', 'before'],
       math_memo: ['.mm-app', 'prepend'], ritual_grid: ['.rg-header', 'before'],
-      oshi: ['.od-header', 'before'], biome_archive: ['.ba-header', 'before']
+      oshi: ['.od-header', 'before'], biome_archive: ['.ba-header', 'before'],
+      dqm4_synth: ['#dq-anchor', 'before']
     };
     let commonHeader = null;
     function hexToRgba(hex, a) {
