@@ -100,7 +100,7 @@ export function detectTrimFractions(imageData, strength = "weak") {
 /* canvas（フルページ描画済み）からトリミング済み canvas を作る。
    検出は解析用に縮小した複製で行い、切り取りは元 canvas の解像度で適用する。
    失敗時は null（呼び出し側は元 canvas をそのまま使う）。 */
-export function applyTrim(sourceCanvas, strength = "weak") {
+export function detectFrac(sourceCanvas, strength = "weak") {
   try {
     const w = sourceCanvas.width, h = sourceCanvas.height;
     if (!w || !h) return null;
@@ -112,8 +112,17 @@ export function applyTrim(sourceCanvas, strength = "weak") {
     const pctx = probe.getContext("2d", { willReadFrequently: true });
     pctx.drawImage(sourceCanvas, 0, 0, aw, ah);
     const img = pctx.getImageData(0, 0, aw, ah);
-    const frac = detectTrimFractions(img, strength);
+    return detectTrimFractions(img, strength);
+  } catch (_) {
+    return null;
+  }
+}
+
+export function cropToFrac(sourceCanvas, frac) {
+  try {
     if (!frac) return null;
+    const w = sourceCanvas.width, h = sourceCanvas.height;
+    if (!w || !h) return null;
     const sx = Math.round(frac.l * w), sy = Math.round(frac.t * h);
     const sw = Math.round(w * (1 - frac.l - frac.r)), sh = Math.round(h * (1 - frac.t - frac.b));
     if (sw < 40 || sh < 40) return null;
@@ -122,6 +131,11 @@ export function applyTrim(sourceCanvas, strength = "weak") {
     out.getContext("2d").drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
     return out;
   } catch (_) {
-    return null; // 読めない時は安全側（トリミングなし）
+    return null;
   }
+}
+
+export function applyTrim(sourceCanvas, strength = "weak") {
+  const frac = detectFrac(sourceCanvas, strength);
+  return frac ? cropToFrac(sourceCanvas, frac) : null;
 }

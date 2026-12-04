@@ -15,11 +15,11 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261204082300152-4b5f29d1";
-import * as pages from "./pages.js?build=20261204082300152-4b5f29d1";
-import { openSheet, toast } from "./sheet.js?build=20261204082300152-4b5f29d1";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204082300152-4b5f29d1";
-import { applyTrim } from "./trim.js?build=20261204082300152-4b5f29d1";
+import { api, ApiError, apiUrl } from "./api.js?build=20261204083343651-42c6bd18";
+import * as pages from "./pages.js?build=20261204083343651-42c6bd18";
+import { openSheet, toast } from "./sheet.js?build=20261204083343651-42c6bd18";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204083343651-42c6bd18";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261204083343651-42c6bd18";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -36,8 +36,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204082300152-4b5f29d1").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204082300152-4b5f29d1", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204083343651-42c6bd18").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204083343651-42c6bd18", import.meta.url).href;
       return lib;
     });
   }
@@ -97,7 +97,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261204082300152-4b5f29d1");
+  const offline = await import("./offline.js?build=20261204083343651-42c6bd18");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -156,6 +156,7 @@ export async function openReader(fileId, hooks, opts = {}) {
     historyPushed: false, closedViaPop: false,
     // ラウンド5: Slot／見開き／トリミング／先読み
     slots: [], slotIdx: -1, aspects: new Map(), pageCache: new Map(), cacheBucket: null,
+    fracMemo: new Map(), activePairFrac: null,
     prefetchToken: 0, slotsDirty: true,
     // ラウンド5: 没入モード（§38-補足2）
     hudTimer: null, fsTried: false, fsOwned: false,
@@ -187,7 +188,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261204082300152-4b5f29d1").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261204083343651-42c6bd18").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -354,6 +355,7 @@ function buildChrome(R, root, hooks) {
   // タップは click を待たず pointerup で即応する（Kaneko 指摘 2026-12-04：中央タップの感度）。
   // 指が動いた場合（ドラッグ／カール操作）はタップとして扱わない。click はキーボード操作用に残し、
   // pointerup で処理済みのものは二重に発火させない。
+  const uiOpen = () => !!document.querySelector(".more-popover:not([hidden]), .sheet-backdrop");
   const bindTap = (el, fn) => {
     let sx = 0, sy = 0, st = 0, handled = false;
     el.addEventListener("pointerdown", (e) => {
@@ -364,6 +366,7 @@ function buildChrome(R, root, hooks) {
     el.addEventListener("pointerup", (e) => {
       if (!e.isPrimary) { st = 0; return; }
       if (st && Math.hypot(e.clientX - sx, e.clientY - sy) < 14 && Date.now() - st < 600) {
+        if (uiOpen()) { st = 0; return; } // 設定やシートが開いている間はページをめくらない
         handled = true;
         fn(e);
         setTimeout(() => { handled = false; }, 350);
@@ -371,7 +374,7 @@ function buildChrome(R, root, hooks) {
       st = 0;
     });
     el.addEventListener("pointercancel", () => { st = 0; });
-    el.addEventListener("click", (e) => { if (handled) return; fn(e); });
+    el.addEventListener("click", (e) => { if (handled || uiOpen()) return; fn(e); });
   };
   bindTap(tzPrev, turnAndHide(goPrev));
   bindTap(tzNext, turnAndHide(goNext));
@@ -750,9 +753,48 @@ function spreadPref(fileId) {
   try { return localStorage.getItem("bookshelf.spread." + fileId) === "spread" ? "spread" : "single"; } catch (_) { return "single"; }
 }
 
+/* 描画解像度の上限: 見開きは各ページが小さい分だけ上限を上げて粗さを消す（ラウンド8） */
+function renderCap(R) {
+  const dpr = window.devicePixelRatio || 1;
+  if (R.scrollMode) return Math.min(dpr, 2);
+  return R.mode === "spread" ? Math.min(dpr, 3) : Math.min(dpr, 2);
+}
+
+function fracSig(R, phys) {
+  const f = R.activePairFrac;
+  if (f) return "P" + [f.l, f.t, f.r, f.b].map((v) => v.toFixed(3)).join(",");
+  const m = R.fracMemo ? R.fracMemo.get(phys + "|" + trimSetting()) : undefined;
+  if (m) return "F" + [m.l, m.t, m.r, m.b].map((v) => v.toFixed(3)).join(",");
+  if (m === null) return "N";
+  return "A";
+}
+
 function cacheKey(R, phys) {
   const c = cellDims(R);
-  return `${phys}|${c.w}x${c.h}|${trimSetting()}|${window.devicePixelRatio || 1}`;
+  return `${phys}|${c.w}x${c.h}|${trimSetting()}|${renderCap(R)}|${fracSig(R, phys)}`;
+}
+
+/* 見開きペア共有の切り取り範囲（和集合）: 両ページを同じ箱で切り、寸法と天地を一致させる。
+   検出は小さなプローブ描画で行い、ページごとにメモ化する（ラウンド8: サイズ差・精細化不一致の解消） */
+async function pairFracFor(R, pages2) {
+  const trim = trimSetting();
+  if (trim === "off" || !pages2 || pages2.length !== 2) return null;
+  const fs = [];
+  for (const p of pages2) {
+    const mk = p + "|" + trim;
+    if (!R.fracMemo.has(mk)) {
+      let f = null;
+      try {
+        const probe = await renderPageCanvas(R, p, { widthCss: 200, plain: true });
+        if (probe) f = detectFrac(probe, trim);
+      } catch (_) { /* 検出できないページは切らない */ }
+      R.fracMemo.set(mk, f);
+    }
+    fs.push(R.fracMemo.get(mk));
+  }
+  const [a, b] = fs;
+  if (a && b) return { l: Math.min(a.l, b.l), t: Math.min(a.t, b.t), r: Math.min(a.r, b.r), b: Math.min(a.b, b.b) };
+  return a || b || null;
 }
 
 /* 描画済みページ canvas のキャッシュ（ピクセル予算＋枚数で管理。§6-4） */
@@ -794,6 +836,9 @@ async function renderSlot(R) {
   const dir = R.book.direction || "ltr";
   wrap.dataset.mode = R.mode;
   wrap.innerHTML = "";
+  // 見開きは左右で切り取り範囲を共有する（先に両ページ分を検出しておく）
+  R.activePairFrac = slot.pages.length === 2 ? await pairFracFor(R, slot.pages) : null;
+  if (seq !== R.renderSeq) { R.activePairFrac = null; return; }
   // 表示順: 左開きは若いページが左、右開きは若いページが右（物理ページ自体は反転しない）
   const displayPages = dir === "rtl" ? [...slot.pages].reverse() : [...slot.pages];
   let firstCanvas = null;
@@ -813,7 +858,7 @@ async function renderSlot(R) {
       try {
         canvas = await renderPageCanvas(R, phys);
       } catch (err) {
-        if (seq !== R.renderSeq) return;
+        if (seq !== R.renderSeq) { R.activePairFrac = null; return; }
         R.lastError = err;
         const errBox = document.createElement("div");
         errBox.className = "page-error";
@@ -822,13 +867,13 @@ async function renderSlot(R) {
         stage.appendChild(errBox);
         continue;
       }
-      if (seq !== R.renderSeq) return;
-      if (canvas) cachePut(R, phys, canvas);
+      if (canvas) cachePut(R, phys, canvas); // 精細化の再描画に割り込まれても成果を残す（先にキャッシュへ）
+      if (seq !== R.renderSeq) { R.activePairFrac = null; return; }
     }
     if (!canvas) continue;
     const shown = document.createElement("canvas");
     shown.width = canvas.width; shown.height = canvas.height;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2); // 描画上限（renderPageCanvas）と一致させる
+    const dpr = canvas._cap || Math.min(window.devicePixelRatio || 1, 2); // 描画時の上限と一致させる
     shown.style.width = Math.floor(canvas.width / dpr) + "px";
     shown.style.height = Math.floor(canvas.height / dpr) + "px";
     if (slot.pages.length === 1) shown.id = "pageCanvas";
@@ -836,6 +881,7 @@ async function renderSlot(R) {
     cell.appendChild(shown);
     if (!firstCanvas) firstCanvas = shown;
   }
+  R.activePairFrac = null;
   // 背の陰影は紙面の実寸に合わせて置く（ステージ全体へ伸ばさない。Neon r5 指摘 #1/#2）
   if (R.mode === "spread" && slot.pages.length === 2) {
     const shown2 = wrap.querySelectorAll(".slot-page canvas");
@@ -876,14 +922,16 @@ function schedulePrefetch(R) {
       if (R.closed || token !== R.prefetchToken) return;
       const slot = R.slots[ix];
       if (!slot) continue;
+      if (slot.pages.length === 2) R.activePairFrac = await pairFracFor(R, slot.pages);
       for (const phys of slot.pages) {
         if (cacheGet(R, phys)) continue;
         try {
           const c = await renderPageCanvas(R, phys);
-          if (R.closed || token !== R.prefetchToken) return;
+          if (R.closed || token !== R.prefetchToken) { R.activePairFrac = null; return; }
           if (c) cachePut(R, phys, c);
         } catch (_) { /* 先読みの失敗は静かに諦める */ }
       }
+      R.activePairFrac = null;
     }
   };
   if (typeof requestIdleCallback === "function") requestIdleCallback(() => run(), { timeout: 1200 });
@@ -1267,8 +1315,7 @@ async function renderPageCanvas(R, phys, opts = {}) {
   // 比率の遅延学習（§6-7）: 横長ページが判明したら次回描画で Slot を引き直す
   const aspect = base.width / base.height;
   if (R.aspects.get(phys) !== aspect) { R.aspects.set(phys, aspect); R.slotsDirty = true; }
-  const dpr = window.devicePixelRatio || 1;
-  const dprFinal = Math.min(dpr, 2); // ラウンド7 性能: 最終描画の上限（DPR3→2 で画素数 約44%）
+  const dprFinal = renderCap(R); // 見開きは上限3・単ページは2（ラウンド8: 見開きの粗さ対策）
   let scale;
   if (opts.widthCss) {
     scale = (opts.widthCss * dprFinal) / base.width;
@@ -1283,8 +1330,20 @@ async function renderPageCanvas(R, phys, opts = {}) {
   const trim = trimSetting();
   const finish = (raw) => {
     if (opts.plain) return raw;
-    if (trim !== "off") { const t = applyTrim(raw, trim); if (t) return t; }
-    return raw;
+    let out = raw;
+    if (trim !== "off") {
+      // 切り取り範囲はページごとに一度だけ検出してメモ化する（プレビューと精細化で同じ箱を使い、
+      // 寸法不一致による精細化の静かな失敗をなくす）。見開き表示中はペア共有の箱が優先。
+      let frac = R.activePairFrac || null;
+      if (!frac) {
+        const mk = phys + "|" + trim;
+        if (R.fracMemo.has(mk)) frac = R.fracMemo.get(mk);
+        else { frac = detectFrac(raw, trim); R.fracMemo.set(mk, frac); }
+      }
+      if (frac) { const t = cropToFrac(raw, frac); if (t) out = t; }
+    }
+    out._cap = dprFinal;
+    return out;
   };
   // 段階的精細化（ラウンド7 性能）: 表示中ページだけ、まず低解像で即返し、後から最終解像を同じ canvas へ流し込む。
   const inCurrent = (() => { try { const s = currentSlot(R); return s && s.pages.includes(phys); } catch (_) { return false; } })();
@@ -1613,7 +1672,7 @@ function animateSlotSlide(R, targetIdx, delta, rapid = false) {
     const moveLeft = (dir === "ltr") === (delta > 0); // 次へ: LTR は左へ流れ、RTL は右へ流れる
     const anim = document.createElement("div");
     anim.className = "slot-anim";
-    const dpr = Math.min(window.devicePixelRatio || 1, 2); // 描画上限と一致
+    const dpr = Math.min(window.devicePixelRatio || 1, 2); // 基準値（各 canvas の _cap があればそちらを優先）
     const mkGroup = (pairs) => {
       const g = document.createElement("div");
       g.className = "slot-wrap slot-group";
@@ -1623,8 +1682,9 @@ function animateSlotSlide(R, targetIdx, delta, rapid = false) {
         cell.className = "slot-page";
         const cc = document.createElement("canvas");
         cc.width = srcCanvas.width; cc.height = srcCanvas.height;
-        cc.style.width = Math.floor(srcCanvas.width / dpr) + "px";
-        cc.style.height = Math.floor(srcCanvas.height / dpr) + "px";
+        const cap = srcCanvas._cap || dpr;
+        cc.style.width = Math.floor(srcCanvas.width / cap) + "px";
+        cc.style.height = Math.floor(srcCanvas.height / cap) + "px";
         cc.getContext("2d").drawImage(srcCanvas, 0, 0);
         cell.appendChild(cc);
         g.appendChild(cell);
@@ -2111,7 +2171,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261204082300152-4b5f29d1"), import("./offline-core.js?build=20261204082300152-4b5f29d1")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261204083343651-42c6bd18"), import("./offline-core.js?build=20261204083343651-42c6bd18")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);

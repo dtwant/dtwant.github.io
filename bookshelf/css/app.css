@@ -136,15 +136,19 @@ textarea:focus-visible,
 }
 
 /* ---------- ヘッダー（1行コンパクト・同期状態はこの中だけ） ---------- */
+.app-head[data-scrolled="true"] {
+  background: var(--head-bg-scrolled);
+  border-bottom: var(--head-border-scrolled);
+  box-shadow: var(--head-shadow-scrolled);
+}
 .app-head {
   position: relative;
   z-index: 30;
   flex: 0 0 auto;
-  background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(22px) saturate(150%);
-  backdrop-filter: blur(22px) saturate(150%);
-  border-bottom: var(--head-border);
-  box-shadow: var(--head-shadow);
+  background: var(--head-bg-solid);
+  border-bottom: 0.5px solid var(--border-subtle);
+  box-shadow: none;
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
   padding: var(--header-padding);
   min-height: calc(56px + env(safe-area-inset-top));
   display: flex;
@@ -1063,9 +1067,7 @@ button.cov { min-height: 0; }
   position: relative;
   z-index: 30;
   flex: 0 0 auto;
-  background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  backdrop-filter: blur(24px) saturate(160%);
+  background: var(--bg-chrome-solid);
   border-top: 0.5px solid var(--tab-line);
   padding: 6px 6px calc(8px + env(safe-area-inset-bottom));
   display: grid;
@@ -1371,7 +1373,7 @@ button.cov { min-height: 0; }
   padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
   background: transparent;
   border-bottom: 0;
-  pointer-events: none;
+  pointer-events: auto;
 }
 
 .reader-bar > * {
@@ -1386,9 +1388,7 @@ button.cov { min-height: 0; }
   min-height: 40px;
   padding: 0;
   border-radius: 999px;
-  background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  backdrop-filter: blur(24px) saturate(160%);
+  background: var(--bg-chrome-solid);
   border: 0.5px solid var(--border-med);
   box-shadow: var(--rim-top), var(--shadow-chrome);
   color: var(--text-1);
@@ -1405,9 +1405,7 @@ button.cov { min-height: 0; }
   height: 40px;
   padding: 0 14px;
   border-radius: 999px;
-  background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  backdrop-filter: blur(24px) saturate(160%);
+  background: var(--bg-chrome-solid);
   border: 0.5px solid var(--border-med);
   box-shadow: var(--rim-top), var(--shadow-chrome);
   display: flex;
@@ -1441,9 +1439,7 @@ button.cov { min-height: 0; }
   right: 14px;
   bottom: calc(12px + env(safe-area-inset-bottom));
   border-radius: var(--r-capsule);
-  background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(26px) saturate(160%);
-  backdrop-filter: blur(26px) saturate(160%);
+  background: var(--bg-chrome-solid);
   border: 0.5px solid var(--border-med);
   box-shadow: var(--rim-top), var(--shadow-chrome);
   padding: 4px 10px 6px;
@@ -1619,9 +1615,7 @@ button.cov { min-height: 0; }
   gap: 10px;
   padding: 6px 6px 6px 14px;
   border-radius: 999px;
-  background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  backdrop-filter: blur(22px) saturate(160%);
+  background: var(--bg-chrome-solid);
   border: 0.5px solid var(--border-med);
   box-shadow: var(--rim-top), var(--shadow-chrome);
 }
@@ -1780,6 +1774,7 @@ button.cov { min-height: 0; }
 
 /* タップゾーン・エラー */
 .tapzone { position: absolute; top: 0; bottom: 0; width: var(--tapzone-w, clamp(88px, 28%, 220px)); z-index: 2; }
+.tapzone.prev, .tapzone.next { top: calc(68px + env(safe-area-inset-top)); bottom: calc(88px + env(safe-area-inset-bottom)); }
 .tapzone.prev { left: 0; }
 .tapzone.next { right: 0; }
 .tapzone.center { left: 50%; transform: translateX(-50%); width: min(34%, 300px); }
@@ -1814,9 +1809,7 @@ button.cov { min-height: 0; }
 .conflict-pill {
   border: 0.5px solid var(--border-med);
   border-radius: 16px;
-  background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  backdrop-filter: blur(22px) saturate(160%);
+  background: var(--bg-chrome-solid);
   padding: 10px 10px 10px 14px;
   box-shadow: var(--rim-top), var(--shadow-chrome);
   display: flex;
@@ -1849,9 +1842,7 @@ button.cov { min-height: 0; }
   gap: 4px;
   border: 0.5px solid var(--border-med);
   border-radius: 999px;
-  background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  backdrop-filter: blur(22px) saturate(160%);
+  background: var(--bg-chrome-solid);
   padding: 4px 6px 4px 14px;
   box-shadow: var(--rim-top), var(--shadow-chrome);
   font-size: var(--fs-pill);
@@ -2129,9 +2120,7 @@ button.cov { min-height: 0; }
   transform: translateX(-50%);
   max-width: calc(100% - 32px);
   z-index: 7;
-  background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  backdrop-filter: blur(22px) saturate(160%);
+  background: var(--bg-chrome-solid);
   border: 0.5px solid var(--border-med);
   border-radius: 999px;
   box-shadow: var(--rim-top), var(--shadow-chrome);
@@ -2480,8 +2469,8 @@ button.cov { min-height: 0; }
 @media (max-width: 560px) {
   .reader-bar { gap: 6px; padding-left: 10px; padding-right: 10px; }
   .reader-bar .rbtn,
-  .reader-bar .reader-badge.rb-mini { width: 38px; min-width: 38px; height: 38px; min-height: 38px; }
-  .reader-bar .r-title { height: 38px; padding: 0 12px; font-size: 12.5px; }
+  .reader-bar .reader-badge.rb-mini { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
+  .reader-bar .r-title { height: 44px; padding: 0 12px; font-size: 12.5px; }
 }
 
 /* ---------- 広幅（タブレット・PC ≥600px） ---------- */
