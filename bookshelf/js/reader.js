@@ -350,10 +350,22 @@ function buildChrome(R, root, hooks) {
   const goNext = (e) => step(R, +1, e);
   // ページをめくったら操作 UI は即座に引っ込める（読み始めを待たせない。Neon r5 指摘）
   const turnAndHide = (fn) => (e) => { tryImmersiveFullscreen(R); fn(e); if (!root.classList.contains("hud-hidden")) hideHud(R, root); };
-  tzPrev.addEventListener("click", turnAndHide(goPrev));
-  tzNext.addEventListener("click", turnAndHide(goNext));
+  // タップは click を待たず pointerup で即応する（Kaneko 指摘 2026-12-04：中央タップの感度）。
+  // 指が動いた場合（ドラッグ／カール操作）はタップとして扱わない。click はキーボード操作用に残し、
+  // pointerup で処理済みのものは二重に発火させない。
+  const bindTap = (el, fn) => {
+    let sx = 0, sy = 0, st = 0, handledAt = 0;
+    el.addEventListener("pointerdown", (e) => { sx = e.clientX; sy = e.clientY; st = Date.now(); });
+    el.addEventListener("pointerup", (e) => {
+      if (st && Math.hypot(e.clientX - sx, e.clientY - sy) < 14 && Date.now() - st < 600) { handledAt = Date.now(); fn(e); }
+      st = 0;
+    });
+    el.addEventListener("click", (e) => { if (Date.now() - handledAt < 800) return; fn(e); });
+  };
+  bindTap(tzPrev, turnAndHide(goPrev));
+  bindTap(tzNext, turnAndHide(goNext));
   // 中央タップ: 没入中なら操作 UI を一時的に呼び出し、表示中なら即座に没入へ戻る（§38-補足2）
-  root.querySelector(".tapzone.center").addEventListener("click", () => {
+  bindTap(root.querySelector(".tapzone.center"), () => {
     if (root.classList.contains("hud-hidden")) showHud(R, root);
     else hideHud(R, root);
   });

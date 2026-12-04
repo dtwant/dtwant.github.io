@@ -1,7 +1,8 @@
 /* 骨格 CSS — レイアウト・導線・操作は全テーマ共通。質感は tokens.css の変数経由のみ。 */
-* { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; padding: 0; height: 100%; }
 body {
+  overflow: hidden;
   background: var(--surround-tex), var(--surround);
   color: var(--text);
   font-family: var(--font-ui);
@@ -21,7 +22,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, [tabindex]:focus-vis
 .app {
   max-width: var(--device-max-width);
   margin: 0 auto;
-  min-height: 100dvh;
+  height: 100dvh;
   background: var(--tex), var(--bg);
   border-left: 1px solid var(--device-border);
   border-right: 1px solid var(--device-border);
@@ -33,7 +34,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, [tabindex]:focus-vis
 
 /* ---------- ヘッダー（同期状態はこの中だけに置く） ---------- */
 .app-head {
-  position: sticky; top: 0; z-index: 30;
+  position: relative; z-index: 30; flex: 0 0 auto;
   background: var(--head-tex), var(--head-bg);
   box-shadow: var(--head-shadow);
   border-bottom: var(--head-border);
@@ -72,7 +73,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, [tabindex]:focus-vis
 .sync-badge b { color: var(--text); font-weight: 600; }
 
 /* ---------- 本棚 ---------- */
-main { flex: 1; padding-bottom: 12px; }
+main { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 12px; }
 .view { padding: var(--shelf-padding); }
 .sec-label { display: flex; align-items: baseline; justify-content: space-between; margin-top: var(--section-gap-top); margin-bottom: var(--section-label-gap-bottom); }
 .sec-label:first-child { margin-top: 2px; }
@@ -85,7 +86,7 @@ main { flex: 1; padding-bottom: 12px; }
 
 /* 表紙（装丁カバー CSS） */
 .cov {
-  position: relative; width: 100%;
+  position: relative; width: 100%; aspect-ratio: 1 / 1.414;
   border-radius: var(--cover-radius-ltr);
   box-shadow: var(--book-shadow);
   overflow: hidden;
@@ -124,7 +125,7 @@ main { flex: 1; padding-bottom: 12px; }
 .cov[data-dir="rtl"] .prog i { margin-left: auto; } /* 右開きは右端起点 */
 
 button.cov { min-height: 0; }
-.cell { display: flex; flex-direction: column; }
+.cell { display: flex; flex-direction: column; min-width: 0; }
 .cell-open { display: block; width: 100%; padding: 0; text-align: left; }
 .cell-title {
   font-size: var(--fs-cell-title); line-height: 1.45; margin-top: 6px;
@@ -177,7 +178,7 @@ button.cov { min-height: 0; }
 
 /* ---------- ボトムメニュー（5タブ） ---------- */
 .tabbar {
-  position: sticky; bottom: 0; z-index: 30;
+  position: relative; z-index: 30; flex: 0 0 auto;
   background: var(--tab-tex), var(--tab-bg); border-top: 1px solid var(--tab-line);
   padding: 8px 6px calc(10px + env(safe-area-inset-bottom));
   display: grid; grid-template-columns: repeat(5, 1fr);
@@ -207,6 +208,9 @@ button.cov { min-height: 0; }
 .reader-option { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 8px; text-align: left; }
 .reader-option[aria-checked="true"] { border-color: var(--accent); }
 .reader-option .ro-name { font-weight: 700; }
+.rb-initial svg { width: 72%; height: 72%; fill: #101114; display: block; }
+.rb-initial svg .cleft { stroke: var(--rb-color, #101114); }
+.reader-option .ro-icon { width: 44px; height: 44px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; color: #101114; flex: 0 0 auto; }
 .reader-option .ro-now { margin-left: auto; font-size: var(--fs-caption); color: var(--accent); }
 .pending-choice { border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 12px; font-size: var(--fs-body-sm); }
 .pending-choice .pc-btns { display: flex; gap: 8px; margin-top: 8px; }
@@ -217,7 +221,7 @@ button.cov { min-height: 0; }
 .reader { position: fixed; inset: 0; z-index: 40; background: var(--bg); display: flex; flex-direction: column; }
 /* バーは紙面の上に重ねる（収納しても紙面の位置・倍率が変わらないように）。
    呼び出し中は半透明＋ぼかしで紙面が途切れない感覚にする（Neon r5 指摘 #8） */
-.reader-bar, .reader-foot { position: absolute; left: 0; right: 0; z-index: 6; transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1), transform 0.22s cubic-bezier(0.22, 1, 0.36, 1); backdrop-filter: blur(18px) saturate(1.3); -webkit-backdrop-filter: blur(18px) saturate(1.3); }
+.reader-bar, .reader-foot { position: absolute; left: 0; right: 0; z-index: 6; transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1), transform 0.22s cubic-bezier(0.22, 1, 0.36, 1); }
 .reader-bar { top: 0; }
 .reader-foot { bottom: 0; }
 /* 明示操作での非表示: 短く応答する */
@@ -229,7 +233,7 @@ button.cov { min-height: 0; }
 .reader-badge.rb-mini { border: 0; padding: 4px; min-width: var(--touch-min); justify-content: center; }
 /* リーダー内では読み手バッジを静かにする（金ベタ→暗色チップ＋金文字。Neon r5 指摘 #11） */
 .reader-bar .rb-initial { background: var(--surface-2); }
-.reader-bar { display: flex; align-items: center; gap: 6px; padding: calc(8px + env(safe-area-inset-top)) 10px 8px; background: var(--head-tex), color-mix(in srgb, var(--head-bg) 84%, transparent); border-bottom: 1px solid var(--line); }
+.reader-bar { display: flex; align-items: center; gap: 6px; padding: calc(8px + env(safe-area-inset-top)) 10px 8px; background: var(--head-tex), var(--head-bg); border-bottom: 1px solid var(--line); }
 .reader-bar .r-title { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rbtn { min-width: var(--touch-min); min-height: var(--touch-min); display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius); color: var(--text); font-size: 13px; padding: 0 8px; }
 .rbtn:disabled { color: var(--faint); }
@@ -292,7 +296,7 @@ button.cov { min-height: 0; }
 .page-error { color: var(--muted); font-size: var(--fs-body-sm); text-align: center; padding: 20px; }
 .page-error button { margin-top: 10px; border: 1px solid var(--line-strong); border-radius: var(--btn-radius); min-height: var(--touch-min); padding: 6px 16px; color: var(--text); }
 
-.reader-foot { padding: 6px 14px calc(8px + env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--head-bg) 84%, transparent); border-top: 1px solid var(--line); }
+.reader-foot { padding: 6px 14px calc(8px + env(safe-area-inset-bottom)); background: var(--head-bg); border-top: 1px solid var(--line); }
 .foot-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rbtn.small { min-height: 36px; font-size: 12px; border: 1px solid var(--line); }
 .page-display { display: flex; align-items: baseline; justify-content: center; gap: 8px; font-size: 13px; cursor: pointer; min-height: 36px; padding: 0 10px; }
@@ -400,8 +404,7 @@ button.cov { min-height: 0; }
   border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none;
   /* 上部バーと質感を揃え、一体のクロームとして読ませる（Neon r6 指摘）。
      --head-tex は付けない：グラデーションが帯の上端で再開始して境界が見えてしまうため（Neon r6-2 指摘） */
-  background: color-mix(in srgb, var(--head-bg) 84%, transparent);
-  backdrop-filter: blur(18px) saturate(1.3); -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  background: var(--head-bg);
   padding: 7px 16px; font-size: var(--fs-caption);
   animation: toast-strip-in 180ms ease-out;
 }

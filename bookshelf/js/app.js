@@ -50,10 +50,14 @@ export function setSync(s, timeText) {
 /* ---------- 同期 ---------- */
 // サーバー側の全棚走査は1回の実行で終わらないことがある（status: "partial" で
 // 返る）。partial の間は続けて呼び出し、走査を完走させる（上限つき）。
+async function syncOnceRetry() {
+  try { return await api.sync(); }
+  catch (e) { await new Promise((r) => setTimeout(r, 1500)); return await api.sync(); }
+}
 async function syncFully() {
-  let r = await api.sync();
+  let r = await syncOnceRetry();
   let guard = 0;
-  while (r && r.status === "partial" && guard++ < 40) r = await api.sync();
+  while (r && r.status === "partial" && guard++ < 40) r = await syncOnceRetry();
   return r;
 }
 
@@ -63,6 +67,7 @@ async function boot() {
   if (booted) return;
   booted = true;
   buildTabbar();
+  navInit();
   document.getElementById("readerBadge").addEventListener("click", () => openReaderSwitchSheet());
   let session = null;
   try {
@@ -157,12 +162,23 @@ function timeOf(ts) {
   return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
 }
 
+/* 読み手のアイコン（Kaneko 指示 2026-12-04：名前でなくアイコンで表示する。
+   r1=包丁、r2=桃。絵文字ではなく自作 SVG のシルエットで描く） */
+const READER_ICONS = {
+  r1: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1.6" y="9.1" width="5.6" height="3.8" rx="1.4"/><path d="M7.5 8.1h9.2c2.6 1.7 4.8 3.9 6.4 6.6-5.4 1-10.9.4-15.8-1.5z"/></svg>',
+  r2: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.1 6.9c.7-2.7 3-4.4 5.9-4.2-.2 2.9-2 4.8-4.7 5.3z"/><path d="M12 8.6c-1.2-2-3.7-3-5.9-2.1-2.5 1-3.6 4-2.9 7.4.7 3.8 3.9 7 7 7 .6 0 1-.3 1.4-.3s.8.3 1.4.3c3.1 0 6.3-3.2 7-7 .7-3.4-.4-6.4-2.9-7.4-2.2-.9-4.7.1-5.9 2.1z"/><path class="cleft" d="M12 9.4c-.8 2.6-.8 6 .2 9.8" fill="none" stroke-width="1.1" stroke-linecap="round"/></svg>',
+};
+function readerIconSvg(reader) {
+  return reader && READER_ICONS[reader.reader_id] ? READER_ICONS[reader.reader_id] : null;
+}
+
 function updateReaderBadge() {
   const initial = document.getElementById("readerBadgeInitial");
   const name = document.getElementById("readerBadgeName");
   const badge = document.getElementById("readerBadge");
   if (!state.reader) { initial.textContent = "?"; name.textContent = "読み手を選択"; return; }
-  initial.textContent = state.reader.display_name.slice(0, 1);
+  const icon = readerIconSvg(state.reader);
+  if (icon) initial.innerHTML = icon; else initial.textContent = state.reader.display_name.slice(0, 1);
   initial.style.background = state.reader.badge_color;
   badge.style.setProperty("--rb-color", state.reader.badge_color);
   name.textContent = state.reader.display_name;
@@ -180,17 +196,45 @@ function buildTabbar() {
   bar.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
 }
 
-function switchTab(id) {
+function switchTab(id, fromPop = false) {
   state.tab = id;
   for (const t of TABS) {
     document.getElementById("view-" + t.id).hidden = t.id !== id;
     const btn = document.querySelector(`.tab-btn[data-tab="${t.id}"]`);
     if (btn) { if (t.id === id) btn.setAttribute("aria-current", "page"); else btn.removeAttribute("aria-current"); }
   }
+  const main = document.getElementById("main");
+  if (main) main.scrollTop = 0;
   if (id === "history") renderHistory();
   if (id === "bookmarks") renderBookmarks();
   if (id === "search") renderSearch();
   if (id === "settings") renderSettings();
+  if (!fromPop) navPush();
+}
+
+/* ---------- アプリ内履歴（右スワイプ／戻るをアプリ内の「1つ前」にする） ----------
+   画面遷移のたびに history へ積み、popstate で1つ前の画面へ戻す。
+   フォルダの中なら親フォルダへ、リーダーを開いていれば閉じる。 */
+let readerOpenId = null;
+let navSuppressPop = false;
+function navState() { return { bs: 1, tab: state.tab, folderId: state.folderId || null, reader: readerOpenId }; }
+function navPush() { try { history.pushState(navState(), ""); } catch (_) {} }
+function navInit() {
+  try { history.replaceState(navState(), ""); } catch (_) {}
+  window.addEventListener("popstate", (e) => {
+    if (navSuppressPop) { navSuppressPop = false; return; }
+    const s = e.state;
+    if (readerOpenId) {
+      // リーダーを閉じる（読み手切替時と同じ安全な閉じ方）
+      readerOpenId = null;
+      window.dispatchEvent(new CustomEvent("bookshelf:reader-changed"));
+    }
+    if (!s || !s.bs) return;
+    if ((s.folderId || null) !== (state.folderId || null)) { state.folderId = s.folderId || null; renderShelf(); }
+    if (s.tab && s.tab !== state.tab) switchTab(s.tab, true);
+    const main = document.getElementById("main");
+    if (main) main.scrollTop = 0;
+  });
 }
 
 /* ---------- 本棚 ---------- */
@@ -306,10 +350,23 @@ function cellEl(book) {
   return wrap;
 }
 
+/* フォルダの子孫フォルダにある本も含めた冊数と代表本（親子関係をたどる） */
+function descendantBooks(folderId, folders, books) {
+  const ids = new Set([folderId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const f of folders || []) {
+      if (f.parent_id && ids.has(f.parent_id) && !ids.has(f.folder_id)) { ids.add(f.folder_id); grew = true; }
+    }
+  }
+  return books.filter((b) => ids.has(b.folder_id));
+}
+
 function folderCellEl(folder, books) {
   const wrap = document.createElement("div");
   wrap.className = "cell";
-  const inFolder = books.filter((b) => b.folder_id === folder.folder_id);
+  const inFolder = descendantBooks(folder.folder_id, state.shelf ? state.shelf.folders : [], books);
   // フォールバック: 最近読んだ本 → 先頭の本 → 装丁カバー
   const recent = [...inFolder].filter((b) => b.my_progress).sort((a, b) => (b.my_progress.last_read_at || 0) - (a.my_progress.last_read_at || 0))[0];
   const rep = recent || inFolder[0];
@@ -322,7 +379,7 @@ function folderCellEl(folder, books) {
     thumb.appendChild(coverEl(rep, { mini: true, inButton: true }));
     btn.appendChild(thumb);
   }
-  btn.addEventListener("click", () => { state.folderId = folder.folder_id; renderShelf(); });
+  btn.addEventListener("click", () => { state.folderId = folder.folder_id; renderShelf(); navPush(); const m = document.getElementById("main"); if (m) m.scrollTop = 0; });
   const title = document.createElement("div");
   title.className = "cell-title";
   title.textContent = folder.name;
@@ -351,23 +408,35 @@ async function renderShelf() {
   if (!shelf) return;
   const books = shelf.books || [];
 
-  // フォルダ内表示
+  // フォルダ内表示（子フォルダを先に、次に直下の本。戻るは親フォルダへ）
   if (state.folderId) {
-    const folder = (shelf.folders || []).find((f) => f.folder_id === state.folderId);
+    const folders = shelf.folders || [];
+    const folderIds = new Set(folders.map((f) => f.folder_id));
+    const folder = folders.find((f) => f.folder_id === state.folderId);
+    const parent = folder && folderIds.has(folder.parent_id) ? folders.find((f) => f.folder_id === folder.parent_id) : null;
     const back = document.createElement("button");
     back.type = "button"; back.className = "clear-btn"; back.style.cssText = "min-height:44px;padding:6px 12px;border:1px solid var(--line-strong);border-radius:var(--btn-radius)";
-    back.textContent = "← 本棚へ戻る";
-    back.addEventListener("click", () => { state.folderId = null; renderShelf(); });
+    back.textContent = parent ? `← ${parent.name} へ戻る` : "← 本棚へ戻る";
+    back.addEventListener("click", () => {
+      if (history.state && history.state.bs) history.back();
+      else { state.folderId = parent ? parent.folder_id : null; renderShelf(); }
+    });
     view.appendChild(back);
-    view.appendChild(sectionEl(folder ? folder.name : "フォルダ", `${books.filter((b) => b.folder_id === state.folderId).length}冊`));
+    view.appendChild(sectionEl(folder ? folder.name : "フォルダ", `${descendantBooks(state.folderId, folders, books).length}冊`));
+    const children = folders.filter((f) => f.parent_id === state.folderId)
+      .sort((a, b) => a.name.localeCompare(b.name, "ja"));
+    if (children.length) {
+      view.appendChild(gridOf(children.map((f) => folderCellEl(f, books))));
+      view.appendChild(boardEl());
+    }
     const inFolder = books.filter((b) => b.folder_id === state.folderId)
       .sort((a, b) => (a.series_name || "").localeCompare(b.series_name || "") || (a.volume_no ?? 999) - (b.volume_no ?? 999) || a.title.localeCompare(b.title));
-    if (!inFolder.length) {
+    if (!inFolder.length && !children.length) {
       const e = document.createElement("div");
       e.className = "empty";
       e.innerHTML = `このフォルダは空です。<br>Drive に本を入れるとここに並びます。`;
       view.appendChild(e);
-    } else {
+    } else if (inFolder.length) {
       view.appendChild(gridOf(inFolder.map(cellEl)));
       view.appendChild(boardEl());
     }
@@ -417,10 +486,13 @@ async function renderShelf() {
     }
   } catch (_) { /* おすすめは補助情報。失敗しても棚は出す */ }
 
-  // フォルダ段
-  if ((shelf.folders || []).length) {
-    view.appendChild(sectionEl("フォルダ", `${shelf.folders.length}フォルダ`));
-    view.appendChild(gridOf(shelf.folders.map((f) => folderCellEl(f, books))));
+  // フォルダ段（ルートに出すのは書類保管庫の直下だけ。子フォルダは親の中に出す）
+  const allFolders = shelf.folders || [];
+  if (allFolders.length) {
+    const ids = new Set(allFolders.map((f) => f.folder_id));
+    const topFolders = allFolders.filter((f) => !ids.has(f.parent_id));
+    view.appendChild(sectionEl("フォルダ", `${topFolders.length}フォルダ`));
+    view.appendChild(gridOf(topFolders.map((f) => folderCellEl(f, books))));
     view.appendChild(boardEl());
   }
 
@@ -472,12 +544,20 @@ function heroEl(book, progress, crossDeviceLabel = null) {
 /* ---------- 本を開く ---------- */
 async function openBook(fileId, opts = {}) {
   document.getElementById("tabbar").hidden = true;
+  readerOpenId = fileId;
+  navPush();
   const readerMod = await import("./reader.js");
   await readerMod.openReader(fileId, {
     readerName: state.reader ? state.reader.display_name : "",
     readerColor: state.reader ? state.reader.badge_color : "#999",
     setSync,
-    onClose: () => { loadShelf(); },
+    onClose: () => {
+      const wasOpen = readerOpenId === fileId;
+      readerOpenId = null;
+      loadShelf();
+      // 自分のボタンで閉じた時は、積んだ履歴を1つ戻して整合させる（popstate 側は suppress で無視）
+      if (wasOpen && history.state && history.state.bs && history.state.reader) { navSuppressPop = true; history.back(); }
+    },
   }, opts);
 }
 
@@ -519,8 +599,9 @@ function openReaderSwitchSheet(firstTime = false) {
     b.className = "reader-option";
     b.setAttribute("role", "radio");
     b.setAttribute("aria-checked", state.reader && state.reader.reader_id === r.reader_id ? "true" : "false");
-    b.innerHTML = `<span class="rb-initial" style="background:${escapeAttr(r.badge_color)};width:24px;height:24px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-weight:700;color:#101114">${escapeHtml(r.display_name.slice(0, 1))}</span>
-      <span class="ro-name">${escapeHtml(r.display_name)}</span>
+    b.setAttribute("aria-label", r.display_name);
+    const icon = readerIconSvg(r);
+    b.innerHTML = `<span class="rb-initial ro-icon" style="background:${escapeAttr(r.badge_color)};--rb-color:${escapeAttr(r.badge_color)}">${icon || escapeHtml(r.display_name.slice(0, 1))}</span>
       ${state.reader && state.reader.reader_id === r.reader_id ? '<span class="ro-now">選択中</span>' : ""}`;
     b.addEventListener("click", async () => {
       if (b.disabled) return;
