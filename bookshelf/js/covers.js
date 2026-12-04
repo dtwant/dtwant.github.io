@@ -9,9 +9,17 @@
    - セルが IntersectionObserver で可視になったら非同期で生成/取得する。
      同時生成は最大2件。失敗（圏外・版不一致など）は静かに CSS 装丁カバーへ
      フォールバックする（エラー表示は出さない）。
+   - 版ずれキャッシュの救済（2026-12-05 追加）: Drive 側の再アップロードで
+     content_version が変わると、開く/同期のタイミングで Worker が版を差し替え、
+     旧版キーの表紙キャッシュが突然引けなくなる。実表紙は端末生成のみが頼りで
+     （Drive サムネイルは大型 PDF で返らないことが多い）、再生成は数分級の
+     全ページ走査級リクエストになるため、「最後に開いた本だけ表紙が消える」
+     症状になっていた。対策として、現行版キーが外れたら同一 file_id の
+     旧版キャッシュを即時表示し、裏で現行版を取り直して差し替える
+     （stale-while-revalidate）。取得失敗時はビュー内で最大2回まで再試行する。
    - 生成したページの実アスペクト比でセルの aspect-ratio を DESIGN の
      クリップ範囲（縦長 0.60〜0.85、横長は 1.33 まで）に丸めて更新する。 */
-import { api } from "./api.js?build=20261204174624589-ff897379";
+import { api } from "./api.js?build=20261204180923156-f082f1eb";
 
 const DB_NAME = "bookshelf-covers";
 const STORE = "covers";
@@ -22,8 +30,8 @@ const COVER_WIDTH = 400; // §8: 解像度は幅400px級に制限する
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204174624589-ff897379").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204174624589-ff897379", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204180923156-f082f1eb").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204180923156-f082f1eb", import.meta.url).href;
       return lib;
     });
   }
@@ -74,6 +82,16 @@ async function idbGet(key) {
 async function idbPut(rec) {
   await tx("readwrite", (store) => reqToPromise(store.put(rec)));
   await evictIfNeeded();
+}
+/* 同一 file_id の旧版キャッシュを探す（版差し替えで現行キーが外れた時の救済用）。
+   last_used が最新のものを返す。該当が無ければ null。 */
+async function idbGetAnyVersion(fileId) {
+  const all = await tx("readonly", (store) => reqToPromise(store.getAll()));
+  const prefix = `${fileId}@`;
+  const cands = (all || []).filter((r) => r && r.blob && typeof r.key === "string" && r.key.startsWith(prefix));
+  if (!cands.length) return null;
+  cands.sort((a, b) => (b.last_used || 0) - (a.last_used || 0));
+  return cands[0];
 }
 async function evictIfNeeded() {
   // 保存時に全件を再計算し、上限超過分を last_used の古い順に追い出す
@@ -148,11 +166,43 @@ async function generateCover(book) {
   }
 }
 
+/* サーバー表紙 → 端末生成 の順で実表紙を取りに行き、取れたら現行キーで保存する */
+async function fetchAndCacheCover(book, key) {
+  // サーバー表紙（Drive サムネイルの中継。全端末で共有でき、端末生成より速い。
+  // 表紙ページが1ページ目の本だけが対象：Drive サムネイルは常に1ページ目）
+  if (key && (book.cover_page || 1) === 1) {
+    const sb = await api.fetchCoverBlob(book.file_id).catch(() => null);
+    if (sb) {
+      let aspect = null;
+      try {
+        const bmp = await createImageBitmap(sb);
+        aspect = bmp.width / bmp.height;
+        if (bmp.close) bmp.close();
+      } catch (_) { /* 比率が取れなくても表示は続ける */ }
+      idbPut({ key, blob: sb, size: sb.size, aspect, last_used: Date.now() }).catch(() => {});
+      return { blob: sb, aspect };
+    }
+  }
+  // 生成（同時2件まで）
+  await acquire();
+  try {
+    const made = await generateCover(book);
+    if (made && key) {
+      idbPut({ key, blob: made.blob, size: made.blob.size, aspect: made.aspect, last_used: Date.now() }).catch(() => {});
+    }
+    return made;
+  } finally {
+    release();
+  }
+}
+
+const revalidating = new Set(); // key: 裏での取り直しが進行中（重複起動防止）
+
 async function loadCover(book) {
   const key = coverKey(book);
   if (key && inflight.has(key)) return inflight.get(key);
   const job = (async () => {
-    // 1) IndexedDB キャッシュ
+    // 1) IndexedDB キャッシュ（現行版キー）
     if (key) {
       try {
         const hit = await idbGet(key);
@@ -161,34 +211,24 @@ async function loadCover(book) {
           idbPut({ ...hit, last_used: Date.now() }).catch(() => {});
           return { blob: hit.blob, aspect: hit.aspect || null };
         }
-      } catch (_) { /* キャッシュが使えなければ生成へ */ }
+      } catch (_) { /* キャッシュが使えなければ次へ */ }
     }
-    // 2) サーバー表紙（Drive サムネイルの中継。全端末で共有でき、端末生成より速い。
-    //    表紙ページが1ページ目の本だけが対象：Drive サムネイルは常に1ページ目）
-    if (key && (book.cover_page || 1) === 1) {
-      const sb = await api.fetchCoverBlob(book.file_id).catch(() => null);
-      if (sb) {
-        let aspect = null;
-        try {
-          const bmp = await createImageBitmap(sb);
-          aspect = bmp.width / bmp.height;
-          if (bmp.close) bmp.close();
-        } catch (_) { /* 比率が取れなくても表示は続ける */ }
-        idbPut({ key, blob: sb, size: sb.size, aspect, last_used: Date.now() }).catch(() => {});
-        return { blob: sb, aspect };
-      }
-    }
-    // 3) 生成（同時2件まで）
-    await acquire();
+    // 1.5) 版ずれ救済: 旧版の表紙が残っていれば即時にそれを返し、現行版は裏で取り直す。
+    //      版の差し替え（Drive 再アップロードを開く/同期で検知）直後でも表紙が消えない。
     try {
-      const made = await generateCover(book);
-      if (made && key) {
-        idbPut({ key, blob: made.blob, size: made.blob.size, aspect: made.aspect, last_used: Date.now() }).catch(() => {});
+      const stale = await idbGetAnyVersion(book.file_id);
+      if (stale && stale.blob) {
+        if (key && !revalidating.has(key)) {
+          revalidating.add(key);
+          fetchAndCacheCover(book, key)
+            .catch(() => {})
+            .finally(() => revalidating.delete(key));
+        }
+        return { blob: stale.blob, aspect: stale.aspect || null };
       }
-      return made;
-    } finally {
-      release();
-    }
+    } catch (_) { /* 救済が使えなければ通常取得へ */ }
+    // 2) サーバー表紙 → 3) 生成
+    return fetchAndCacheCover(book, key);
   })();
   if (key) {
     inflight.set(key, job);
@@ -197,13 +237,17 @@ async function loadCover(book) {
   return job;
 }
 
-/* キャッシュだけを覗く（生成はしない）。読み込み画面の表紙表示用 */
+/* キャッシュだけを覗く（生成はしない）。読み込み画面の表紙表示用。
+   現行版が無ければ旧版でも返す（版差し替え直後の読み込み画面で表紙が消えないように） */
 export async function peekCover(book) {
   const key = coverKey(book);
-  if (!key) return null;
   try {
-    const hit = await idbGet(key);
-    return hit && hit.blob ? { blob: hit.blob, aspect: hit.aspect || null } : null;
+    if (key) {
+      const hit = await idbGet(key);
+      if (hit && hit.blob) return { blob: hit.blob, aspect: hit.aspect || null };
+    }
+    const stale = await idbGetAnyVersion(book.file_id);
+    return stale && stale.blob ? { blob: stale.blob, aspect: stale.aspect || null } : null;
   } catch (_) { return null; }
 }
 
@@ -215,12 +259,12 @@ function clipAspect(aspect) {
 
 const objectUrls = new WeakMap(); // covEl -> object URL（差し替え時に解放）
 
-async function applyCover(covEl, book) {
+async function applyCover(covEl, book, attempt = 0) {
   if (covEl.dataset.coverDone === "1") return;
   covEl.dataset.coverDone = "1";
   try {
     const made = await loadCover(book);
-    if (!made || !made.blob) return; // 静かに CSS カバーへフォールバック
+    if (!made || !made.blob) { scheduleCoverRetry(covEl, book, attempt); return; }
     if (!covEl.isConnected) return;
     const clipped = clipAspect(made.aspect);
     if (clipped) covEl.style.aspectRatio = String(clipped);
@@ -239,9 +283,21 @@ async function applyCover(covEl, book) {
     img.onerror = () => { try { img.remove(); } catch (_) {} delete covEl.dataset.coverDone; };
     img.src = url;
   } catch (_) {
-    // 圏外・版不一致・生成失敗はすべて静かに装丁カバーのままにする
-    delete covEl.dataset.coverDone;
+    // 圏外・版不一致・生成失敗はすべて静かに装丁カバーのままにする（再試行はする）
+    scheduleCoverRetry(covEl, book, attempt);
   }
+}
+
+/* 取得失敗時のビュー内再試行（最大2回、4秒→12秒）。
+   版フリップ直後の 409 や一時的な生成失敗で、その表示中ずっと装丁カバーのまま
+   固まらないようにする。再描画を待たずに回復するのが目的。 */
+function scheduleCoverRetry(covEl, book, attempt) {
+  delete covEl.dataset.coverDone;
+  if (attempt >= 2 || !covEl.isConnected) return;
+  const delay = attempt === 0 ? 4000 : 12000;
+  setTimeout(() => {
+    if (covEl.isConnected) applyCover(covEl, book, attempt + 1).catch(() => {});
+  }, delay);
 }
 
 let observer = null;

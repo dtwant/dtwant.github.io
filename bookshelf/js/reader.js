@@ -15,11 +15,11 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261204174624589-ff897379";
-import * as pages from "./pages.js?build=20261204174624589-ff897379";
-import { openSheet, toast } from "./sheet.js?build=20261204174624589-ff897379";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204174624589-ff897379";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261204174624589-ff897379";
+import { api, ApiError, apiUrl } from "./api.js?build=20261204180923156-f082f1eb";
+import * as pages from "./pages.js?build=20261204180923156-f082f1eb";
+import { openSheet, toast } from "./sheet.js?build=20261204180923156-f082f1eb";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204180923156-f082f1eb";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261204180923156-f082f1eb";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -36,8 +36,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204174624589-ff897379").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204174624589-ff897379", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204180923156-f082f1eb").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204180923156-f082f1eb", import.meta.url).href;
       return lib;
     });
   }
@@ -97,7 +97,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261204174624589-ff897379");
+  const offline = await import("./offline.js?build=20261204180923156-f082f1eb");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -380,7 +380,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261204174624589-ff897379").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261204180923156-f082f1eb").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -396,7 +396,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261204174624589-ff897379").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261204180923156-f082f1eb").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -1306,20 +1306,26 @@ function buildScrollPages(R, root) {
       if (holder.dataset.done || holder.dataset.loading) continue;
       holder.dataset.loading = "1";
       const phys = Number(holder.dataset.phys);
-      renderPageCanvas(R, phys, { widthCss: holder.clientWidth || W, plain: true }).then((canvas) => {
+      (async () => {
+        // 見開き行はペア共有トリミングで描く（めくり見開きと揃え、左右の溝を消す）。
+        // pairFracFor は R.fracMemo でメモ化されるので追加コストはペアあたり probe 最大2回。
+        const pairPages = (holder.dataset.pages || "").split(",").map(Number).filter((n) => n > 0);
+        const cropFrac = pairPages.length === 2 ? await pairFracFor(R, pairPages) : null;
+        const canvas = await renderPageCanvas(R, phys, { widthCss: holder.clientWidth || W, plain: true, cropFrac });
         if (R.closed || !holder.isConnected) return;
         canvas.className = "scroll-canvas";
         holder.replaceChildren(canvas);
         holder.style.minHeight = "";
         delete holder.dataset.loading;
         holder.dataset.done = "1";
-      }).catch(() => { delete holder.dataset.loading; });
+      })().catch(() => { delete holder.dataset.loading; });
     }
   }, { root: view, rootMargin: "900px 0px" });
-  const mkHolder = (phys, wCss) => {
+  const mkHolder = (phys, wCss, slotPages) => {
     const holder = document.createElement("div");
     holder.className = "scroll-page";
     holder.dataset.phys = String(phys);
+    if (slotPages) holder.dataset.pages = slotPages.join(",");
     const aspect = R.aspects.get(phys) || 0.7071;
     holder.style.minHeight = Math.round(wCss / aspect) + "px";
     R.scrollObs.observe(holder);
@@ -1333,8 +1339,8 @@ function buildScrollPages(R, root) {
       row.dataset.phys = String(slot.page);
       row.dataset.pages = slot.pages.join(",");
       const displayPages = dir === "rtl" ? [...slot.pages].reverse() : [...slot.pages];
-      const share = Math.floor((W - 20 - 10 * (displayPages.length - 1)) / displayPages.length);
-      for (const phys of displayPages) row.appendChild(mkHolder(phys, share));
+      const share = Math.floor((W - 20) / displayPages.length);
+      for (const phys of displayPages) row.appendChild(mkHolder(phys, share, slot.pages));
       view.appendChild(row);
     }
   } else {
@@ -1583,7 +1589,12 @@ async function renderPageCanvas(R, phys, opts = {}) {
   c.height = Math.floor(viewport.height);
   const trim = trimSetting();
   const finish = (raw) => {
-    if (opts.plain) return raw;
+    if (opts.plain) {
+      // 縦スクロール見開き用: plain でもペア共有トリミング（opts.cropFrac）が
+      // 指定されていれば適用する。めくり見開きと同じ箱で切り、左右の溝を消す。
+      if (opts.cropFrac) { const t = cropToFrac(raw, opts.cropFrac); if (t) return t; }
+      return raw;
+    }
     let out = raw;
     if (trim !== "off") {
       // 切り取り範囲はページごとに一度だけ検出してメモ化する（プレビューと精細化で同じ箱を使い、
@@ -2774,7 +2785,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261204174624589-ff897379"), import("./offline-core.js?build=20261204174624589-ff897379")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261204180923156-f082f1eb"), import("./offline-core.js?build=20261204180923156-f082f1eb")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
