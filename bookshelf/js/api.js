@@ -213,6 +213,9 @@ class Api {
   putSpreadShift(fileId, spreadShift, contentVersion) {
     return this.request("PUT", `/api/books/${encodeURIComponent(fileId)}/spread-shift`, { spread_shift: spreadShift, content_version: contentVersion }, this.readerHeaders());
   }
+  putDirection(fileId, direction, contentVersion) {
+    return this.request("PUT", `/api/books/${encodeURIComponent(fileId)}/direction`, { direction, content_version: contentVersion }, this.readerHeaders());
+  }
   saveProgress(fileId, payload, headers) {
     return this.request("PUT", `/api/progress/${encodeURIComponent(fileId)}`, payload, { ...this.readerHeaders(), ...(headers || {}) });
   }

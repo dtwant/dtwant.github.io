@@ -155,6 +155,14 @@
       book.spread_shift = body.spread_shift;
       return { status: 200, data: { spread_shift: book.spread_shift } };
     }
+    if (seg[1] === "books" && seg[3] === "direction" && method === "PUT") {
+      const book = bookById(seg[2]);
+      if (!book) return err(404, "NOT_FOUND");
+      if ((body || {}).content_version !== "fixture-v1") return err(409, "VERSION_CHANGED");
+      if (!((body || {}).direction === "ltr" || (body || {}).direction === "rtl")) return err(400, "VALIDATION_ERROR");
+      book.direction = body.direction;
+      return { status: 200, data: { direction: book.direction } };
+    }
     if (seg[1] === "books" && seg[3] === "total-pages" && method === "PUT") {
       const book = bookById(seg[2]);
       if (!book) return err(404, "NOT_FOUND");

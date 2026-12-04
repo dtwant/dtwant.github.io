@@ -15,11 +15,11 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261204080524374-78dca261";
-import * as pages from "./pages.js?build=20261204080524374-78dca261";
-import { openSheet, toast } from "./sheet.js?build=20261204080524374-78dca261";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204080524374-78dca261";
-import { applyTrim } from "./trim.js?build=20261204080524374-78dca261";
+import { api, ApiError, apiUrl } from "./api.js?build=20261204081125790-9ea2ad45";
+import * as pages from "./pages.js?build=20261204081125790-9ea2ad45";
+import { openSheet, toast } from "./sheet.js?build=20261204081125790-9ea2ad45";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204081125790-9ea2ad45";
+import { applyTrim } from "./trim.js?build=20261204081125790-9ea2ad45";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -36,8 +36,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204080524374-78dca261").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204080524374-78dca261", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204081125790-9ea2ad45").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204081125790-9ea2ad45", import.meta.url).href;
       return lib;
     });
   }
@@ -97,7 +97,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261204080524374-78dca261");
+  const offline = await import("./offline.js?build=20261204081125790-9ea2ad45");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -187,7 +187,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261204080524374-78dca261").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261204081125790-9ea2ad45").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -713,12 +713,10 @@ function stageDims(R) {
   return { w, h };
 }
 
-/* 見開きが有効になる条件: 設定が auto で、ステージが横長かつ十分な大きさの時だけ。
-   スマホでは構造的に単ページへ落ちる（spread_mode は auto/single のみ、§6-1） */
+/* 見開きは手動指定どおり（自動判定は廃止、Kaneko 指示 2026-12-04）。
+   見開き指定なら画面の向き・大きさに関係なく2ページ並べる */
 function effectiveMode(R) {
-  if (spreadPref(R.fileId) === "single") return "single";
-  const { w, h } = stageDims(R);
-  return w >= 720 && h >= 480 && w > h ? "spread" : "single";
+  return spreadPref(R.fileId) === "spread" ? "spread" : "single";
 }
 
 function rebuildSlots(R) {
@@ -747,7 +745,9 @@ function trimSetting() {
   try { return localStorage.getItem("bookshelf.trim") || "weak"; } catch (_) { return "weak"; }
 }
 function spreadPref(fileId) {
-  try { return localStorage.getItem("bookshelf.spread." + fileId) || "auto"; } catch (_) { return "auto"; }
+  // 自動判定は廃止（Kaneko 指示 2026-12-04: 見開きにするかは自分で決める）。
+  // 旧 "auto" の保存値は単ページとして扱う。
+  try { return localStorage.getItem("bookshelf.spread." + fileId) === "spread" ? "spread" : "single"; } catch (_) { return "single"; }
 }
 
 function cacheKey(R, phys) {
@@ -2111,7 +2111,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261204080524374-78dca261"), import("./offline-core.js?build=20261204080524374-78dca261")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261204081125790-9ea2ad45"), import("./offline-core.js?build=20261204081125790-9ea2ad45")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
@@ -2181,11 +2181,19 @@ function openReaderSheet(R, initialTab = "toc", kind = "nav") {
     <div class="seg-block">
       <div class="seg-label">見開き</div>
       <div class="seg-row" role="group" aria-label="見開き">
-        <button type="button" class="seg-btn" data-spread="auto" aria-pressed="${spreadPref(R.fileId) === "auto"}">自動</button>
+        <button type="button" class="seg-btn" data-spread="spread" aria-pressed="${spreadPref(R.fileId) === "spread"}">見開き</button>
         <button type="button" class="seg-btn" data-spread="single" aria-pressed="${spreadPref(R.fileId) === "single"}">単ページ</button>
       </div>
       <button type="button" class="seg-toggle-row${spreadPref(R.fileId) === "single" ? " seg-dim" : ""}" data-shift aria-pressed="${(R.book.spread_shift || 0) === 1}">表紙ずれを補正</button>
       <p class="seg-note">見開きを1ページずらします（この本に保存）。</p>
+    </div>
+    <div class="seg-block">
+      <div class="seg-label">めくり方向</div>
+      <div class="seg-row" role="group" aria-label="めくり方向">
+        <button type="button" class="seg-btn" data-dir="rtl" aria-pressed="${(R.book.direction || "ltr") === "rtl"}">右めくり</button>
+        <button type="button" class="seg-btn" data-dir="ltr" aria-pressed="${(R.book.direction || "ltr") === "ltr"}">左めくり</button>
+      </div>
+      <p class="seg-note">ページをめくる向きです（この本に保存）。</p>
     </div>
     <div class="seg-block">
       <div class="seg-label">余白トリミング</div>
@@ -2322,6 +2330,23 @@ function openReaderSheet(R, initialTab = "toc", kind = "nav") {
     if (shiftRow) shiftRow.classList.toggle("seg-dim", b.dataset.spread === "single"); // 単ページではずらす意味がないので静かにする
     R.slotsDirty = true;
     renderSlot(R);
+  }));
+  // めくり方向（本の属性＝共有。サーバーへ保存し、成功したら組み直す）
+  el.querySelectorAll("[data-dir]").forEach((b) => b.addEventListener("click", async () => {
+    const next = b.dataset.dir;
+    if (next === (R.book.direction || "ltr")) return;
+    b.disabled = true;
+    try {
+      await api.putDirection(R.fileId, next, R.contentVersion);
+      R.book.direction = next;
+      el.querySelectorAll("[data-dir]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+      R.slotsDirty = true;
+      R.pageCache.clear();
+      await renderSlot(R);
+      toast(next === "rtl" ? "右めくりにしました" : "左めくりにしました");
+    } catch (_) {
+      toast("めくり方向を保存できませんでした");
+    } finally { b.disabled = false; }
   }));
   // ペアずれ補正（本の属性＝共有。サーバーへ保存し、成功したら組み直す）
   const shiftBtn = el.querySelector("[data-shift]");
