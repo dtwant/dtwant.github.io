@@ -7,8 +7,8 @@
 // 取得中の file エンドポイントの 409（版変更）で行う。
 // 完成処理（data＋meta＋parts 後片付け）と削除は単一トランザクションで原子的に行う
 // （片方だけ書けて版と本体がずれる事故を防ぐ。Codex r6 1周目・致命的指摘への対応）。
-import { api } from "./api.js?build=20261204083343651-42c6bd18";
-import { planChunks, missingChunks, OFFLINE_LIMIT_BYTES } from "./offline-core.js?build=20261204083343651-42c6bd18";
+import { api } from "./api.js?build=20261204084247861-37743932";
+import { planChunks, missingChunks, OFFLINE_LIMIT_BYTES } from "./offline-core.js?build=20261204084247861-37743932";
 
 const DB_NAME = "bookshelf-offline";
 const DB_VERSION = 1;

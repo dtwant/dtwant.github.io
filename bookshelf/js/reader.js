@@ -15,11 +15,11 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261204083343651-42c6bd18";
-import * as pages from "./pages.js?build=20261204083343651-42c6bd18";
-import { openSheet, toast } from "./sheet.js?build=20261204083343651-42c6bd18";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204083343651-42c6bd18";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261204083343651-42c6bd18";
+import { api, ApiError, apiUrl } from "./api.js?build=20261204084247861-37743932";
+import * as pages from "./pages.js?build=20261204084247861-37743932";
+import { openSheet, toast } from "./sheet.js?build=20261204084247861-37743932";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204084247861-37743932";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261204084247861-37743932";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -36,8 +36,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204083343651-42c6bd18").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204083343651-42c6bd18", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204084247861-37743932").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204084247861-37743932", import.meta.url).href;
       return lib;
     });
   }
@@ -97,7 +97,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261204083343651-42c6bd18");
+  const offline = await import("./offline.js?build=20261204084247861-37743932");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -188,7 +188,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261204083343651-42c6bd18").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261204084247861-37743932").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -983,6 +983,12 @@ function updateFinishCta(R, root) {
 
 function step(R, delta, e) {
   if (R.scrollMode) {
+    if (effectiveMode(R) === "spread") {
+      currentSlot(R);
+      const t = R.slots[R.slotIdx + delta];
+      if (t) scrollToPhys(R, t.page);
+      return;
+    }
     const idx = R.ctx.V.indexOf(R.current);
     const n = R.ctx.V[idx + delta];
     if (n != null) scrollToPhys(R, n);
@@ -1062,6 +1068,9 @@ function buildScrollPages(R, root) {
   view.innerHTML = "";
   if (R.scrollObs) R.scrollObs.disconnect();
   const W = view.clientWidth || 360;
+  // 見開き設定の本は、見開き（2ページ1行）のまま縦に流す（Kaneko 指示 2026-12-04）
+  const spread = effectiveMode(R) === "spread";
+  if (spread) rebuildSlots(R);
   R.scrollObs = new IntersectionObserver((entries) => {
     for (const en of entries) {
       if (!en.isIntersecting) continue;
@@ -1069,7 +1078,7 @@ function buildScrollPages(R, root) {
       if (holder.dataset.done || holder.dataset.loading) continue;
       holder.dataset.loading = "1";
       const phys = Number(holder.dataset.phys);
-      renderPageCanvas(R, phys, { widthCss: W, plain: true }).then((canvas) => {
+      renderPageCanvas(R, phys, { widthCss: holder.clientWidth || W, plain: true }).then((canvas) => {
         if (R.closed || !holder.isConnected) return;
         canvas.className = "scroll-canvas";
         holder.replaceChildren(canvas);
@@ -1079,19 +1088,31 @@ function buildScrollPages(R, root) {
       }).catch(() => { delete holder.dataset.loading; });
     }
   }, { root: view, rootMargin: "900px 0px" });
-  for (const phys of R.ctx.V) {
+  const mkHolder = (phys, wCss) => {
     const holder = document.createElement("div");
     holder.className = "scroll-page";
     holder.dataset.phys = String(phys);
     const aspect = R.aspects.get(phys) || 0.7071;
-    holder.style.minHeight = Math.round(W / aspect) + "px";
-    view.appendChild(holder);
+    holder.style.minHeight = Math.round(wCss / aspect) + "px";
     R.scrollObs.observe(holder);
+    return holder;
+  };
+  if (spread) {
+    const dir = R.book.direction || "ltr";
+    for (const slot of R.slots) {
+      const row = document.createElement("div");
+      row.className = "scroll-row";
+      row.dataset.phys = String(slot.page);
+      row.dataset.pages = slot.pages.join(",");
+      const displayPages = dir === "rtl" ? [...slot.pages].reverse() : [...slot.pages];
+      const share = Math.floor((W - 20 - 10 * (displayPages.length - 1)) / displayPages.length);
+      for (const phys of displayPages) row.appendChild(mkHolder(phys, share));
+      view.appendChild(row);
+    }
+  } else {
+    for (const phys of R.ctx.V) view.appendChild(mkHolder(phys, W));
   }
-  requestAnimationFrame(() => {
-    const cur = view.querySelector(`[data-phys="${R.current}"]`);
-    if (cur) view.scrollTop = Math.max(0, cur.offsetTop - 10);
-  });
+  requestAnimationFrame(() => { scrollToPhys(R, R.current); });
   if (!view.dataset.bound) {
     view.dataset.bound = "1";
     let tick = false;
@@ -1123,7 +1144,12 @@ function syncScrollCurrent(R, root) {
 function scrollToPhys(R, phys) {
   const root = document.getElementById("reader");
   const view = root && root.querySelector(".scroll-view");
-  const h = view && view.querySelector(`[data-phys="${phys}"]`);
+  if (!view) return;
+  let h = null;
+  for (const r of view.querySelectorAll(".scroll-row")) {
+    if ((r.dataset.pages || "").split(",").map(Number).includes(phys)) { h = r; break; }
+  }
+  if (!h) h = view.querySelector(`.scroll-page[data-phys="${phys}"]`);
   if (!h) return;
   view.scrollTop = Math.max(0, h.offsetTop - 10);
   if (phys !== R.current) {
@@ -2171,7 +2197,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261204083343651-42c6bd18"), import("./offline-core.js?build=20261204083343651-42c6bd18")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261204084247861-37743932"), import("./offline-core.js?build=20261204084247861-37743932")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
@@ -2279,7 +2305,7 @@ function openReaderSheet(R, initialTab = "toc", kind = "nav") {
         <button type="button" class="seg-btn" data-readmode="page" aria-pressed="${readMode() === "page"}">横めくり</button>
         <button type="button" class="seg-btn" data-readmode="scroll" aria-pressed="${readMode() === "scroll"}">縦スクロール</button>
       </div>
-      <p class="seg-note">縦スクロールは漫画やスマホで読みやすい連続表示です。</p>
+      <p class="seg-note">縦スクロールは連続表示です。見開き設定の本では、見開きのまま縦に流れます。</p>
     </div>
     <div class="seg-block">
       <div class="seg-label">タップ範囲</div>
@@ -2389,7 +2415,7 @@ function openReaderSheet(R, initialTab = "toc", kind = "nav") {
     const shiftRow = el.querySelector("[data-shift]");
     if (shiftRow) shiftRow.classList.toggle("seg-dim", b.dataset.spread === "single"); // 単ページではずらす意味がないので静かにする
     R.slotsDirty = true;
-    renderSlot(R);
+    if (R.scrollMode) buildScrollPages(R, root); else renderSlot(R);
   }));
   // めくり方向（本の属性＝共有。サーバーへ保存し、成功したら組み直す）
   el.querySelectorAll("[data-dir]").forEach((b) => b.addEventListener("click", async () => {
