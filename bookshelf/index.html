@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>書庫 — 本棚アプリ</title>
+<!-- PWA: 主環境はホーム画面追加（standalone）。manifest／アイコン／起動画像 -->
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#101114">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="書庫">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="apple-touch-startup-image" href="splash/splash-1290x2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="splash/splash-1170x2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="splash/splash-2048x2732.png" media="(device-width: 1024px) and (device-height: 1366px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="splash/splash-2732x2048.png" media="(device-width: 1024px) and (device-height: 1366px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)">
+<link rel="apple-touch-startup-image" href="splash/splash-1668x2388.png" media="(device-width: 834px) and (device-height: 1194px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="splash/splash-2388x1668.png" media="(device-width: 834px) and (device-height: 1194px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)">
+<script>
+/* FOUC 防止: CSS 読込前に保存済みテーマを先付けする（テーマは端末ローカル保持） */
+try { var t = localStorage.getItem("bookshelf.theme"); if (t === "dark" || t === "wood" || t === "paper") document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div class="app" id="app">
+  <!-- ヘッダー: 同期状態の表示はこの中だけ（常駐フロート UI は置かない） -->
+  <header class="app-head">
+    <h1 class="app-title">書庫</h1>
+    <div class="head-spacer"></div>
+    <span class="sync-badge" id="syncBadge" data-state="syncing" role="status">
+      <span class="dot" aria-hidden="true"></span><span id="syncBadgeText"><b>同期中</b></span>
+    </span>
+    <button type="button" class="reader-badge" id="readerBadge" aria-haspopup="dialog" title="読み手を切り替える">
+      <span class="rb-initial" id="readerBadgeInitial" aria-hidden="true">?</span>
+      <span id="readerBadgeName">読み手</span>
+    </button>
+  </header>
+
+  <main id="main">
+    <section class="view" id="view-shelf" aria-label="本棚"></section>
+    <section class="view" id="view-history" aria-label="履歴" hidden></section>
+    <section class="view" id="view-bookmarks" aria-label="しおり" hidden></section>
+    <section class="view" id="view-search" aria-label="検索" hidden></section>
+    <section class="view" id="view-settings" aria-label="設定" hidden></section>
+  </main>
+
+  <nav class="tabbar" id="tabbar" aria-label="メインメニュー"></nav>
+</div>
+
+<!-- リーダー -->
+<div class="reader" id="reader" role="region" aria-label="リーダー" hidden></div>
+
+<!-- シート差し込み口 -->
+<div id="sheetRoot"></div>
+<div id="toastRoot"></div>
+
+<script src="js/fixtures.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

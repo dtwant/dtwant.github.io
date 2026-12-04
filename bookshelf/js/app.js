@@ -1,0 +1,878 @@
+/* 本棚アプリ Phase 1 フロント骨格 — メインコントローラ。
+   作法: 同期状態の表示はヘッダー内バッジのみ。書名は全ての本に常時表示。
+   データ取得は API 優先、無ければ fixtures.js へフォールバック（api.js が判定）。 */
+import { api, apiUrl } from "./api.js";
+import * as pages from "./pages.js";
+import { openSheet, toast } from "./sheet.js";
+import { openConsultSheet, deviceLabel } from "./consult.js";
+import { watchCover } from "./covers.js";
+
+const state = {
+  readers: [],
+  reader: null,
+  shelf: null,
+  tab: "shelf",
+  folderId: null,
+  searchQuery: "",
+  unseenDone: 0,
+};
+
+const TABS = [
+  { id: "shelf", label: "本棚", icon: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5V5.5"/><path d="M8 7h8"/>' },
+  { id: "history", label: "履歴", icon: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>' },
+  { id: "bookmarks", label: "しおり", icon: '<path d="M7 3.5h10V21l-5-3.6L7 21z"/>' },
+  { id: "search", label: "検索", icon: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>' },
+  { id: "settings", label: "設定", icon: '<circle cx="12" cy="12" r="3.2"/><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3M6 6l2.1 2.1M15.9 15.9L18 18M18 6l-2.1 2.1M8.1 15.9L6 18"/>' },
+];
+
+/* ---------- 同期バッジ（ヘッダー内のみ） ---------- */
+const SYNC_TEXT = {
+  syncing: "<b>同期中</b>",
+  synced: "<b>同期済み</b>",
+  pending: "<b>未送信</b> あり",
+  failed: "<b>保存失敗</b>",
+  conflict: "<b>競合</b> があります",
+};
+export function setSync(s, timeText) {
+  const badge = document.getElementById("syncBadge");
+  const text = document.getElementById("syncBadgeText");
+  if (!badge || !text) return;
+  if (api.mode === "fixture") {
+    // モック表示中は「同期済み」と誤認させない（バッジで明示する）
+    badge.dataset.state = "fixture";
+    text.innerHTML = "<b>モック表示</b>";
+    return;
+  }
+  badge.dataset.state = s;
+  text.innerHTML = SYNC_TEXT[s] + (s === "synced" && timeText ? ` <span class="num">${timeText}</span>` : "");
+}
+
+/* ---------- 同期 ---------- */
+// サーバー側の全棚走査は1回の実行で終わらないことがある（status: "partial" で
+// 返る）。partial の間は続けて呼び出し、走査を完走させる（上限つき）。
+async function syncFully() {
+  let r = await api.sync();
+  let guard = 0;
+  while (r && r.status === "partial" && guard++ < 40) r = await api.sync();
+  return r;
+}
+
+/* ---------- 起動 ---------- */
+let booted = false;
+async function boot() {
+  if (booted) return;
+  booted = true;
+  buildTabbar();
+  document.getElementById("readerBadge").addEventListener("click", () => openReaderSwitchSheet());
+  let session = null;
+  try {
+    session = await api.init();
+    state.readers = session.readers || [];
+    state.reader = state.readers.find((r) => r.reader_id === session.reader_id) || null;
+  } catch (_) {
+    setSync("failed");
+  }
+  // 前回の読み手を自動復帰する（セッション未確定の時だけ）
+  if (!state.reader) {
+    const preferred = localStorage.getItem("bookshelf.preferredReaderId");
+    if (preferred && state.readers.some((r) => r.reader_id === preferred)) {
+      try {
+        const s2 = await api.switchReader(preferred);
+        state.reader = state.readers.find((r) => r.reader_id === s2.reader_id) || null;
+      } catch (_) {}
+    }
+  }
+  updateReaderBadge();
+  // それでも未確定なら、選択が終わるまで棚取得へ進まない（閉じられないシートで待つ）。
+  // 例外（ラウンド6）：圏外の冷起動などでセッション自体が取れなかった時は、端末保存がある場合に限り
+  // 選択シートで塞がずに棚フォールバック（保存した本だけ開ける）へ進む。読み手はスナップショット側を使う。
+  if (!state.reader) {
+    const hasOffline = !session && await import("./offline.js").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
+    if (!hasOffline) await openReaderSwitchSheet(true);
+  }
+  // 復帰順序: セッション確認 → ローカル退避の再送 → 棚取得
+  const readerMod = await import("./reader.js");
+  await readerMod.flushPendingProgress().catch(() => {});
+  await loadShelf();
+  // 起動時 sync（自動実行のクールダウンはサーバー側契約）
+  syncFully().then(async (r) => {
+    if (state.shelf && r.generation !== state.shelf.generation) await loadShelf();
+    else setSync("synced", timeOf(r.synced_at));
+  }).catch(() => setSync("failed"));
+
+  // 他タブの読み手切替通知で状態系キャッシュを破棄して再取得
+  const onExternalReaderChange = async () => {
+    let s = await api.getSession().catch(() => null); // api.readerId も同期される
+    if (!s) {
+      // 切替で世代が進み、このタブの旧トークンが失効している場合はセッションを取り直す。
+      // 発行時は共有された preferredReaderId（切替タブが localStorage に書く）を優先する。
+      s = await api.init().catch(() => null);
+      const preferred = localStorage.getItem("bookshelf.preferredReaderId");
+      if (s && preferred && s.reader_id !== preferred && state.readers.some((r) => r.reader_id === preferred)) {
+        s = await api.switchReader(preferred).catch(() => s);
+      }
+    }
+    if (!s) return;
+    state.reader = state.readers.find((r) => r.reader_id === s.reader_id) || state.reader;
+    state.folderId = null;
+    updateReaderBadge();
+    window.dispatchEvent(new CustomEvent("bookshelf:reader-changed")); // リーダーが開いていれば安全に閉じる
+    await loadShelf();
+    // 棚以外のタブを見ている場合も、そのタブを描き直す
+    if (state.tab === "history") renderHistory();
+    else if (state.tab === "bookmarks") renderBookmarks();
+    else if (state.tab === "search") renderSearch();
+    else if (state.tab === "settings") renderSettings();
+  };
+  // 相談の既読化に合わせて設定タブの未読バッジをその場で減らす
+  document.addEventListener("bookshelf:consult-seen", () => {
+    if (state.unseenDone > 0) { state.unseenDone -= 1; buildTabbar(); }
+  });
+  // アプリへ戻ってきたら未読件数を取り直す（相談の完了は裏で進むため）
+  let lastVisCheck = Date.now();
+  document.addEventListener("visibilitychange", async () => {
+    if (document.visibilityState !== "visible") return;
+    if (Date.now() - lastVisCheck < 60000) return;
+    lastVisCheck = Date.now();
+    try {
+      const shelf = await api.getShelf();
+      state.unseenDone = shelf.consultation_unseen_done || 0;
+      buildTabbar();
+    } catch (_) {}
+  });
+  try {
+    const bc = new BroadcastChannel("bookshelf");
+    bc.addEventListener("message", async (e) => {
+      if (e.data && e.data.type === "reader-changed") await onExternalReaderChange();
+    });
+  } catch (_) {}
+  window.addEventListener("storage", async (e) => {
+    if (e.key === "bookshelf.preferredReaderId") await onExternalReaderChange();
+  });
+}
+
+function timeOf(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+}
+
+function updateReaderBadge() {
+  const initial = document.getElementById("readerBadgeInitial");
+  const name = document.getElementById("readerBadgeName");
+  const badge = document.getElementById("readerBadge");
+  if (!state.reader) { initial.textContent = "?"; name.textContent = "読み手を選択"; return; }
+  initial.textContent = state.reader.display_name.slice(0, 1);
+  initial.style.background = state.reader.badge_color;
+  badge.style.setProperty("--rb-color", state.reader.badge_color);
+  name.textContent = state.reader.display_name;
+}
+
+/* ---------- タブ ---------- */
+function buildTabbar() {
+  const bar = document.getElementById("tabbar");
+  bar.innerHTML = TABS.map((t) => `
+    <button type="button" class="tab-btn" data-tab="${t.id}" ${state.tab === t.id ? 'aria-current="page"' : ""}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">${t.icon}</svg>
+      <span>${t.label}</span><span class="tab-ind" aria-hidden="true"></span>
+      ${t.id === "settings" && state.unseenDone > 0 ? `<span class="tab-badge num">${state.unseenDone}</span>` : ""}
+    </button>`).join("");
+  bar.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+}
+
+function switchTab(id) {
+  state.tab = id;
+  for (const t of TABS) {
+    document.getElementById("view-" + t.id).hidden = t.id !== id;
+    const btn = document.querySelector(`.tab-btn[data-tab="${t.id}"]`);
+    if (btn) { if (t.id === id) btn.setAttribute("aria-current", "page"); else btn.removeAttribute("aria-current"); }
+  }
+  if (id === "history") renderHistory();
+  if (id === "bookmarks") renderBookmarks();
+  if (id === "search") renderSearch();
+  if (id === "settings") renderSettings();
+}
+
+/* ---------- 本棚 ---------- */
+async function loadShelf() {
+  setSync("syncing");
+  try {
+    state.shelf = await api.getShelf();
+    state.unseenDone = state.shelf.consultation_unseen_done || 0;
+    buildTabbar();
+    setSync("synced", timeOf(state.shelf.synced_at));
+    renderShelf();
+  } catch (_) {
+    setSync("failed");
+    const view = document.getElementById("view-shelf");
+    view.innerHTML = `<div class="empty">棚を読み込めませんでした。<br><button type="button" class="clear-btn" id="retryShelf">再試行</button></div>`;
+    document.getElementById("retryShelf").addEventListener("click", loadShelf);
+    renderOfflineShelfFallback(view); // 圏外でも、端末保存した本だけは開ける導線を残す（ラウンド6）
+  }
+}
+
+/* 棚が読めない時（圏外起動など）のフォールバック：端末保存の一覧を棚ビューに出す */
+async function renderOfflineShelfFallback(view) {
+  let offline, core;
+  try { [offline, core] = await Promise.all([import("./offline.js"), import("./offline-core.js")]); } catch { return; }
+  const saved = await offline.listSaved().catch(() => []);
+  if (!saved.length || !document.body.contains(view)) return;
+  const box = document.createElement("div");
+  box.appendChild(sectionEl("オフラインで読める本", `${saved.length} 冊`));
+  const list = document.createElement("div");
+  list.className = "settings-list";
+  for (const m of saved) {
+    const row = document.createElement("div");
+    row.className = "settings-row offline-row";
+    row.innerHTML = `<span class="off-main"><span class="off-title">${escapeHtml(m.title)}</span><span class="off-meta num">${core.formatBytes(m.file_size)} ・ 端末に保存済み</span></span><span class="off-actions"><button type="button" class="mini-btn">開く</button></span>`;
+    row.querySelector("button").addEventListener("click", () => openBook(m.file_id, { offlineManifest: m }));
+    list.appendChild(row);
+  }
+  box.appendChild(list);
+  view.appendChild(box);
+}
+
+function bookCtxOf(book) { return pages.bookContext(book); }
+function bookPercent(book) {
+  const p = book.my_progress;
+  if (!p) return 0;
+  if (!book.total_pages) return p.percent ?? 0;
+  const { V, S } = bookCtxOf(book);
+  return pages.percentOf(book, p.through_page ?? p.page, V, S);
+}
+
+/* ペーパーテーマの標本ラベル（DESIGN.md themes.paper.specimen-label）。
+   番号体系は Known Gaps で未定のため、表示専用の簡易派生ルールを使う:
+   シリーズ名（無ければ書名）の先頭2文字 ＋「・」＋ 巻数2桁ゼロ埋め（巻数が無ければ「単」）。
+   例: シリーズ「数学のかんどころ」4巻 → 「数学・04」。詳細は front/README.md。 */
+export function specimenLabel(book) {
+  const head = [...(book.series_name || book.title || "")].slice(0, 2).join("");
+  const vol = book.volume_no != null ? String(book.volume_no).padStart(2, "0") : "単";
+  return `${head}・${vol}`;
+}
+
+function coverEl(book, { mini = false, inButton = false } = {}) {
+  const p = book.my_progress;
+  const pct = Math.round(bookPercent(book) * 100);
+  const rawAspect = book.cover_aspect || 0.707;
+  // 縦長（aspect<=1.0）は高さが伸びすぎないよう 0.85 で頭打ちにする。横長のみ 1.33 まで許す
+  const aspect = rawAspect <= 1.0 ? Math.min(0.85, Math.max(0.60, rawAspect)) : Math.min(1.33, rawAspect);
+  const dir = book.direction || "ltr";
+  const vol = book.volume_no != null ? String(book.volume_no).padStart(2, "0") : "";
+  const shortTitle = book.series_name && book.title.startsWith(book.series_name)
+    ? book.title.slice(book.series_name.length).replace(/^[\d\s　]+/, "")
+    : book.title;
+  const el = document.createElement("div");
+  el.className = "cov";
+  el.dataset.dir = dir;
+  el.style.aspectRatio = String(aspect);
+  el.style.setProperty("--cov-h", book.cover_hue ?? 220);
+  if (!inButton) {
+    el.setAttribute("role", "img");
+    el.setAttribute("aria-label", pages.displayTitle(book));
+  }
+  el.innerHTML = `
+    <div class="k-top"><span class="k-series">${escapeHtml(book.series_name || "")}</span>${vol ? `<span class="k-no">${vol}</span>` : ""}</div>
+    <div class="k-title">${escapeHtml(shortTitle)}</div>
+    ${book.publisher ? `<div class="k-pub">${escapeHtml(book.publisher)}</div>` : ""}
+    <span class="specimen">${escapeHtml(specimenLabel(book))}</span>
+    ${p && pct > 0 ? `<div class="prog"><i style="width:${p.is_finished ? 100 : pct}%"></i></div>` : ""}`;
+  // 実表紙の生成/取得をフックする（可視になったら非同期。失敗時は装丁カバーのまま）
+  watchCover(el, book);
+  return el;
+}
+
+function cellEl(book) {
+  const wrap = document.createElement("div");
+  wrap.className = "cell";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "cell-open";
+  btn.appendChild(coverEl(book, { inButton: true }));
+  btn.addEventListener("click", () => openBook(book.file_id));
+  const title = document.createElement("div");
+  title.className = "cell-title"; // 書名は常時表示（設定で消せない）
+  title.textContent = pages.displayTitle(book);
+  const meta = document.createElement("div");
+  meta.className = "cell-meta num";
+  const p = book.my_progress;
+  if (p && p.is_finished) meta.innerHTML = `<span class="cell-finished">読了</span>`;
+  else if (p) {
+    const { V, S } = bookCtxOf(book);
+    const d = pages.pageDisplay(book, p.page, V, S);
+    meta.textContent = `${d.text} ・ ${Math.round(bookPercent(book) * 100)}%`;
+  } else meta.textContent = book.total_pages ? `全${book.total_pages}ページ` : "ページ数未登録";
+  wrap.append(btn, title, meta);
+  return wrap;
+}
+
+function folderCellEl(folder, books) {
+  const wrap = document.createElement("div");
+  wrap.className = "cell";
+  const inFolder = books.filter((b) => b.folder_id === folder.folder_id);
+  // フォールバック: 最近読んだ本 → 先頭の本 → 装丁カバー
+  const recent = [...inFolder].filter((b) => b.my_progress).sort((a, b) => (b.my_progress.last_read_at || 0) - (a.my_progress.last_read_at || 0))[0];
+  const rep = recent || inFolder[0];
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "fcell";
+  if (rep) {
+    const thumb = document.createElement("div");
+    thumb.className = "fthumb";
+    thumb.appendChild(coverEl(rep, { mini: true, inButton: true }));
+    btn.appendChild(thumb);
+  }
+  btn.addEventListener("click", () => { state.folderId = folder.folder_id; renderShelf(); });
+  const title = document.createElement("div");
+  title.className = "cell-title";
+  title.textContent = folder.name;
+  const meta = document.createElement("div");
+  meta.className = "cell-meta num";
+  meta.textContent = `${inFolder.length}冊`;
+  wrap.append(btn, title, meta);
+  return wrap;
+}
+
+function sectionEl(label, countText) {
+  const s = document.createElement("div");
+  s.className = "sec-label";
+  s.innerHTML = `<h2>${escapeHtml(label)}</h2><span class="cnt num">${escapeHtml(countText || "")}</span>`;
+  return s;
+}
+function boardEl() { const b = document.createElement("div"); b.className = "board"; b.setAttribute("aria-hidden", "true"); return b; }
+function gridOf(cells) { const g = document.createElement("div"); g.className = "grid"; cells.forEach((c) => g.appendChild(c)); return g; }
+
+let shelfRenderSeq = 0;
+async function renderShelf() {
+  const seq = ++shelfRenderSeq;
+  const view = document.getElementById("view-shelf");
+  view.innerHTML = "";
+  const shelf = state.shelf;
+  if (!shelf) return;
+  const books = shelf.books || [];
+
+  // フォルダ内表示
+  if (state.folderId) {
+    const folder = (shelf.folders || []).find((f) => f.folder_id === state.folderId);
+    const back = document.createElement("button");
+    back.type = "button"; back.className = "clear-btn"; back.style.cssText = "min-height:44px;padding:6px 12px;border:1px solid var(--line-strong);border-radius:var(--btn-radius)";
+    back.textContent = "← 本棚へ戻る";
+    back.addEventListener("click", () => { state.folderId = null; renderShelf(); });
+    view.appendChild(back);
+    view.appendChild(sectionEl(folder ? folder.name : "フォルダ", `${books.filter((b) => b.folder_id === state.folderId).length}冊`));
+    const inFolder = books.filter((b) => b.folder_id === state.folderId)
+      .sort((a, b) => (a.series_name || "").localeCompare(b.series_name || "") || (a.volume_no ?? 999) - (b.volume_no ?? 999) || a.title.localeCompare(b.title));
+    if (!inFolder.length) {
+      const e = document.createElement("div");
+      e.className = "empty";
+      e.innerHTML = `このフォルダは空です。<br>Drive に本を入れるとここに並びます。`;
+      view.appendChild(e);
+    } else {
+      view.appendChild(gridOf(inFolder.map(cellEl)));
+      view.appendChild(boardEl());
+    }
+    return;
+  }
+
+  // 続きから読む（横スクロールレーン・複数冊）を最上段に置く（Tier 1：まず続きから手が伸びる導線）。
+  // 端末引き継ぎの注記は独立バナーにせず、先頭カードの中に統合する（同じ本が二重に出ないように）。
+  let cont = null;
+  try { cont = await api.getContinueReading(); } catch (_) {}
+  if (seq !== shelfRenderSeq) return; // 描画競合: 新しい描画が始まっていたら中断
+  const contItems = (cont && cont.items) || [];
+  if (contItems.length) {
+    view.appendChild(sectionEl("続きから読む", "最近開いた順"));
+    const lane = document.createElement("div");
+    lane.className = "hero-lane";
+    const myLabel = deviceLabel();
+    contItems.forEach((item, idx) => {
+      // 自端末の名前が未設定の間は「別端末」判定ができないため、注記は出さない（誤発火防止）
+      const crossDevice = idx === 0 && myLabel && shelf.resume && shelf.resume.file_id === item.book.file_id
+        && shelf.resume.device_label && shelf.resume.device_label !== myLabel;
+      lane.appendChild(heroEl(item.book, item.progress, crossDevice ? shelf.resume.device_label : null));
+    });
+    view.appendChild(lane);
+  }
+
+  // 相手からのおすすめ段（相手が読了・自分は未読了／相手の付箋つき。§30）
+  try {
+    const rec = await api.getRecommendations();
+    if (seq !== shelfRenderSeq) return;
+    const pf = (rec && rec.partner_finished) || [];
+    const noted = (rec && rec.noted) || [];
+    if (pf.length || noted.length) {
+      view.appendChild(sectionEl("相手からのおすすめ", "相手が読了・自分はまだの本"));
+      if (pf.length) view.appendChild(gridOf(pf.map((x) => cellEl(x.book))));
+      if (noted.length) {
+        const n = document.createElement("div");
+        n.className = "rec-note-line";
+        n.textContent = "付箋つきのおすすめ：" + noted.map((x) => {
+          const author = (state.readers || []).find((r) => r.reader_id === x.note_author);
+          return `『${pages.displayTitle(x.book)}』（${author ? author.display_name : "相手"}）`;
+        }).join("、");
+        view.appendChild(n);
+        view.appendChild(gridOf(noted.map((x) => cellEl(x.book))));
+      }
+      view.appendChild(boardEl());
+    }
+  } catch (_) { /* おすすめは補助情報。失敗しても棚は出す */ }
+
+  // フォルダ段
+  if ((shelf.folders || []).length) {
+    view.appendChild(sectionEl("フォルダ", `${shelf.folders.length}フォルダ`));
+    view.appendChild(gridOf(shelf.folders.map((f) => folderCellEl(f, books))));
+    view.appendChild(boardEl());
+  }
+
+  // シリーズ別セクション（フォルダ内の本はフォルダ段から開くため、ここでは二重に出さない）
+  const groups = new Map();
+  for (const b of books) {
+    if (b.folder_id) continue;
+    const key = b.series_name || "その他";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(b);
+  }
+  for (const [label, list] of groups) {
+    const sorted = [...list].sort((a, b) => (a.volume_no ?? 999) - (b.volume_no ?? 999));
+    view.appendChild(sectionEl(label, `${list.length}冊`));
+    view.appendChild(gridOf(sorted.map(cellEl)));
+    view.appendChild(boardEl());
+  }
+  if (!books.length) {
+    const e = document.createElement("div");
+    e.className = "empty";
+    e.innerHTML = `本がまだありません。<br>Drive の棚フォルダに本を入れるとここに並びます。`;
+    view.appendChild(e);
+  }
+}
+
+function heroEl(book, progress, crossDeviceLabel = null) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "hero";
+  btn.dataset.dir = book.direction || "ltr";
+  const pct = Math.round(bookPercent({ ...book, my_progress: progress }) * 100);
+  const { V, S } = pages.bookContext(book);
+  const d = pages.pageDisplay(book, progress.page, V, S);
+  const denom = book.total_pages ? V.length - (pages.posInV(S, V) || 1) + 1 : 0;
+  const remain = denom && progress ? Math.max(0, denom - (pages.logicalOf(progress.through_page ?? progress.page, V, S) || 0)) : null;
+  btn.innerHTML = `
+    <span class="hero-info">
+      <span class="h-ttl">${escapeHtml(pages.displayTitle(book))}</span>
+      <span class="h-meta num">${d.text}${denom ? ` / ${denom}` : ""}${remain != null ? ` ・ 残り${remain}ページ` : ""}</span>
+      <span class="sig"><i style="width:${pct}%"></i></span>
+      ${crossDeviceLabel ? `<span class="lane-note">${escapeHtml(crossDeviceLabel)} で読んでいた本です</span>` : ""}
+      <span class="h-row"><span class="h-when">${pages.relativeTime(progress.last_read_at)}に読んだ${progress.device_label ? ` ・ ${escapeHtml(progress.device_label)}` : ""}</span><span class="resume-btn">続きを読む</span></span>
+    </span>`;
+  btn.insertBefore(coverEl(book, { inButton: true }), btn.firstChild);
+  btn.addEventListener("click", () => openBook(book.file_id));
+  return btn;
+}
+
+/* ---------- 本を開く ---------- */
+async function openBook(fileId, opts = {}) {
+  document.getElementById("tabbar").hidden = true;
+  const readerMod = await import("./reader.js");
+  await readerMod.openReader(fileId, {
+    readerName: state.reader ? state.reader.display_name : "",
+    readerColor: state.reader ? state.reader.badge_color : "#999",
+    setSync,
+    onClose: () => { loadShelf(); },
+  }, opts);
+}
+
+/* ---------- 読み手切替シート ---------- */
+async function pendingForCurrentReader() {
+  // 退避は読み手×本のキーで分かれている（reader.js）。旧形式の単一キーが残っていれば読み手一致分だけ拾う
+  const readerMod = await import("./reader.js");
+  const mine = readerMod.listPending().filter((p) => state.reader && p.reader_id === state.reader.reader_id);
+  const legacyRaw = localStorage.getItem("bookshelf.pendingProgress");
+  if (legacyRaw) {
+    try { const lp = JSON.parse(legacyRaw); if (lp && state.reader && lp.reader_id === state.reader.reader_id) mine.push(lp); } catch (_) {}
+  }
+  return mine;
+}
+
+function openReaderSwitchSheet(firstTime = false) {
+  return new Promise(async (resolve) => {
+    const pendings = state.reader ? await pendingForCurrentReader() : [];
+    const hasUnsaved = pendings.length > 0;
+  const { el, close } = openSheet(`
+    <h3>読み手を選ぶ</h3>
+    <p class="sheet-sub">進捗・しおり・履歴は読み手ごとに記録されます。</p>
+    ${hasUnsaved ? `<div class="pending-choice">未送信の読書位置があります。
+      <div class="pc-btns">
+        <button type="button" data-pc="discard" class="primary">保存せず切替（既定）</button>
+        <button type="button" data-pc="save">保存して切替</button>
+      </div></div>` : ""}
+    <div class="reader-options"></div>
+  `, "読み手の切り替え", { dismissible: !firstTime });
+  let pendingChoice = "discard";
+  el.querySelectorAll("[data-pc]").forEach((b) => b.addEventListener("click", () => {
+    pendingChoice = b.dataset.pc;
+    el.querySelectorAll("[data-pc]").forEach((x) => x.classList.toggle("primary", x === b));
+  }));
+  const list = el.querySelector(".reader-options");
+  for (const r of state.readers) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "reader-option";
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", state.reader && state.reader.reader_id === r.reader_id ? "true" : "false");
+    b.innerHTML = `<span class="rb-initial" style="background:${escapeAttr(r.badge_color)};width:24px;height:24px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-weight:700;color:#101114">${escapeHtml(r.display_name.slice(0, 1))}</span>
+      <span class="ro-name">${escapeHtml(r.display_name)}</span>
+      ${state.reader && state.reader.reader_id === r.reader_id ? '<span class="ro-now">選択中</span>' : ""}`;
+    b.addEventListener("click", async () => {
+      if (b.disabled) return;
+      if (state.reader && state.reader.reader_id === r.reader_id) { close(); resolve(); return; }
+      // 連打で複数の切替が並行しないよう、処理中は全選択肢を無効化する
+      list.querySelectorAll(".reader-option").forEach((x) => { x.disabled = true; });
+      if (hasUnsaved && pendingChoice === "save") {
+        const readerMod = await import("./reader.js");
+        await readerMod.flushPendingProgress().catch(() => {});
+      } else if (hasUnsaved) {
+        // 既定は破棄：現在の読み手の退避キーだけを消す（他人の退避には触れない）
+        for (const p of pendings) localStorage.removeItem(`bookshelf.pendingProgress.${p.reader_id}.${p.file_id}`);
+        localStorage.removeItem("bookshelf.pendingProgress");
+      }
+      try {
+        await api.switchReader(r.reader_id);
+        state.reader = r;
+        state.folderId = null;
+        localStorage.setItem("bookshelf.preferredReaderId", r.reader_id);
+        try { new BroadcastChannel("bookshelf").postMessage({ type: "reader-changed" }); } catch (_) {}
+        window.dispatchEvent(new CustomEvent("bookshelf:reader-changed"));
+        updateReaderBadge();
+        close();
+        await loadShelf();
+        // 棚以外のタブを見ている場合も、そのタブを新しい読み手で描き直す（前の人の表示を残さない）
+        if (state.tab === "history") renderHistory();
+        else if (state.tab === "bookmarks") renderBookmarks();
+        else if (state.tab === "search") renderSearch();
+        else if (state.tab === "settings") renderSettings();
+        toast(`${r.display_name} に切り替えました`);
+        resolve();
+      } catch (_) {
+        toast("切り替えに失敗しました");
+        list.querySelectorAll(".reader-option").forEach((x) => { x.disabled = false; });
+        if (!firstTime) resolve();
+      }
+    });
+    list.appendChild(b);
+  }
+  if (firstTime && !state.readers.length) {
+    list.innerHTML = `<div class="empty">読み手が取得できませんでした。通信を確認してください。<br><button type="button" class="clear-btn" id="retryBoot">再試行</button></div>`;
+    const rb = list.querySelector("#retryBoot");
+    if (rb) rb.addEventListener("click", () => location.reload());
+  }
+  });
+}
+
+/* ---------- 履歴 ---------- */
+/* 読書時間の段階表記（§30 の進捗並置と同じく、細かい数字で競わせない）。
+   1時間以上は10分刻みに丸め、「約1時間33分」のような中途半端な精密さを出さない（Neon r6 指摘） */
+function formatDurationStage(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  if (s < 60) return "1分未満";
+  const m = Math.floor(s / 60);
+  if (m < 60) return `約${m}分`;
+  const rounded = Math.round(m / 10) * 10;
+  const h = Math.floor(rounded / 60);
+  const rest = rounded % 60;
+  if (rest === 0) return `約${h}時間`;
+  if (rest === 30 && h <= 3) return `約${h}時間半`;
+  return `約${h}時間${rest}分`;
+}
+
+/* 読書の記録（F28/F29、ラウンド6）：履歴タブの冒頭に静かに置く。記録が無ければ節ごと出さない */
+async function renderStats(box) {
+  let stats = null;
+  try { stats = await api.getStats(); } catch (_) {}
+  if (!stats || !stats.totals) return;
+  const t = stats.totals;
+  const top = stats.top_books || [];
+  if (!t.seconds && !t.pages && !t.finished_books && !top.length) return;
+  const wrap = document.createElement("div");
+  wrap.className = "stats-wrap";
+  wrap.appendChild(sectionEl("読書の記録", "これまでの合計"));
+  const nums = document.createElement("div");
+  nums.className = "stats-nums";
+  nums.innerHTML = `
+    <div class="stat-item"><span class="stat-value num">${escapeHtml(formatDurationStage(t.seconds))}</span><span class="stat-label">読んだ時間</span></div>
+    <div class="stat-item"><span class="stat-value num">${(t.pages || 0).toLocaleString("ja-JP")}</span><span class="stat-label">読んだページ</span></div>
+    <div class="stat-item"><span class="stat-value num">${t.finished_books || 0}</span><span class="stat-label">読了した本</span></div>`;
+  wrap.appendChild(nums);
+  const days = stats.last_14_days || [];
+  if (days.length) {
+    const rawMax = Math.max(0, ...days.map((d) => d.seconds || 0));
+    const maxSec = Math.max(60, rawMax);
+    const bars = document.createElement("div");
+    bars.className = "stats-days";
+    bars.setAttribute("role", "img");
+    bars.setAttribute("aria-label", "直近14日の読書時間");
+    days.forEach((d, i) => {
+      const cell = document.createElement("div");
+      cell.className = "stats-day";
+      const h = Math.max(4, Math.round(((d.seconds || 0) / maxSec) * 100));
+      // 日付ラベルは右端（今日）から間引く。左端起点だと最終2件が隣接して衝突する（Neon r6 指摘）
+      const showDate = (days.length - 1 - i) % 3 === 0;
+      const dateLabel = d.date ? `${Number(d.date.slice(5, 7))}/${Number(d.date.slice(8, 10))}` : "";
+      cell.innerHTML = `<span class="sd-track"><span class="sd-bar${(d.seconds || 0) === 0 ? " sd-zero" : ""}" style="height:${h}%"></span></span><span class="sd-date num">${showDate ? dateLabel : ""}</span>`;
+      cell.title = `${d.date} ・ ${formatDurationStage(d.seconds || 0)} ・ ${d.pages || 0}ページ`;
+      bars.appendChild(cell);
+    });
+    wrap.appendChild(bars);
+    const cap = document.createElement("p");
+    cap.className = "stats-note";
+    cap.textContent = rawMax > 0 ? `直近14日の読んだ時間（いちばん多い日で ${formatDurationStage(rawMax)}）` : "直近14日はまだ記録がありません";
+    wrap.appendChild(cap);
+  }
+  const note = document.createElement("p");
+  note.className = "stats-note";
+  note.textContent = "時間は、開いてから閉じるまでの記録からの目安です。";
+  wrap.appendChild(note);
+  if (top.length) {
+    wrap.appendChild(sectionEl("よく開く本", ""));
+    // 履歴行（表紙つき）と造形を分け、上限も3件に抑えて履歴タブの主役を履歴に戻す（Neon r6 指摘）
+    for (const b of top.slice(0, 3)) {
+      const row = document.createElement("button");
+      row.type = "button"; row.className = "list-row top-row";
+      row.innerHTML = `<span class="lr-title">${escapeHtml(b.title)}</span><span class="lr-meta num">${b.opens}回 ・ ${escapeHtml(pages.relativeTime(b.last_read_at))}</span>`;
+      row.addEventListener("click", () => openBook(b.file_id));
+      wrap.appendChild(row);
+    }
+  }
+  box.replaceChildren(wrap);
+}
+
+async function renderHistory() {
+  const view = document.getElementById("view-history");
+  view.innerHTML = "";
+  const statsBox = document.createElement("div");
+  view.appendChild(statsBox);
+  renderStats(statsBox);
+  view.appendChild(sectionEl("履歴", "最近開いた順"));
+  let data = null;
+  try { data = await api.getHistory(); } catch (_) {}
+  const items = (data && data.items) || [];
+  if (!items.length) {
+    view.innerHTML += `<div class="empty">まだ読んだ本がありません。<br>本を開くと、ここに履歴が残ります。<br><button type="button" class="clear-btn" data-go="shelf">本棚へ戻る</button></div>`;
+  } else {
+    for (const it of items) {
+      const row = document.createElement("button");
+      row.type = "button"; row.className = "list-row";
+      const book = (state.shelf?.books || []).find((b) => b.file_id === it.file_id);
+      let pageText = "";
+      if (book && book.total_pages) {
+        const { V, S } = pages.bookContext(book);
+        const d = pages.pageDisplay(book, it.page, V, S);
+        const denom = V.length - (pages.posInV(S, V) || 1) + 1;
+        const logical = pages.logicalOf(it.page, V, S);
+        pageText = logical != null && logical > 0 ? `${d.text} / ${denom}` : d.text;
+      }
+      const abs = it.last_read_at ? new Date(it.last_read_at * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+      const cov = book ? coverEl(book) : null;
+      if (cov) { cov.classList.add("hist-cov"); row.appendChild(cov); }
+      const main = document.createElement("span");
+      main.className = "lr-main";
+      main.innerHTML = `<span class="lr-title">${escapeHtml(it.title || it.file_id)}</span><br><span class="lr-meta num">${pageText ? escapeHtml(pageText) + " ・ " : ""}${pages.relativeTime(it.last_read_at)}（${abs}）${it.device_label ? " ・ " + escapeHtml(it.device_label) : ""}</span>`;
+      row.appendChild(main);
+      row.addEventListener("click", () => openBook(it.file_id));
+      view.appendChild(row);
+    }
+  }
+  const go = view.querySelector("[data-go=shelf]");
+  if (go) go.addEventListener("click", () => switchTab("shelf"));
+}
+
+/* ---------- しおり ---------- */
+async function renderBookmarks() {
+  const view = document.getElementById("view-bookmarks");
+  view.innerHTML = "";
+  view.appendChild(sectionEl("しおり", ""));
+  let data = null;
+  try { data = await api.getBookmarks(); } catch (_) {}
+  const items = (data && data.items) || [];
+  if (!items.length) {
+    view.innerHTML += `<div class="empty">しおりはまだありません。<br>読んでいる本でしおりを打つと、ここに並びます。</div>`;
+    return;
+  }
+  for (const it of items) {
+    const book = (state.shelf?.books || []).find((b) => b.file_id === it.file_id);
+    let label = "";
+    let onHidden = false;
+    if (book && book.total_pages) {
+      const { V, S } = pages.bookContext(book);
+      onHidden = pages.posInV(it.page, V) == null; // 非表示ページ上のしおり
+      // ラベルは寄せ先（実際に開くページ）で生成する（非表示ページをそのまま渡すと物理番号が出てしまう）
+      label = pages.pageDisplay(book, pages.resolveDisplayPage(it.page, V), V, S).text;
+    }
+    const row = document.createElement("button");
+    row.type = "button"; row.className = "list-row";
+    row.innerHTML = `<span class="lr-main"><span class="lr-title">${escapeHtml(it.title || it.file_id)}</span><br><span class="lr-meta num">${escapeHtml(label)}${it.chapter_title ? " ・ " + escapeHtml(it.chapter_title) : ""}${onHidden ? "（非表示ページ上のしおり — 近くの表示ページで開きます）" : ""}</span>${it.memo ? `<br><span class="lr-meta">${escapeHtml(it.memo)}</span>` : ""}</span>`;
+    row.addEventListener("click", () => openBook(it.file_id, { initialPhysPage: it.page }));
+    view.appendChild(row);
+  }
+}
+
+/* ---------- 検索 ---------- */
+function renderSearch() {
+  const view = document.getElementById("view-search");
+  view.innerHTML = "";
+  view.appendChild(sectionEl("検索", "書名・シリーズ名"));
+  const box = document.createElement("div");
+  box.className = "search-box";
+  box.innerHTML = `<input type="search" id="searchInput" placeholder="書名やシリーズ名で探す" aria-label="本を検索" value="${escapeAttr(state.searchQuery)}">`;
+  view.appendChild(box);
+  const results = document.createElement("div");
+  view.appendChild(results);
+  const draw = () => {
+    results.innerHTML = "";
+    const q = state.searchQuery.trim();
+    const books = (state.shelf?.books || []).filter((b) => !q || b.title.includes(q) || (b.series_name || "").includes(q));
+    if (!books.length) {
+      results.innerHTML = `<div class="empty">「${escapeHtml(q)}」に合う本が見つかりませんでした。<br><button type="button" class="clear-btn" id="clearSearch">条件をクリア</button></div>`;
+      results.querySelector("#clearSearch").addEventListener("click", () => { state.searchQuery = ""; renderSearch(); });
+      return;
+    }
+    results.appendChild(gridOf(books.map(cellEl)));
+  };
+  box.querySelector("#searchInput").addEventListener("input", (e) => { state.searchQuery = e.target.value; draw(); });
+  draw();
+}
+
+/* ---------- 設定 ---------- */
+function renderSettings() {
+  const view = document.getElementById("view-settings");
+  const theme = document.documentElement.dataset.theme || "dark";
+  view.innerHTML = `
+    <div class="sec-label"><h2>設定</h2><span class="cnt">${api.mode === "fixture" ? "モックデータ表示中" : ""}</span></div>
+    <div class="sec-label"><h2>テーマ</h2></div>
+    <div class="seg" role="group" aria-label="テーマ">
+      <button type="button" data-theme-btn="dark" aria-pressed="${theme === "dark"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13.5A8.5 8.5 0 1 1 10.5 4a7 7 0 0 0 9.5 9.5z"/></svg>ダーク</button>
+      <button type="button" data-theme-btn="wood" aria-pressed="${theme === "wood"}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="5.2"/><circle cx="12.8" cy="11.2" r="1.8"/></svg>ウッド</button>
+      <button type="button" data-theme-btn="paper" aria-pressed="${theme === "paper"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h8L19 8v12.5H6z"/><path d="M13.5 3.5V8H19"/><path d="M9 12h6M9 15.5h6"/></svg>ペーパー</button>
+    </div>
+    <p style="font-size:11px;color:var(--faint)">テーマはこの端末に保存されます。切替はこの設定内でのみ行います。</p>
+    <div class="sec-label"><h2>読み手・端末</h2></div>
+    <div class="settings-list">
+      <button type="button" class="settings-row" id="setReader">読み手を切り替える<span class="sr-note">${state.reader ? escapeHtml(state.reader.display_name) : "未選択"}</span></button>
+      <div class="settings-row">この端末の名前<span class="sr-note"><input id="deviceLabelInput" type="text" value="${escapeAttr(deviceLabel())}" aria-label="この端末の名前" style="font-size:16px;background:var(--surface-2);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:4px 8px;width:130px"></span></div>
+      <button type="button" class="settings-row" id="setSync">今すぐ同期する<span class="sr-note">手動実行</span></button>
+    </div>
+    <div class="sec-label"><h2>相談</h2></div>
+    <div class="settings-list">
+      <button type="button" class="settings-row" id="setConsult">うみに相談する${state.unseenDone > 0 ? `<span class="sr-note">完了 ${state.unseenDone} 件</span>` : ""}</button>
+    </div>
+    <div class="sec-label"><h2>データ</h2></div>
+    <div class="settings-list">
+      <button type="button" class="settings-row" id="setExport">自分のデータを書き出す<span class="sr-note">JSON</span></button>
+      ${api.mode === "fixture" ? `<button type="button" class="settings-row" id="setConflict">（開発用）進捗の競合を再現<span class="sr-note">次の保存で 409</span></button>` : ""}
+    </div>
+    <div class="sec-label"><h2>オフライン保存</h2></div>
+    <div id="settingsOffline"><p class="offline-empty">読み込み中…</p></div>
+    <div class="sec-label"><h2>権限とデータについて</h2></div>
+    <div class="settings-list">
+      <div class="settings-note-block">
+        <p>この本棚は、Google Drive の「書類保管庫」フォルダだけを<strong>読み取り専用</strong>で開きます。Drive のファイルを編集したり削除したりすることはありません。</p>
+        <p>本の原本は Drive に置いたまま、読むページだけをその都度読み込みます。読んだ位置・しおり・履歴は2人で共有する棚に保存されるので、端末を変えても続きから読めます。</p>
+        <p>相談は、いま開いている画面・本・ページの情報と一緒にうみへ届きます。本文だけ書けば大丈夫です。</p>
+      </div>
+    </div>`;
+  view.querySelectorAll("[data-theme-btn]").forEach((b) => b.addEventListener("click", () => {
+    document.documentElement.dataset.theme = b.dataset.themeBtn;
+    localStorage.setItem("bookshelf.theme", b.dataset.themeBtn);
+    renderSettings();
+  }));
+  view.querySelector("#setReader").addEventListener("click", () => openReaderSwitchSheet());
+  view.querySelector("#deviceLabelInput").addEventListener("change", (e) => {
+    const val = e.target.value.trim();
+    if (val) localStorage.setItem("bookshelf.deviceLabel", val);
+    else localStorage.removeItem("bookshelf.deviceLabel"); // 未設定を許す（相談の文脈にも null で送る）
+    toast("端末名を保存しました");
+  });
+  view.querySelector("#setSync").addEventListener("click", async () => {
+    setSync("syncing");
+    try { const r = await syncFully(); await loadShelf(); toast(r && r.status === "partial" ? "同期が途中です。もう一度押すと続きます" : "同期しました"); } catch (_) { setSync("failed"); }
+  });
+  view.querySelector("#setConsult").addEventListener("click", () => openConsultSheet({ screen: "settings", readerName: state.reader ? state.reader.display_name : "" }));
+  view.querySelector("#setExport").addEventListener("click", async () => {
+    if (api.mode !== "live") { toast("モック表示中は書き出せません（実 API: GET /api/export）"); return; }
+    // 別オリジンへのトップレベル遷移は PWA の外へ出てしまうため、fetch で受けて blob から保存する
+    try {
+      const res = await fetch(apiUrl("/api/export"), { headers: api.authHeaders() });
+      if (!res.ok) throw new Error("export failed: " + res.status);
+      const blob = await res.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "bookshelf-export.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch (_) { toast("書き出しに失敗しました"); }
+  });
+  const conflictBtn = view.querySelector("#setConflict");
+  if (conflictBtn) conflictBtn.addEventListener("click", () => {
+    window.__mockConflictOnce = true;
+    toast("次の進捗保存で競合ピルが出ます。本を開いてページを送ってください");
+  });
+  renderOfflineSettings(view.querySelector("#settingsOffline"));
+}
+
+/* 設定タブのオフライン保存節（ラウンド6）：保存済み一覧・容量・状態・開く・削除 */
+async function renderOfflineSettings(box) {
+  if (!box) return;
+  let offline, core;
+  try { [offline, core] = await Promise.all([import("./offline.js"), import("./offline-core.js")]); }
+  catch { box.innerHTML = ""; return; }
+  const draw = async () => {
+    const saved = await offline.listSaved().catch(() => []);
+    const est = await offline.storageEstimate().catch(() => ({ usage: null }));
+    const total = saved.reduce((s, m) => s + (m.file_size || 0), 0);
+    // 概要行と本一覧は1つのリストに連ねる（別リストを隙間なく接すると角丸がくびれて見える。Neon r6 指摘）
+    // usage はこの書庫（オリジン）の保存領域の使用量であり、端末全体ではない
+    let html = `<div class="settings-list"><div class="settings-row"><span class="sr-label">保存済み</span><span class="sr-note num" style="text-align:right">${saved.length} 冊 ・ ${core.formatBytes(total)}${est.usage != null ? `<br>この書庫の保存領域 ${core.formatBytes(est.usage)} 使用中` : ""}</span></div>`;
+    for (const m of saved) {
+      const shelfBook = (state.shelf?.books || []).find((b) => b.file_id === m.file_id) || null;
+      const st = core.savedState(m, shelfBook);
+      const stText = st === "ready" ? "そのまま読めます" : st === "stale" ? "新しい版があります" : "棚にありません（保存したコピーで読めます）";
+      const date = m.saved_at ? new Date(m.saved_at * 1000).toLocaleDateString("ja-JP") : "";
+      html += `<div class="settings-row offline-row"><span class="off-main"><span class="off-title">${escapeHtml(m.title)}</span><span class="off-meta num">${core.formatBytes(m.file_size)} ・ ${date} 保存</span><span class="off-meta">${stText}</span></span><span class="off-actions"><button type="button" class="mini-btn" data-off-open="${escapeAttr(m.file_id)}">開く</button><button type="button" class="mini-btn" data-off-del="${escapeAttr(m.file_id)}">削除</button></span></div>`;
+    }
+    html += `</div>`;
+    if (!saved.length) {
+      html += `<p class="offline-empty">まだ保存した本はありません。本を開いて、右上のメニューにある「オフライン保存」から保存すると、圏外でも読めるようになります。</p>`;
+    }
+    box.innerHTML = html;
+    box.querySelectorAll("[data-off-open]").forEach((b) => b.addEventListener("click", () => {
+      const meta = saved.find((m) => m.file_id === b.dataset.offOpen);
+      if (meta) openBook(meta.file_id, { offlineManifest: meta });
+    }));
+    box.querySelectorAll("[data-off-del]").forEach((b) => b.addEventListener("click", async () => {
+      if (b.dataset.armed) {
+        await offline.removeBook(b.dataset.offDel).catch(() => {});
+        toast("端末の保存を消しました");
+        draw();
+      } else {
+        b.dataset.armed = "1";
+        b.textContent = "本当に削除";
+        setTimeout(() => { b.dataset.armed = ""; b.textContent = "削除"; }, 3000);
+      }
+    }));
+  };
+  draw();
+}
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function escapeAttr(s) { return escapeHtml(s); }
+
+document.addEventListener("DOMContentLoaded", boot);
+if (document.readyState !== "loading") boot();
+
+// PWA: Service Worker（アプリシェルのキャッシュ。API はキャッシュしない）を登録する。失敗しても通常表示に影響させない
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
