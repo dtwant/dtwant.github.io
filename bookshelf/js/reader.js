@@ -15,11 +15,11 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261204084247861-37743932";
-import * as pages from "./pages.js?build=20261204084247861-37743932";
-import { openSheet, toast } from "./sheet.js?build=20261204084247861-37743932";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204084247861-37743932";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261204084247861-37743932";
+import { api, ApiError, apiUrl } from "./api.js?build=20261204085348997-262acc40";
+import * as pages from "./pages.js?build=20261204085348997-262acc40";
+import { openSheet, toast } from "./sheet.js?build=20261204085348997-262acc40";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204085348997-262acc40";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261204085348997-262acc40";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -36,8 +36,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204084247861-37743932").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204084247861-37743932", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204085348997-262acc40").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204085348997-262acc40", import.meta.url).href;
       return lib;
     });
   }
@@ -97,7 +97,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261204084247861-37743932");
+  const offline = await import("./offline.js?build=20261204085348997-262acc40");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -188,7 +188,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261204084247861-37743932").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261204085348997-262acc40").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -1010,7 +1010,8 @@ function step(R, delta, e) {
   R.lastTurnAt = nowMs;
   if (R.rapidCount >= 2) { goToSlot(R, nextIdx, { explicit: true }); return; }
   if (R.mode === "spread") {
-    // 見開き時の送り表現はスライド（カール幾何は単ページ前提のため。段階導入）
+    // 見開き: カール設定なら葉めくり、そうでなければスライド（ラウンド8）
+    if (mode === "curl") { animateSpreadTurn(R, nextIdx, delta, R.rapidCount === 1); return; }
     animateSlotSlide(R, nextIdx, delta, R.rapidCount === 1);
     return;
   }
@@ -1402,6 +1403,242 @@ async function renderPageCanvas(R, phys, opts = {}) {
   return finish(c);
 }
 
+
+/* 初速を引き継ぐ補間（cubic Hermite: 始点の速度 v0 を保ち、終点では速度0に収める）。
+   離した瞬間の指の速度をアニメーションの初速にできるため、継ぎ目で跳ねない。 */
+function leafTween({ from, to, v0 = { x: 0, y: 0 }, dur = 0.25, onFrame, onDone }) {
+  const t0 = performance.now();
+  let raf = 0;
+  let cancelled = false;
+  const frame = (now) => {
+    if (cancelled) return;
+    const t = Math.min(1, (now - t0) / (dur * 1000));
+    const t2 = t * t, t3 = t2 * t;
+    const h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2;
+    const P = {
+      x: h00 * from.x + h10 * dur * v0.x + h01 * to.x,
+      y: h00 * from.y + h10 * dur * v0.y + h01 * to.y,
+    };
+    onFrame(P, t);
+    if (t < 1) raf = requestAnimationFrame(frame);
+    else if (onDone) onDone();
+  };
+  raf = requestAnimationFrame(frame);
+  return { cancel: () => { cancelled = true; cancelAnimationFrame(raf); } };
+}
+
+/* 見開きの葉めくりフレーム（ラップ全体の座標系）。
+   S: { W, H, leaf: rect, stat: rect, cur, back, under } / P: 角の現在位置 / C: 角の初期位置 */
+function drawSpreadFrame(ctx, S, P, C, prog) {
+  const { W, H, leaf, stat } = S;
+  const dx = C.x - P.x, dy = C.y - P.y;
+  const distance = Math.hypot(dx, dy);
+  ctx.clearRect(0, 0, W, H);
+  // 下敷き: めくる側には次のページ、固定側には現在のページ
+  if (S.under) ctx.drawImage(S.under, leaf.x, leaf.y, leaf.w, leaf.h);
+  if (S.statImg) ctx.drawImage(S.statImg, stat.x, stat.y, stat.w, stat.h);
+  if (distance < CURL.epsilon) {
+    ctx.drawImage(S.cur, leaf.x, leaf.y, leaf.w, leaf.h);
+    return;
+  }
+  const n = { x: dx / distance, y: dy / distance };
+  const M = { x: (C.x + P.x) / 2, y: (C.y + P.y) / 2 };
+  const leafPoly = [
+    { x: leaf.x, y: leaf.y }, { x: leaf.x + leaf.w, y: leaf.y },
+    { x: leaf.x + leaf.w, y: leaf.y + leaf.h }, { x: leaf.x, y: leaf.y + leaf.h },
+  ];
+  const amplitude = Math.sin(Math.PI * curlClamp(prog, 0, 1));
+  const scaleK = W / Math.max(ctx.canvas.getBoundingClientRect().width || W, 1);
+  const radius = curlClamp(CURL.radius * scaleK, 24 * scaleK, 36 * scaleK);
+  // 葉の表面（まだめくれていない部分）
+  const front = curlHalfPlane(leafPoly, M, n, false);
+  if (front.length >= 3) {
+    ctx.save();
+    curlClipPolygon(ctx, front);
+    ctx.drawImage(S.cur, leaf.x, leaf.y, leaf.w, leaf.h);
+    const fg = ctx.createLinearGradient(M.x, M.y, M.x + n.x * radius * 1.6, M.y + n.y * radius * 1.6);
+    fg.addColorStop(0, "rgba(0,0,0,0.16)");
+    fg.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = fg;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+  const lifted = curlHalfPlane(leafPoly, M, n, true);
+  if (lifted.length < 3) return;
+  const reflect = (p) => {
+    const d = (p.x - M.x) * n.x + (p.y - M.y) * n.y;
+    return { x: p.x - 2 * d * n.x, y: p.y - 2 * d * n.y };
+  };
+  const back = lifted.map(reflect);
+  // 落ち影
+  if (amplitude > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(back[0].x, back[0].y);
+    for (let i = 1; i < back.length; i++) ctx.lineTo(back[i].x, back[i].y);
+    ctx.closePath();
+    ctx.shadowColor = `rgba(0,0,0,${0.36 * amplitude})`;
+    ctx.shadowBlur = (18 + 36 * amplitude) * scaleK;
+    ctx.shadowOffsetX = -n.x * 14 * scaleK;
+    ctx.shadowOffsetY = -n.y * 14 * scaleK;
+    ctx.fillStyle = "rgba(0,0,0,0.01)";
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.save();
+  curlClipPolygon(ctx, back);
+  ctx.fillStyle = "#f1eee6";
+  ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  ctx.transform(
+    1 - 2 * n.x * n.x, -2 * n.x * n.y,
+    -2 * n.x * n.y, 1 - 2 * n.y * n.y,
+    2 * n.x * (n.x * M.x + n.y * M.y), 2 * n.y * (n.x * M.x + n.y * M.y)
+  );
+  // 裏ページは反射に左右反転を重ね、着地時に正しい向きで読めるようにする
+  ctx.translate(2 * leaf.x + leaf.w, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(S.back, leaf.x, leaf.y, leaf.w, leaf.h);
+  ctx.restore();
+  ctx.fillStyle = "rgba(241,238,230,0.08)";
+  ctx.fillRect(0, 0, W, H);
+  const grad = ctx.createLinearGradient(M.x, M.y, M.x - n.x * radius * 2, M.y - n.y * radius * 2);
+  grad.addColorStop(0, "rgba(0,0,0,0.22)");
+  grad.addColorStop(0.28, "rgba(255,255,255,0.24)");
+  grad.addColorStop(0.70, "rgba(0,0,0,0.06)");
+  grad.addColorStop(1, "rgba(0,0,0,0.18)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+  ctx.restore();
+}
+
+/* 見開きターンの素材と幾何を用意する（タップ・ドラッグ共通）。
+   戻り値: { draw(P), C, endP, leafRect, targetIdx, dispose() } または null（スライドへ倒す） */
+async function createSpreadTurn(R, delta) {
+  const dir = R.book.direction || "ltr";
+  currentSlot(R);
+  const curSlot = R.slots[R.slotIdx];
+  const targetIdx = R.slotIdx + delta;
+  const targetSlot = R.slots[targetIdx];
+  if (!curSlot || !targetSlot || curSlot.pages.length !== 2 || targetSlot.pages.length !== 2) return null;
+  const root = document.getElementById("reader");
+  const stage = root?.querySelector(".reader-stage");
+  const wrap = root?.querySelector(".slot-wrap");
+  if (!stage || !wrap) return null;
+  const cells = [...wrap.querySelectorAll(".slot-page")];
+  if (cells.length !== 2) return null;
+  const shown = cells.map((c) => c.querySelector("canvas"));
+  if (shown.some((c) => !c || !c.width)) return null;
+  const wr = wrap.getBoundingClientRect();
+  const sr = stage.getBoundingClientRect();
+  const rectsCss = shown.map((c) => { const r = c.getBoundingClientRect(); return { x: r.left - wr.left, y: r.top - wr.top, w: r.width, h: r.height }; });
+  const k = shown[0].width / Math.max(rectsCss[0].w, 1);
+  const rects = rectsCss.map((r) => ({ x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k }));
+  const W = Math.round(wr.width * k), H = Math.round(wr.height * k);
+  const forward = delta > 0;
+  const leafIdx = forward ? (dir === "ltr" ? 1 : 0) : (dir === "ltr" ? 0 : 1);
+  const statIdx = 1 - leafIdx;
+  const tgtDisp = dir === "rtl" ? [...targetSlot.pages].reverse() : [...targetSlot.pages];
+  const backPhys = tgtDisp[statIdx];
+  const underPhys = tgtDisp[leafIdx];
+  // 裏・下敷きは遷移先スロットのペア箱で描く（確定後の静止画と寸法を一致させ、着地で跳ねさせない）
+  const prevPair = R.activePairFrac;
+  R.activePairFrac = await pairFracFor(R, targetSlot.pages);
+  let back = null, under = null;
+  try {
+    back = cacheGet(R, backPhys) || await renderPageCanvas(R, backPhys).catch(() => null);
+    under = cacheGet(R, underPhys) || await renderPageCanvas(R, underPhys).catch(() => null);
+    if (back) cachePut(R, backPhys, back);
+    if (under) cachePut(R, underPhys, under);
+  } finally { R.activePairFrac = prevPair; }
+  if (!back || !under || R.closed) return null;
+  const overlay = document.createElement("canvas");
+  overlay.id = "curlCanvas";
+  overlay.className = "turn-canvas";
+  overlay.width = W; overlay.height = H;
+  overlay.setAttribute("aria-hidden", "true");
+  overlay.style.left = (wr.left - sr.left) + "px";
+  overlay.style.top = (wr.top - sr.top) + "px";
+  overlay.style.width = wr.width + "px";
+  overlay.style.height = wr.height + "px";
+  const cs = getComputedStyle(shown[leafIdx]);
+  if (cs.filter && cs.filter !== "none") overlay.style.filter = cs.filter;
+  stage.appendChild(overlay);
+  const leaf = rects[leafIdx], stat = rects[statIdx];
+  const S = { W, H, leaf, stat, cur: shown[leafIdx], statImg: shown[statIdx], back, under };
+  const spineX = (rects[0].x + rects[0].w + rects[1].x) / 2;
+  const turn = {
+    S, overlay, leaf, targetIdx,
+    wrapRectCss: wr,
+    scaleK: k,
+    corner(top) { return { x: leafIdx === 1 ? leaf.x + leaf.w : leaf.x, y: top ? leaf.y : leaf.y + leaf.h }; },
+    endFor(C, top) { return { x: 2 * spineX - C.x + (leafIdx === 1 ? -1 : 1) * leaf.w * 0.12, y: top ? leaf.y + leaf.h * 0.42 : leaf.y + leaf.h * 0.58 }; },
+    prog(P, C) { return curlClamp(Math.abs(P.x - C.x) / (2 * leaf.w), 0, 1); },
+    draw(P, C) { drawSpreadFrame(overlay.getContext("2d"), S, P, C, turn.prog(P, C)); },
+    dispose() { overlay.remove(); },
+  };
+  return turn;
+}
+
+/* 見開きのタップ送り（カール）。素材が揃わない時はスライドへ倒す */
+function animateSpreadTurn(R, targetIdx, delta, rapid = false) {
+  const gen = (R.turnGen = (R.turnGen || 0) + 1);
+  let settled = false;
+  let rushIt = null;
+  R.turnAnim = { finish: () => {
+    if (settled) return;
+    if (rushIt) { rushIt(); return; }
+    settled = true; R.turnAnim = null;
+    goToSlot(R, targetIdx, { explicit: true, fromTurn: true });
+  } };
+  createSpreadTurn(R, delta).then((turn) => {
+    if (settled) return;
+    if (gen !== R.turnGen || R.closed || !turn) {
+      settled = true;
+      if (turn) turn.dispose();
+      if (!R.closed && gen === R.turnGen) { R.turnAnim = null; animateSlotSlide(R, targetIdx, delta, rapid); }
+      return;
+    }
+    const top = delta <= 0;
+    const C = turn.corner(top);
+    const end = turn.endFor(C, top);
+    const duration = rapid ? 200 : 340;
+    let raf = 0;
+    let lastP = { ...C };
+    const finalCommit = () => {
+      if (settled) return;
+      settled = true;
+      cancelAnimationFrame(raf);
+      turn.dispose();
+      R.turnAnim = null;
+      goToSlot(R, targetIdx, { explicit: true, fromTurn: true });
+    };
+    rushIt = () => {
+      cancelAnimationFrame(raf);
+      const fromP = { ...lastP };
+      leafTween({ from: fromP, to: end, v0: { x: 0, y: 0 }, dur: 0.11,
+        onFrame: (P2) => { lastP = P2; turn.draw(P2, C); },
+        onDone: () => finalCommit() });
+      R.turnAnim = { finish: () => finalCommit() };
+    };
+    R.turnAnim = { finish: () => { if (!settled) rushIt(); } };
+    const t0 = performance.now();
+    const frame = (now) => {
+      if (settled) return;
+      const t = Math.min(1, (now - t0) / duration);
+      const e = curlEase(t);
+      lastP = {
+        x: C.x + (end.x - C.x) * e,
+        y: C.y + (end.y - C.y) * e + Math.sin(e * Math.PI) * (top ? turn.leaf.h * 0.04 : -turn.leaf.h * 0.04),
+      };
+      turn.draw(lastP, C);
+      if (t < 1) raf = requestAnimationFrame(frame);
+      else finalCommit();
+    };
+    raf = requestAnimationFrame(frame);
+  }).catch(() => { if (!settled) { settled = true; R.turnAnim = null; animateSlotSlide(R, targetIdx, delta, rapid); } });
+}
+
 function animateTurn(R, target, delta, tap, mode, rapid = false) {
   return new Promise((resolve) => {
     const root = document.getElementById("reader");
@@ -1452,7 +1689,9 @@ function animateTurn(R, target, delta, tap, mode, rapid = false) {
       const C = { x: side === "right" ? W : 0, y: top ? 0 : H };
       const end = { x: side === "right" ? -W * 0.12 : W * 1.12, y: top ? H * 0.42 : H * 0.58 };
       let raf = 0;
-      commitWith = () => {
+      let lastP = { ...C };
+      let lastProg = 0;
+      const finalCommit = () => {
         if (settled) return;
         settled = true;
         cancelAnimationFrame(raf);
@@ -1461,20 +1700,35 @@ function animateTurn(R, target, delta, tap, mode, rapid = false) {
         goTo(R, target, { explicit: true, preCanvas: nxt, fromTurn: true });
         resolve(true);
       };
+      // 途中で次の操作が来てもパッと消さず、残りを短く描き切ってから確定する（ラウンド8: 動作改善）
+      commitWith = () => {
+        if (settled) return;
+        cancelAnimationFrame(raf);
+        const fromP = { ...lastP }, fromProg = lastProg;
+        const tw = leafTween({ from: fromP, to: end, v0: { x: 0, y: 0 }, dur: 0.11,
+          onFrame: (P2, tt) => {
+            const prog = fromProg + (1 - fromProg) * tt;
+            if (mode === "slide") drawSlideFrame(ctx, canvas, nxt, prog, side, W, H);
+            else drawCurlFrame(ctx, canvas, nxt, P2, C, W, H, prog);
+          },
+          onDone: () => finalCommit() });
+        R.turnAnim = { finish: () => { tw.cancel(); finalCommit(); } };
+      };
       R.turnAnim = { finish: commitWith };
       const frame = (now) => {
         const t = Math.min(1, (now - t0) / duration);
-        const e = 1 - Math.pow(1 - t, 3);
+        const e = curlEase(t);
+        lastProg = e;
         if (mode === "slide") drawSlideFrame(ctx, canvas, nxt, e, side, W, H);
         else {
-          const P = {
+          lastP = {
             x: C.x + (end.x - C.x) * e,
             y: C.y + (end.y - C.y) * e + Math.sin(e * Math.PI) * (top ? H * 0.04 : -H * 0.04),
           };
-          drawCurlFrame(ctx, canvas, nxt, P, C, W, H, e);
+          drawCurlFrame(ctx, canvas, nxt, lastP, C, W, H, e);
         }
         if (t < 1) raf = requestAnimationFrame(frame);
-        else commitWith();
+        else finalCommit();
       };
       const t0 = performance.now();
       raf = requestAnimationFrame(frame);
@@ -1548,7 +1802,7 @@ function curlHalfPlane(poly, M, n, positive) {
   return out;
 }
 
-function drawCurlFrame(ctx, cur, nxt, P, C, W, H, prog) {
+function drawCurlFrame(ctx, cur, nxt, P, C, W, H, prog, backImg = null) {
   const t = curlClamp(prog, 0, 1);
   const dx = C.x - P.x;
   const dy = C.y - P.y;
@@ -1612,11 +1866,11 @@ function drawCurlFrame(ctx, cur, nxt, P, C, W, H, prog) {
   ctx.save();
   curlClipPolygon(ctx, back);
 
-  // 鏡像の表面を裏写り 15% で残し、紙色のベールを重ねる。
+  // 裏面: 実物の裏ページがある場合（見開き）はそれを正しい向きで見せ、
+  // 無い場合（単ページ）は鏡像の表面を裏写り 15% で残す。紙色のベールを重ねる。
   ctx.fillStyle = "#f1eee6";
   ctx.fillRect(0, 0, W, H);
   ctx.save();
-  ctx.globalAlpha = 0.15;
   ctx.transform(
     1 - 2 * n.x * n.x,
     -2 * n.x * n.y,
@@ -1625,8 +1879,16 @@ function drawCurlFrame(ctx, cur, nxt, P, C, W, H, prog) {
     2 * n.x * (n.x * M.x + n.y * M.y),
     2 * n.y * (n.x * M.x + n.y * M.y)
   );
-  ctx.drawImage(cur, 0, 0, W, H);
+  if (backImg) {
+    ctx.translate(W, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(backImg, 0, 0, W, H);
+  } else {
+    ctx.globalAlpha = 0.15;
+    ctx.drawImage(cur, 0, 0, W, H);
+  }
   ctx.restore();
+  if (backImg) { ctx.fillStyle = "rgba(241,238,230,0.08)"; ctx.fillRect(0, 0, W, H); }
 
   // 折り線の裏側に円筒ロールを近似する。
   const grad = ctx.createLinearGradient(
@@ -1755,19 +2017,19 @@ function bindDragCurl(R, root) {
   stage.addEventListener("pointerdown", (e) => {
     if (R.closed || !R.pdf) return;
     if (e.target.closest("button")) { /* タップゾーン上でも開始する（click は抑止で制御） */ }
-    drag = { x0: e.clientX, y0: e.clientY, pointerId: e.pointerId, session: null, started: false, lastX: e.clientX, lastY: e.clientY, samples: [{ x: e.clientX, t: performance.now() }] };
+    drag = { x0: e.clientX, y0: e.clientY, pointerId: e.pointerId, session: null, started: false, lastX: e.clientX, lastY: e.clientY, samples: [{ x: e.clientX, y: e.clientY, t: performance.now() }] };
   });
   window.addEventListener("pointermove", (e) => {
     if (!drag || e.pointerId !== drag.pointerId) return;
     drag.lastX = e.clientX; drag.lastY = e.clientY;
-    drag.samples.push({ x: e.clientX, t: performance.now() });
+    drag.samples.push({ x: e.clientX, y: e.clientY, t: performance.now() });
     if (drag.samples.length > 14) drag.samples.shift();
     if (!drag.started) {
       const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
       if (Math.abs(dx) < 14 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
-      if (R.mode !== "single" || pageTurnMode() !== "curl" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) { drag = null; return; }
+      if (pageTurnMode() !== "curl" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) { drag = null; return; }
       drag.started = true;
-      drag.session = startDragCurl(R, drag, dx);
+      drag.session = R.mode === "spread" ? startDragSpread(R, drag, dx) : startDragCurl(R, drag, dx);
       if (!drag.session) { drag = null; return; }
     }
     drag.session.move(e.clientX, e.clientY);
@@ -1777,16 +2039,16 @@ function bindDragCurl(R, root) {
     const d = drag; drag = null;
     if (d.started && d.session) {
       R.suppressStepUntil = performance.now() + 150;
-      // 直近100msの水平速度（CSS px/s）。確定判定と終了アニメの初速はセッション側が持つ（ラウンド7）。
-      let vCss = 0;
+      // 直近100msの速度ベクトル（CSS px/s）。確定判定と終了アニメの初速はセッション側が持つ。
+      const v = { x: 0, y: 0 };
       const now = performance.now();
       const recent = (d.samples || []).filter((s) => now - s.t <= 100);
       if (recent.length >= 2) {
         const a = recent[0], b = recent[recent.length - 1];
-        if (b.t > a.t) vCss = (b.x - a.x) / (b.t - a.t) * 1000;
+        if (b.t > a.t) { v.x = (b.x - a.x) / (b.t - a.t) * 1000; v.y = (b.y - a.y) / (b.t - a.t) * 1000; }
       }
       if (commit && Math.abs(d.lastX - d.x0) > stage.clientWidth * 0.2 && !root.classList.contains("hud-hidden")) hideHud(R, root); // めくれたら UI も引っ込める
-      d.session.end(commit, vCss);
+      d.session.end(commit, v);
     }
   };
   window.addEventListener("pointerup", () => end(true));
@@ -1807,14 +2069,22 @@ function startDragCurl(R, drag, dx) {
   const side = forward ? (dir === "rtl" ? "left" : "right") : (dir === "rtl" ? "right" : "left");
   const top = drag.y0 - stage.getBoundingClientRect().top < stage.clientHeight * 0.5;
   const C = { x: side === "right" ? W : 0, y: top ? 0 : H };
-  const session = { overlay: null, nxt: null, P: { ...C }, raf: 0, done: false, unavailable: false, prog: 0, pendingEnd: null };
+  const endP = { x: side === "right" ? -W * 0.12 : W * 1.12, y: top ? H * 0.42 : H * 0.58 };
+  const session = { overlay: null, nxt: null, P: { ...C }, targetP: { ...C }, raf: 0, lastT: 0, dragging: true, done: false, unavailable: false, prog: 0, pendingEnd: null };
+  { // ドラッグ開始時の指位置（確定判定は絶対位置でなく開始点からの変位で測る）
+    const cr = canvas.getBoundingClientRect();
+    session.startFinger = {
+      x: (drag.x0 - cr.left) * (W / Math.max(cr.width, 1)),
+      y: (drag.y0 - cr.top) * (H / Math.max(cr.height, 1)),
+    };
+  }
   renderPageCanvas(R, target).then((nxt) => {
     if (session.done || R.closed) return;
     // トリミング量はページごとに数%ずれるのが普通なので、描画時に伸縮して続行する。
     // 大きく違う時（2割超）だけカール表現を諦めるが、ページ送り自体は end() で必ず行う。
     if (!nxt || Math.abs(nxt.width - W) > W * 0.2 || Math.abs(nxt.height - H) > H * 0.2) { session.unavailable = true; return; }
     session.nxt = nxt;
-    if (session.pendingEnd) { const pe = session.pendingEnd; session.pendingEnd = null; session.runEnd(pe.commit, pe.vCss); }
+    if (session.pendingEnd) { const pe = session.pendingEnd; session.pendingEnd = null; session.runEnd(pe.commit, pe.v); return; }
     const overlay = document.createElement("canvas");
     overlay.id = "curlCanvas";
     overlay.className = "turn-canvas";
@@ -1831,6 +2101,7 @@ function startDragCurl(R, drag, dx) {
     stage.appendChild(overlay);
     session.overlay = overlay;
     session.draw();
+    session.kick();
   }).catch(() => { session.unavailable = true; });
   session.draw = () => {
     if (!session.overlay || !session.nxt) return;
@@ -1839,74 +2110,153 @@ function startDragCurl(R, drag, dx) {
     session.prog = prog;
     drawCurlFrame(ctx, canvas, session.nxt, session.P, C, W, H, prog);
   };
+  // 指への追従は rAF に集約し、紙のしなりとして少し遅れて付いてくる（時間定数 65ms）
+  session.kick = () => {
+    if (session.raf || session.done) return;
+    const loop = (now) => {
+      session.raf = 0;
+      if (session.done) return;
+      const dt = Math.min(50, now - (session.lastT || now));
+      session.lastT = now;
+      const k = 1 - Math.exp(-dt / 65);
+      session.P.x += (session.targetP.x - session.P.x) * k;
+      session.P.y += (session.targetP.y - session.P.y) * k;
+      session.draw();
+      if (session.dragging) session.raf = requestAnimationFrame(loop);
+    };
+    session.raf = requestAnimationFrame(loop);
+  };
   session.move = (clientX, clientY) => {
     const cr = canvas.getBoundingClientRect();
-    session.P = {
+    session.targetP = {
       x: Math.min(Math.max((clientX - cr.left) * (W / cr.width), 0), W),
       y: Math.min(Math.max((clientY - cr.top) * (H / cr.height), 0), H),
     };
-    session.draw();
+    session.kick();
   };
-  session.end = (commitHint, vCss = 0) => {
+  session.end = (commitHint, v = { x: 0, y: 0 }) => {
     if (session.done) return;
-    // 速度予測で確定判定する（ラウンド7 Codex 仕様: 投影進捗 > 0.38 または内向きフリック）。
+    session.dragging = false;
+    if (session.raf) { cancelAnimationFrame(session.raf); session.raf = 0; }
+    // 速度予測で確定判定する（投影進捗 > 0.38 または内向きフリック。外向きの強いフリックは戻す）
     const cr0 = canvas.getBoundingClientRect();
-    const vC = vCss * (W / Math.max(cr0.width, 1)); // canvas px/s
-    const inwardV = side === "right" ? -vC : vC;
+    const vCx = v.x * (W / Math.max(cr0.width, 1));
+    const inwardV = side === "right" ? -vCx : vCx;
     const flick = 480 * (W / Math.max(cr0.width, 1));
-    const projected = session.prog + Math.max(0, inwardV) / W * 0.18;
+    const dispInward = side === "right" ? session.startFinger.x - session.P.x : session.P.x - session.startFinger.x;
+    const progD = curlClamp(dispInward / (W * 0.6), 0, 1);
+    const projected = progD + Math.max(0, inwardV) / W * 0.18;
     let commit = Boolean(commitHint) && (projected > 0.38 || inwardV > flick);
-    if (inwardV < -flick) commit = false; // 外向きの強いフリックは閾値を越えていても戻す
-    if (!session.nxt && !session.unavailable) { session.pendingEnd = { commit, vCss }; return; } // 描画が間に合っていない時は離した事実を保持し、準備でき次第アニメで確定する
-    session.runEnd(commit, vCss);
+    if (inwardV < -flick) commit = false;
+    if (!session.nxt && !session.unavailable) { session.pendingEnd = { commit, v }; return; }
+    session.runEnd(commit, v);
   };
-  session.runEnd = (commit, vCss = 0) => {
+  session.runEnd = (commit, v = { x: 0, y: 0 }) => {
     if (session.done) return;
     session.done = true;
     const cleanup = () => { if (session.overlay) session.overlay.remove(); };
-    if (commit) {
-      if (session.overlay && session.nxt) {
-        // 初速を引き継ぎ、画面外まで描き切ってからページを確定する（最終フレーム→goTo→overlay除去の順）。
-        const cr0 = canvas.getBoundingClientRect();
-        const vC = vCss * (W / Math.max(cr0.width, 1));
-        const speed = Math.abs(vC) / (W / Math.max(cr0.width, 1)); // CSS px/s 換算
-        const dur = Math.min(320, Math.max(190, 320 - speed / 480 * 130));
-        const fromP = { ...session.P };
-        const fromProg = session.prog;
-        const toP = { x: side === "right" ? -W * 0.12 : W * 1.12, y: top ? H * 0.42 : H * 0.58 };
-        const tangentX = Math.max(-W, Math.min(W, vC * dur / 1000));
-        const t0 = performance.now();
-        const tick = (now) => {
-          const u = Math.min(1, (now - t0) / dur);
-          const e = 1 - Math.pow(1 - u, 3);
-          const tangent = u * (1 - u) * (1 - u);
-          session.P = { x: fromP.x + (toP.x - fromP.x) * e + tangentX * tangent, y: fromP.y + (toP.y - fromP.y) * e };
-          if (session.overlay) {
-            const ctx = session.overlay.getContext("2d");
-            const prog = fromProg + (1 - fromProg) * e;
-            drawCurlFrame(ctx, canvas, session.nxt, session.P, C, W, H, prog);
-          }
-          if (u < 1) session.raf = requestAnimationFrame(tick);
-          else { goTo(R, target, { explicit: true, preCanvas: session.nxt }); cleanup(); }
-        };
-        session.raf = requestAnimationFrame(tick);
-      } else goTo(R, target, { explicit: true });
-    } else {
-      if (session.overlay) {
-        const fromP = { ...session.P };
-        const t0 = performance.now();
-        const dur = 200;
-        const tick = (now) => {
-          const u = Math.min(1, (now - t0) / dur);
-          const e = 1 - Math.pow(1 - u, 3);
-          session.P = { x: fromP.x + (C.x - fromP.x) * e, y: fromP.y + (C.y - fromP.y) * e };
-          session.draw();
-          if (u < 1) session.raf = requestAnimationFrame(tick);
-          else cleanup();
-        };
-        session.raf = requestAnimationFrame(tick);
-      }
+    if (!session.overlay || !session.nxt) {
+      if (commit) goTo(R, target, { explicit: true });
+      cleanup();
+      return;
     }
+    const cr0 = canvas.getBoundingClientRect();
+    const vC = { x: v.x * (W / Math.max(cr0.width, 1)), y: v.y * (H / Math.max(cr0.height, 1)) };
+    const to = commit ? endP : C;
+    const dist = Math.hypot(to.x - session.P.x, to.y - session.P.y);
+    const speed = Math.max(Math.hypot(vC.x, vC.y), 300);
+    const dur = curlClamp(dist / speed, commit ? 0.14 : 0.12, commit ? 0.38 : 0.30);
+    leafTween({ from: { ...session.P }, to, v0: vC, dur,
+      onFrame: (P2) => { session.P = P2; session.draw(); },
+      onDone: () => { if (commit) goTo(R, target, { explicit: true, preCanvas: session.nxt }); cleanup(); } });
+  };
+  return session;
+}
+
+/* 見開きのドラッグ追従（葉めくり）。素材準備が非同期のため、離す操作は pendingEnd で保持する */
+function startDragSpread(R, drag, dx) {
+  const dir = R.book.direction || "ltr";
+  const forward = dir === "rtl" ? dx > 0 : dx < 0;
+  const delta = forward ? 1 : -1;
+  const session = { turn: null, C: null, P: null, targetP: null, raf: 0, lastT: 0, dragging: true, done: false, unavailable: false, prog: 0, pendingEnd: null, top: false };
+  createSpreadTurn(R, delta).then((turn) => {
+    if (session.done || R.closed) { if (turn) turn.dispose(); return; }
+    if (!turn) { session.unavailable = true; if (session.pendingEnd) { const pe = session.pendingEnd; session.pendingEnd = null; session.runEnd(pe.commit, pe.v); } return; }
+    session.turn = turn;
+    const stage = document.querySelector(".reader-stage");
+    session.top = drag.y0 - stage.getBoundingClientRect().top < stage.clientHeight * 0.5;
+    session.C = turn.corner(session.top);
+    session.P = { ...session.C };
+    session.targetP = { ...session.C };
+    session.startFinger = {
+      x: (drag.x0 - turn.wrapRectCss.left) * turn.scaleK,
+      y: (drag.y0 - turn.wrapRectCss.top) * turn.scaleK,
+    };
+    if (session.pendingEnd) { const pe = session.pendingEnd; session.pendingEnd = null; session.runEnd(pe.commit, pe.v); return; }
+    turn.draw(session.P, session.C);
+    session.kick();
+  }).catch(() => { session.unavailable = true; });
+  session.draw = () => {
+    if (!session.turn) return;
+    session.prog = session.turn.prog(session.P, session.C);
+    session.turn.draw(session.P, session.C);
+  };
+  session.kick = () => {
+    if (session.raf || session.done || !session.turn) return;
+    const loop = (now) => {
+      session.raf = 0;
+      if (session.done || !session.turn) return;
+      const dt = Math.min(50, now - (session.lastT || now));
+      session.lastT = now;
+      const k = 1 - Math.exp(-dt / 65);
+      session.P.x += (session.targetP.x - session.P.x) * k;
+      session.P.y += (session.targetP.y - session.P.y) * k;
+      session.draw();
+      if (session.dragging) session.raf = requestAnimationFrame(loop);
+    };
+    session.raf = requestAnimationFrame(loop);
+  };
+  session.move = (clientX, clientY) => {
+    if (!session.turn) return;
+    const wr = session.turn.wrapRectCss;
+    session.targetP = {
+      x: Math.min(Math.max((clientX - wr.left) * session.turn.scaleK, 0), session.turn.S.W),
+      y: Math.min(Math.max((clientY - wr.top) * session.turn.scaleK, 0), session.turn.S.H),
+    };
+    session.kick();
+  };
+  session.end = (commitHint, v = { x: 0, y: 0 }) => {
+    if (session.done) return;
+    session.dragging = false;
+    if (session.raf) { cancelAnimationFrame(session.raf); session.raf = 0; }
+    if (!session.turn && !session.unavailable) { session.pendingEnd = { commit: commitHint, v }; return; }
+    session.runEnd(commitHint, v);
+  };
+  session.runEnd = (commitHint, v = { x: 0, y: 0 }) => {
+    if (session.done) return;
+    // 確定判定: 投影進捗とフリック（葉の外端からノド方向への速度）
+    let commit = Boolean(commitHint);
+    if (session.turn) {
+      const leaf = session.turn.leaf;
+      const fromRight = session.C.x > leaf.x + leaf.w / 2;
+      const inward = fromRight ? -v.x : v.x; // CSS px/s（ノド方向が正）
+      const dispInward = fromRight ? session.startFinger.x - session.P.x : session.P.x - session.startFinger.x;
+      const progD = curlClamp(dispInward / (leaf.w * 1.2), 0, 1);
+      const projected = progD + Math.max(0, inward * session.turn.scaleK) / (2 * leaf.w) * 0.18;
+      commit = commit && (projected > 0.38 || inward > 480);
+      if (inward < -480) commit = false;
+    }
+    session.done = true;
+    if (!session.turn) { if (commit) { currentSlot(R); const t = R.slots[R.slotIdx + delta]; if (t) goToSlot(R, R.slotIdx + delta, { explicit: true }); } return; }
+    const turn = session.turn;
+    const to = commit ? turn.endFor(session.C, session.top) : session.C;
+    const vC = { x: v.x * turn.scaleK, y: v.y * turn.scaleK };
+    const dist = Math.hypot(to.x - session.P.x, to.y - session.P.y);
+    const speed = Math.max(Math.hypot(vC.x, vC.y), 300);
+    const dur = curlClamp(dist / speed, commit ? 0.14 : 0.12, commit ? 0.38 : 0.30);
+    leafTween({ from: { ...session.P }, to, v0: vC, dur,
+      onFrame: (P2) => { session.P = P2; session.draw(); },
+      onDone: () => { if (commit) goToSlot(R, turn.targetIdx, { explicit: true, fromTurn: true }); turn.dispose(); } });
   };
   return session;
 }
@@ -2197,7 +2547,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261204084247861-37743932"), import("./offline-core.js?build=20261204084247861-37743932")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261204085348997-262acc40"), import("./offline-core.js?build=20261204085348997-262acc40")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
