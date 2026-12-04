@@ -15,11 +15,11 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261204135920397-79bb2a4f";
-import * as pages from "./pages.js?build=20261204135920397-79bb2a4f";
-import { openSheet, toast } from "./sheet.js?build=20261204135920397-79bb2a4f";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204135920397-79bb2a4f";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261204135920397-79bb2a4f";
+import { api, ApiError, apiUrl } from "./api.js?build=20261204174624589-ff897379";
+import * as pages from "./pages.js?build=20261204174624589-ff897379";
+import { openSheet, toast } from "./sheet.js?build=20261204174624589-ff897379";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204174624589-ff897379";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261204174624589-ff897379";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -36,8 +36,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204135920397-79bb2a4f").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204135920397-79bb2a4f", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204174624589-ff897379").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204174624589-ff897379", import.meta.url).href;
       return lib;
     });
   }
@@ -97,7 +97,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261204135920397-79bb2a4f");
+  const offline = await import("./offline.js?build=20261204174624589-ff897379");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -138,62 +138,142 @@ async function buildOfflineOpen(meta) {
 }
 
 
-/* ---------- 読み込み画面（ラウンド8: 光が満ちる進捗表示） ----------
-   表紙は進捗に連れて彩度と明るさを取り戻し、背後の光も強くなる。
-   パーセントは実進捗へ滑らかに寄せ、決して後戻りしない。 */
+/* ---------- 読み込み画面（ラウンド9: 暗室に光が満ちる） ----------
+   設計は Neon モック（UI Moments の 03 Hue Orbit / 15 Quarter Ring /
+   36 Eclipse / 25 Breath Orb / 20 Sweep Lines / 18 Pull Cord Lamp を
+   「暗室の1冊に光が満ち、点灯し、開く予感で終わる」単一の流れに統合）。
+   実装方針は Codex レビュー（round9）に従う：進捗の弧は SVG の
+   stroke-dashoffset、表紙の明瞭化は暗幕の opacity（画像への filter は
+   毎フレーム変更しない）、blur は弧の bloom と光点だけ、表示進捗は
+   時定数 380ms の指数平滑で後戻りしない。状態は世代つきで管理し、
+   disposeLoad が rAF・タイマー・表紙の object URL を一括で止める。 */
 function initLoadOverlay(R, root, hooks) {
   const el = root.querySelector("[data-load]");
   if (!el) return;
-  R.loadEl = el;
-  R.load = {
+  const L = {
     el,
-    titleEl: el.querySelector(".rl-title"),
+    gen: (R.loadGen = (R.loadGen || 0) + 1),
+    arc: el.querySelector(".rl-arc-line"),
+    arcBloom: el.querySelector(".rl-arc-bloom"),
+    tip: el.querySelector(".rl-tip"),
+    veil: el.querySelector(".rl-veil"),
+    rim: el.querySelector(".rl-rim"),
     pctEl: el.querySelector("[data-pct]"),
-    labelEl: el.querySelector("[data-label]"),
-    target: 4, shown: 0, lastT: performance.now(),
+    pctWrap: el.querySelector(".rl-pct"),
+    progEl: el.querySelector(".rl-sr"),
+    beaconRotor: el.querySelector(".rl-beacon-rotor"),
+    nodes: [],
+    target: 4, shown: 0, lastT: performance.now(), t0: performance.now(),
+    raf: 0, timers: [], coverUrl: null, finishing: false, unknown: false,
+    lastPct: -1, lastArc: -1, lastNodeDeg: -999, orbitR: 0,
   };
+  R.loadEl = el;
+  R.load = L;
+  // Hue Orbit の衛星ドット12個を、ステージ実測サイズから置く
+  const stage = el.querySelector(".rl-stage");
+  const orbit = el.querySelector(".rl-orbit");
+  if (stage && orbit) {
+    L.orbitR = Math.round((stage.clientWidth || 344) * 0.471);
+    for (let i = 0; i < 12; i++) {
+      const d = document.createElement("i");
+      d.className = "rl-node";
+      const a = i * 30;
+      d.style.transform = `rotate(${a}deg) translateY(${-L.orbitR}px)`;
+      orbit.appendChild(d);
+      L.nodes.push({ el: d, angle: a });
+    }
+  }
   const back = el.querySelector("[data-load-back]");
   if (back) back.addEventListener("click", () => closeReader(R, hooks));
+  const reduced = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   const loop = (now) => {
-    const L = R.load;
-    if (!L || R.closed) return;
-    if (!L.el.isConnected && document.getElementById("reader") && !document.getElementById("reader").contains(L.el)) {
-      // buildChrome の差し替え直後など、再接続されるまでは待つ（finishLoad 側で除去される）
-      if (!R.loadEl) return;
-    }
+    if (R.load !== L || R.closed) return;
     const dt = Math.min(80, now - L.lastT);
     L.lastT = now;
-    const k = 1 - Math.exp(-dt / 110);
+    const tau = L.finishing ? 80 : 380;
+    const k = 1 - Math.exp(-dt / tau);
     L.shown += (L.target - L.shown) * k;
-    if (Math.abs(L.target - L.shown) < 0.08) L.shown = L.target;
-    L.el.style.setProperty("--p", (L.shown / 100).toFixed(3));
-    if (L.pctEl) L.pctEl.textContent = String(Math.floor(L.shown));
-    if (L.finishing && L.shown >= 99.6) {
-      L.el.classList.add("rl-done");
-      const elRef = L.el;
-      R.load = null;
-      R.loadEl = null;
-      setTimeout(() => elRef.remove(), 420);
-      return;
+    if (Math.abs(L.target - L.shown) < 0.05) L.shown = L.target;
+    const p = L.shown / 100;
+    if (Math.abs(L.shown - L.lastArc) > 0.05) {
+      L.lastArc = L.shown;
+      const off = (100 - L.shown).toFixed(2);
+      if (L.arc) L.arc.style.strokeDashoffset = off;
+      if (L.arcBloom) L.arcBloom.style.strokeDashoffset = off;
+      if (L.tip) {
+        L.tip.style.transform = `rotate(${(p * 360).toFixed(1)}deg)`;
+        L.tip.style.opacity = L.shown <= 0.5 ? "0" : String(Math.min(1, 0.35 + p * 0.65));
+      }
+      if (L.veil) L.veil.style.opacity = (0.78 * (1 - p)).toFixed(3);
+      if (L.rim) L.rim.style.opacity = (0.14 + p * 0.42).toFixed(3);
     }
-    requestAnimationFrame(loop);
+    const pct = Math.floor(L.shown);
+    if (pct !== L.lastPct) {
+      L.lastPct = pct;
+      if (L.pctEl) L.pctEl.textContent = String(pct);
+      if (L.progEl) L.progEl.value = pct;
+    }
+    if (!reduced && L.beaconRotor) {
+      const deg = (((now - L.t0) / 2600) * 360) % 360;
+      L.beaconRotor.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+      if (Math.abs(deg - L.lastNodeDeg) > 2) {
+        L.lastNodeDeg = deg;
+        const head = p * 360;
+        for (const n of L.nodes) {
+          const dist = Math.abs(((deg - n.angle + 540) % 360) - 180);
+          const prox = Math.max(0, 1 - dist / 62);
+          const passed = n.angle <= head ? 0.14 : 0;
+          n.el.style.opacity = (0.12 + passed + prox * 0.72).toFixed(3);
+          n.el.style.transform = `rotate(${n.angle}deg) translateY(${-L.orbitR}px) scale(${(1 + prox * 0.75).toFixed(3)})`;
+        }
+      }
+    }
+    if (L.finishing && L.shown >= 99.9) { startLit(R, L); return; }
+    L.raf = requestAnimationFrame(loop);
   };
-  requestAnimationFrame(loop);
+  L.raf = requestAnimationFrame(loop);
+}
+
+/* 完了の点灯シーケンス（renderPage 成功後にだけ finishLoad 経由で入る） */
+function startLit(R, L) {
+  if (R.load !== L) return;
+  L.el.classList.add("rl-lit");
+  L.timers.push(setTimeout(() => { if (R.load === L) L.el.classList.add("rl-done"); }, 520));
+  L.timers.push(setTimeout(() => { disposeLoad(R); }, 950));
+}
+
+/* 読み込み画面の後始末を一本化する（キャンセル・完了・終了の全経路） */
+function disposeLoad(R) {
+  const L = R.load;
+  if (!L) return;
+  R.load = null;
+  if (R.loadEl === L.el) R.loadEl = null;
+  if (L.raf) cancelAnimationFrame(L.raf);
+  for (const t of L.timers) clearTimeout(t);
+  if (L.coverUrl) { URL.revokeObjectURL(L.coverUrl); L.coverUrl = null; }
+  L.el.remove();
 }
 
 function setLoad(R, pct, label) {
   const L = R.load;
   if (!L) return;
+  if (L.unknown) { L.unknown = false; if (L.pctWrap) L.pctWrap.classList.remove("rl-pct-unknown"); }
   if (pct > L.target) L.target = Math.min(100, pct);
-  if (label && L.labelEl && L.labelEl.textContent !== label) L.labelEl.textContent = label;
+}
+
+/* 総量が分からない間は数字を隠し、光と弧だけで進みを伝える（Codex 指摘） */
+function setLoadUnknown(R) {
+  const L = R.load;
+  if (!L) return;
+  if (!L.unknown) { L.unknown = true; if (L.pctWrap) L.pctWrap.classList.add("rl-pct-unknown"); }
+  if (L.target < 58) L.target = Math.min(58, L.target + 2);
 }
 
 function finishLoad(R) {
   const L = R.load;
-  if (!L) return;
+  if (!L || L.finishing) return;
   L.finishing = true;
   L.target = 100;
-  if (L.labelEl) L.labelEl.textContent = "開きました";
 }
 
 function loadErrorText(err) {
@@ -210,19 +290,49 @@ export async function openReader(fileId, hooks, opts = {}) {
   const root = document.getElementById("reader");
   root.hidden = false;
   root.classList.remove("hud-hidden");
-  root.innerHTML = `<div class="reader-loading" data-load style="--p:0">
-      <div class="rl-glow" aria-hidden="true"></div>
-      <button type="button" class="rl-back" data-load-back>← 本棚へ戻る</button>
+  root.innerHTML = `<div class="reader-loading" data-load>
+      <progress class="rl-sr" max="100" value="0" aria-label="本の読み込み進捗"></progress>
+      <div class="rl-lamp" aria-hidden="true"><i class="rl-filament"></i><i class="rl-cone"></i><i class="rl-pool"></i></div>
+      <button type="button" class="rl-back" data-load-back><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.25 3.5L5.75 8L10.25 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>本棚へ戻る</span></button>
       <div class="rl-main">
-        <div class="rl-cover">
-          <div class="rl-cloth"><span class="rl-cloth-title"></span></div>
-          <img class="rl-img" alt="" hidden>
-          <div class="rl-shade" aria-hidden="true"></div>
+        <div class="rl-stage">
+          <div class="rl-breath" aria-hidden="true"><i class="rl-halo"></i><i class="rl-ringline rl-ringline-in"></i><i class="rl-ringline rl-ringline-out"></i></div>
+          <svg class="rl-arc" viewBox="0 0 300 300" aria-hidden="true">
+            <defs>
+              <linearGradient id="rl-eclipse-grad" x1="1" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#FAF8F4" stop-opacity="1"/>
+                <stop offset="45%" stop-color="#FAF8F4" stop-opacity="0.48"/>
+                <stop offset="100%" stop-color="#FAF8F4" stop-opacity="0"/>
+              </linearGradient>
+              <radialGradient id="rl-tip-bloom" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+                <stop offset="40%" stop-color="#FAF8F4" stop-opacity="0.32"/>
+                <stop offset="100%" stop-color="#FAF8F4" stop-opacity="0"/>
+              </radialGradient>
+            </defs>
+            <circle class="rl-arc-track" cx="150" cy="150" r="148.5"/>
+            <circle class="rl-arc-bloom" cx="150" cy="150" r="148.5" pathLength="100"/>
+            <circle class="rl-arc-line" cx="150" cy="150" r="148.5" pathLength="100"/>
+            <g class="rl-tip">
+              <path d="M 96 11 A 149 149 0 0 1 150 1" fill="none" stroke="url(#rl-eclipse-grad)" stroke-width="2.2" stroke-linecap="round"/>
+              <circle cx="150" cy="1" r="7.5" fill="url(#rl-tip-bloom)"/>
+              <circle cx="150" cy="1" r="1.7" fill="#FFFFFF"/>
+            </g>
+          </svg>
+          <div class="rl-orbit" aria-hidden="true"><div class="rl-beacon-rotor"><i class="rl-beacon"></i></div></div>
+          <div class="rl-book"><div class="rl-assembly">
+            <div class="rl-pages" aria-hidden="true"></div>
+            <div class="rl-cover">
+              <div class="rl-cloth"><span class="rl-cloth-title"></span></div>
+              <img class="rl-img" alt="" hidden>
+              <div class="rl-veil" aria-hidden="true"></div>
+              <div class="rl-crease" aria-hidden="true"></div>
+              <div class="rl-sweeps" aria-hidden="true"><i class="rl-sweep rl-sweep-a"></i><i class="rl-sweep rl-sweep-b"></i></div>
+              <div class="rl-rim" aria-hidden="true"></div>
+            </div>
+          </div></div>
         </div>
-        <h2 class="rl-title">読み込み中</h2>
-        <div class="rl-pct num"><span data-pct>0</span><small>%</small></div>
-        <div class="rl-bar"><i data-bar></i></div>
-        <p class="rl-label" data-label>書庫に接続しています</p>
+        <div class="rl-meta"><i class="rl-tick" aria-hidden="true"></i><div class="rl-pct"><span data-pct>0</span><small>%</small></div></div>
       </div>
     </div>`;
 
@@ -270,7 +380,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261204135920397-79bb2a4f").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261204174624589-ff897379").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -282,14 +392,19 @@ export async function openReader(fileId, hooks, opts = {}) {
     R.contentVersion = open.content_version;
     setLoad(R, 12, "本を開いています");
     if (R.load) {
-      R.load.titleEl.textContent = pages.displayTitle(open.book);
+      const loadGen = R.load.gen;
+      R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261204135920397-79bb2a4f").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
-        if (!hit || !R.load) return;
-        const img = R.load.el.querySelector(".rl-img");
-        if (img) { img.src = URL.createObjectURL(hit.blob); img.hidden = false; }
-        const cloth = R.load.el.querySelector(".rl-cloth");
+      import("./covers.js?build=20261204174624589-ff897379").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+        if (!hit) return;
+        const L = R.load;
+        if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
+        const url = URL.createObjectURL(hit.blob);
+        L.coverUrl = url;
+        const img = L.el.querySelector(".rl-img");
+        if (img) { img.src = url; img.hidden = false; }
+        const cloth = L.el.querySelector(".rl-cloth");
         if (cloth) cloth.style.visibility = "hidden";
       }).catch(() => {});
     }
@@ -318,7 +433,7 @@ export async function openReader(fileId, hooks, opts = {}) {
     if (typeof task === "object" && task) {
       task.onProgress = ({ loaded, total }) => {
         if (total > 0) setLoad(R, 12 + 76 * Math.min(1, loaded / total), "本を読み込んでいます");
-        else setLoad(R, Math.min(58, (R.load ? R.load.target : 12) + 2), "本を読み込んでいます");
+        else setLoadUnknown(R);
       };
     }
     R.pdfTask = task;
@@ -342,6 +457,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       const stale = prog.last_read_at && (Date.now() / 1000 - prog.last_read_at) > RESUME_CONFIRM_DAYS * 86400;
       if ((prog.is_finished || stale) && resolved !== R.ctx.V[0]) {
         const choice = await askResume(R, prog);
+        if (R.closed) return R;
         start = choice === "start" ? R.ctx.V[0] : resolved;
         if (choice === "start") { R.pendingPrevToSend = prog.page; R.prevPage = prog.page; }
       } else {
@@ -777,7 +893,7 @@ async function reloadPdf(R) {
     if (typeof task === "object" && task) {
       task.onProgress = ({ loaded, total }) => {
         if (total > 0) setLoad(R, 12 + 76 * Math.min(1, loaded / total), "本を読み込んでいます");
-        else setLoad(R, Math.min(58, (R.load ? R.load.target : 12) + 2), "本を読み込んでいます");
+        else setLoadUnknown(R);
       };
     }
     R.pdfTask = task;
@@ -2658,7 +2774,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261204135920397-79bb2a4f"), import("./offline-core.js?build=20261204135920397-79bb2a4f")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261204174624589-ff897379"), import("./offline-core.js?build=20261204174624589-ff897379")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
@@ -3141,6 +3257,7 @@ function closeReader(R, hooks) {
     pumpSave(R);
   }
   R.closed = true;
+  disposeLoad(R); // 読み込み中なら rAF・タイマー・表紙 URL を止める
   // UI から閉じた場合は、積んだ履歴を戻して popstate と対にする（二重処理は R.closed で防ぐ）
   if (R.historyPushed && !R.closedViaPop) {
     R.closedViaPop = true;
