@@ -15,11 +15,11 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261204081125790-9ea2ad45";
-import * as pages from "./pages.js?build=20261204081125790-9ea2ad45";
-import { openSheet, toast } from "./sheet.js?build=20261204081125790-9ea2ad45";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204081125790-9ea2ad45";
-import { applyTrim } from "./trim.js?build=20261204081125790-9ea2ad45";
+import { api, ApiError, apiUrl } from "./api.js?build=20261204081534093-0bc93408";
+import * as pages from "./pages.js?build=20261204081534093-0bc93408";
+import { openSheet, toast } from "./sheet.js?build=20261204081534093-0bc93408";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204081534093-0bc93408";
+import { applyTrim } from "./trim.js?build=20261204081534093-0bc93408";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -36,8 +36,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204081125790-9ea2ad45").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204081125790-9ea2ad45", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204081534093-0bc93408").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204081534093-0bc93408", import.meta.url).href;
       return lib;
     });
   }
@@ -97,7 +97,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261204081125790-9ea2ad45");
+  const offline = await import("./offline.js?build=20261204081534093-0bc93408");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -187,7 +187,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261204081125790-9ea2ad45").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261204081534093-0bc93408").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -2111,7 +2111,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261204081125790-9ea2ad45"), import("./offline-core.js?build=20261204081125790-9ea2ad45")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261204081534093-0bc93408"), import("./offline-core.js?build=20261204081534093-0bc93408")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);

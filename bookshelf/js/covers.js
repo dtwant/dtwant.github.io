@@ -11,7 +11,7 @@
      フォールバックする（エラー表示は出さない）。
    - 生成したページの実アスペクト比でセルの aspect-ratio を DESIGN の
      クリップ範囲（縦長 0.60〜0.85、横長は 1.33 まで）に丸めて更新する。 */
-import { api } from "./api.js?build=20261204081125790-9ea2ad45";
+import { api } from "./api.js?build=20261204081534093-0bc93408";
 
 const DB_NAME = "bookshelf-covers";
 const STORE = "covers";
@@ -22,8 +22,8 @@ const COVER_WIDTH = 400; // §8: 解像度は幅400px級に制限する
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204081125790-9ea2ad45").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204081125790-9ea2ad45", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204081534093-0bc93408").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204081534093-0bc93408", import.meta.url).href;
       return lib;
     });
   }
@@ -163,7 +163,22 @@ async function loadCover(book) {
         }
       } catch (_) { /* キャッシュが使えなければ生成へ */ }
     }
-    // 2) 生成（同時2件まで）
+    // 2) サーバー表紙（Drive サムネイルの中継。全端末で共有でき、端末生成より速い。
+    //    表紙ページが1ページ目の本だけが対象：Drive サムネイルは常に1ページ目）
+    if (key && (book.cover_page || 1) === 1) {
+      const sb = await api.fetchCoverBlob(book.file_id).catch(() => null);
+      if (sb) {
+        let aspect = null;
+        try {
+          const bmp = await createImageBitmap(sb);
+          aspect = bmp.width / bmp.height;
+          if (bmp.close) bmp.close();
+        } catch (_) { /* 比率が取れなくても表示は続ける */ }
+        idbPut({ key, blob: sb, size: sb.size, aspect, last_used: Date.now() }).catch(() => {});
+        return { blob: sb, aspect };
+      }
+    }
+    // 3) 生成（同時2件まで）
     await acquire();
     try {
       const made = await generateCover(book);

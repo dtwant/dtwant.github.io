@@ -248,6 +248,17 @@ class Api {
     return this.request("POST", `/api/consultations/${encodeURIComponent(id)}/seen`, body, this.readerHeaders());
   }
 
+  /* サーバー側表紙（Drive サムネイルの中継）。無い本は null（端末生成へフォールバック） */
+  async fetchCoverBlob(fileId) {
+    if (this.mode === "fixture") return null;
+    try {
+      const res = await fetch(apiUrl(`/api/cover/${encodeURIComponent(fileId)}`), { headers: { ...this._authHeaders() } });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      return blob && blob.size ? blob : null;
+    } catch (_) { return null; }
+  }
+
   /* pdf.js に渡すファイル URL とヘッダ（版固定: X-Content-Version） */
   fileSource(fileId, contentVersion) {
     if (this.mode === "fixture") {
