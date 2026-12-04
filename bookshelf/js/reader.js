@@ -15,11 +15,12 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261204180923156-f082f1eb";
-import * as pages from "./pages.js?build=20261204180923156-f082f1eb";
-import { openSheet, toast } from "./sheet.js?build=20261204180923156-f082f1eb";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204180923156-f082f1eb";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261204180923156-f082f1eb";
+import { api, ApiError, apiUrl } from "./api.js?build=20261204231851871-82fdc311";
+import * as pages from "./pages.js?build=20261204231851871-82fdc311";
+import { openSheet, toast } from "./sheet.js?build=20261204231851871-82fdc311";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204231851871-82fdc311";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261204231851871-82fdc311";
+import { recordOpenFailure } from "./openlog.js?build=20261204231851871-82fdc311";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -36,8 +37,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204180923156-f082f1eb").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204180923156-f082f1eb", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204231851871-82fdc311").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204231851871-82fdc311", import.meta.url).href;
       return lib;
     });
   }
@@ -97,7 +98,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261204180923156-f082f1eb");
+  const offline = await import("./offline.js?build=20261204231851871-82fdc311");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -166,6 +167,10 @@ function initLoadOverlay(R, root, hooks) {
     target: 4, shown: 0, lastT: performance.now(), t0: performance.now(),
     raf: 0, timers: [], coverUrl: null, finishing: false, unknown: false,
     lastPct: -1, lastArc: -1, lastNodeDeg: -999, orbitR: 0,
+    // ラウンド10: 長時間待ち（Neon 設計）。lastProgressAt は target が上がった時刻。
+    lastProgressAt: performance.now(), waitStage: 0, errorShown: false,
+    orbitPeriod: 2600, beaconDeg: 0, waitTimer: 0,
+    shimmer: el.querySelector(".rl-shimmer"),
   };
   R.loadEl = el;
   R.load = L;
@@ -214,7 +219,9 @@ function initLoadOverlay(R, root, hooks) {
       if (L.progEl) L.progEl.value = pct;
     }
     if (!reduced && L.beaconRotor) {
-      const deg = (((now - L.t0) / 2600) * 360) % 360;
+      // 回転は累積で持つ（長時間待ちで周期を延ばした時に角度が跳ばないように）
+      L.beaconDeg = (L.beaconDeg + (dt * 360) / L.orbitPeriod) % 360;
+      const deg = L.beaconDeg;
       L.beaconRotor.style.transform = `rotate(${deg.toFixed(1)}deg)`;
       if (Math.abs(deg - L.lastNodeDeg) > 2) {
         L.lastNodeDeg = deg;
@@ -228,10 +235,51 @@ function initLoadOverlay(R, root, hooks) {
         }
       }
     }
+    // 長時間待ちの間だけ、満ちた弧の内側を微かな光が往復する（進捗の数字は実測のまま止める）
+    if (L.shimmer) {
+      if (L.waitStage > 0 && !reduced && !L.finishing) {
+        const span = Math.max(0, L.shown) * 3.6;
+        const a = span * (0.5 - 0.5 * Math.cos(((now - L.t0) / 2100) * Math.PI));
+        L.shimmer.style.transform = `rotate(${a.toFixed(1)}deg)`;
+        L.shimmer.style.opacity = "0.8";
+      } else {
+        L.shimmer.style.opacity = "0";
+      }
+    }
     if (L.finishing && L.shown >= 99.9) { startLit(R, L); return; }
     L.raf = requestAnimationFrame(loop);
   };
   L.raf = requestAnimationFrame(loop);
+  // 長時間待ちの監視: 約8秒経過、または進捗が約5秒止まったら長時間状態へ。約20秒で文言を差し替える
+  L.waitTimer = setInterval(() => {
+    if (R.load !== L || R.closed || L.finishing || L.errorShown) return;
+    const now = performance.now();
+    if (L.waitStage === 0 && (now - L.t0 >= 8000 || now - L.lastProgressAt >= 5000)) enterLongWait(R, hooks, L);
+    else if (L.waitStage === 1 && now - L.t0 >= 20000) extendLongWait(L);
+  }, 400);
+}
+
+/* 長時間待ち 第1段階: 光の動きを落とし、「本棚へ戻る」を穏やかに出す（左上の戻るは譲る） */
+function enterLongWait(R, hooks, L) {
+  L.waitStage = 1;
+  L.orbitPeriod = 5400;
+  L.el.classList.add("rl-longwait");
+  const w = L.el.querySelector(".rl-wait");
+  if (!w) return;
+  w.hidden = false;
+  const back = w.querySelector("[data-wait-back]");
+  if (back) back.addEventListener("click", () => closeReader(R, hooks));
+}
+
+/* 長時間待ち 第2段階（約20秒）: 文言だけを差し替える。残り時間の推測や経過秒数は出さない */
+function extendLongWait(L) {
+  L.waitStage = 2;
+  const w = L.el.querySelector(".rl-wait");
+  if (!w) return;
+  const h = w.querySelector(".rl-wait-heading");
+  const s = w.querySelector(".rl-wait-sub");
+  if (h) h.textContent = "引き続き読み込んでいます";
+  if (s) s.textContent = "本の大きさや通信状況によって、数十秒ほどかかることがあります";
 }
 
 /* 完了の点灯シーケンス（renderPage 成功後にだけ finishLoad 経由で入る） */
@@ -250,6 +298,7 @@ function disposeLoad(R) {
   if (R.loadEl === L.el) R.loadEl = null;
   if (L.raf) cancelAnimationFrame(L.raf);
   for (const t of L.timers) clearTimeout(t);
+  if (L.waitTimer) { clearInterval(L.waitTimer); L.waitTimer = 0; }
   if (L.coverUrl) { URL.revokeObjectURL(L.coverUrl); L.coverUrl = null; }
   L.el.remove();
 }
@@ -258,7 +307,7 @@ function setLoad(R, pct, label) {
   const L = R.load;
   if (!L) return;
   if (L.unknown) { L.unknown = false; if (L.pctWrap) L.pctWrap.classList.remove("rl-pct-unknown"); }
-  if (pct > L.target) L.target = Math.min(100, pct);
+  if (pct > L.target) { L.target = Math.min(100, pct); L.lastProgressAt = performance.now(); }
 }
 
 /* 総量が分からない間は数字を隠し、光と弧だけで進みを伝える（Codex 指摘） */
@@ -266,7 +315,7 @@ function setLoadUnknown(R) {
   const L = R.load;
   if (!L) return;
   if (!L.unknown) { L.unknown = true; if (L.pctWrap) L.pctWrap.classList.add("rl-pct-unknown"); }
-  if (L.target < 58) L.target = Math.min(58, L.target + 2);
+  if (L.target < 58) { L.target = Math.min(58, L.target + 2); L.lastProgressAt = performance.now(); }
 }
 
 function finishLoad(R) {
@@ -276,13 +325,125 @@ function finishLoad(R) {
   L.target = 100;
 }
 
-function loadErrorText(err) {
-  const name = (err && (err.code || err.name)) || "通信エラー";
-  if (name === "InvalidPDFException") return "PDFの構造を読み取れませんでした";
-  if (name === "MissingPDFException") return "ファイルが見つかりませんでした";
-  if (name === "UnexpectedResponseException") return "サーバーから想定外の応答がありました";
-  if (name === "PasswordException") return "パスワード付きのPDFです";
-  return String(name);
+/* ---------- 開封エラー（ラウンド10: Neon 設計。内部例外名は画面に出さない） ----------
+   種別は status から判定する: ステータス無し=通信、5xx=サーバー側のデータ、
+   409 の自動回復も失敗した時だけ=更新、その他=原因不明。
+   エラー表示は読み込み画面そのものを凍結して変形させる（別画面に差し替えない）。 */
+function isVersionChangedError(err) {
+  if (!err) return false;
+  if (err.code === "VERSION_CHANGED") return true;
+  return err.status === 409;
+}
+
+const OPEN_ERROR_COPY = {
+  network: { heading: "通信が途切れました", body: "通信が不安定なため、本を開けませんでした。接続を確かめて、もう一度お試しください。" },
+  data: { heading: "本のデータを読み込めませんでした", body: "この本のデータに不具合があるようです。試しても開けないときは、ご相談ください。" },
+  updated: { heading: "本が更新されました", body: "この本が最新の状態へ切り替わっていました。もう一度試すか、本棚から開き直してください。" },
+  unknown: { heading: "本を開けませんでした", body: "予期しない中断が起きました。もう一度試すか、時間をおいて開き直してください。" },
+};
+
+function openErrorKind(err) {
+  if (isVersionChangedError(err)) return "updated";
+  const status = err && Number.isInteger(err.status) ? err.status : null;
+  if (status == null) return "network";
+  if (status >= 500) return "data";
+  return "unknown";
+}
+
+function openErrorPanelHtml() {
+  return `<div class="rl-error" hidden role="alert">
+      <div class="rl-err-cue" aria-hidden="true"><i class="rl-err-tick"></i></div>
+      <h2 class="rl-err-heading"></h2>
+      <p class="rl-err-body"></p>
+      <div class="rl-err-actions">
+        <button type="button" class="rl-btn-primary" data-err-retry>もう一度試す</button>
+        <button type="button" class="rl-btn-secondary" data-err-back>本棚へ戻る</button>
+        <button type="button" class="rl-btn-quiet" data-err-consult>この本について相談する</button>
+      </div>
+      <p class="rl-err-note">開けなかったときの状況は、相談に自動で添えられます。</p>
+    </div>`;
+}
+
+/* 読み込みループとタイマーを止める（要素は残し、disposeLoad で後始末できる状態にする） */
+function freezeLoad(R) {
+  const L = R.load;
+  if (!L) return;
+  L.errorShown = true;
+  if (L.raf) { cancelAnimationFrame(L.raf); L.raf = 0; }
+  for (const t of L.timers) clearTimeout(t);
+  L.timers = [];
+  if (L.waitTimer) { clearInterval(L.waitTimer); L.waitTimer = 0; }
+}
+
+/* 開き直し前の後片付け。closeReader と違い、履歴・タブバー・onClose には触らない
+   （読み位置はサーバー保存済み／未保存分は開き直し側が通常経路で扱う） */
+function teardownAttempt(R) {
+  R.closed = true;
+  disposeLoad(R);
+  if (R.saveTimer) { clearTimeout(R.saveTimer); R.saveTimer = null; }
+  if (R.hudTimer) { clearTimeout(R.hudTimer); R.hudTimer = null; }
+  if (R.onPageHide) window.removeEventListener("pagehide", R.onPageHide);
+  if (R.onVis) document.removeEventListener("visibilitychange", R.onVis);
+  if (R.onKey) document.removeEventListener("keydown", R.onKey);
+  if (R.onPop) window.removeEventListener("popstate", R.onPop);
+  if (R.onReaderChanged) window.removeEventListener("bookshelf:reader-changed", R.onReaderChanged);
+  if (R.resizeObs) R.resizeObs.disconnect();
+  R.prefetchToken = (R.prefetchToken || 0) + 1;
+  if (R.objectUrl) { URL.revokeObjectURL(R.objectUrl); R.objectUrl = null; }
+  destroyPdfDoc(R.pdfTask, R.pdf);
+}
+
+function wireOpenErrorPanel(R, hooks, panel, opts) {
+  if (!panel) return;
+  const retry = panel.querySelector("[data-err-retry]");
+  if (retry) retry.addEventListener("click", () => {
+    const o = { ...opts };
+    delete o._versionRetried; // 利用者の明示的な再試行は、新しい試行として数える
+    teardownAttempt(R);
+    openReader(R.fileId, hooks, o);
+  });
+  const back = panel.querySelector("[data-err-back]");
+  if (back) back.addEventListener("click", () => closeReader(R, hooks));
+  const consult = panel.querySelector("[data-err-consult]");
+  if (consult) consult.addEventListener("click", () => openConsultSheet({ screen: "reader", fileId: R.fileId, contentVersion: R.contentVersion, readerName: hooks.readerName || "" }));
+}
+
+function showOpenError(R, hooks, err, opts) {
+  const copy = OPEN_ERROR_COPY[openErrorKind(err)];
+  const L = R.load;
+  const root = document.getElementById("reader");
+  if (!L || !root || !root.contains(L.el)) {
+    // 読み込み画面が無い稀な経路: 最小の静的エラー表示に落とす
+    if (root) {
+      root.innerHTML = `<div class="reader-loading rl-error-state rl-static">${openErrorPanelHtml()}</div>`;
+      const panel = root.querySelector(".rl-error");
+      if (panel) {
+        panel.querySelector(".rl-err-heading").textContent = copy.heading;
+        panel.querySelector(".rl-err-body").textContent = copy.body;
+        panel.hidden = false;
+        wireOpenErrorPanel(R, hooks, panel, opts);
+      }
+    }
+    return;
+  }
+  freezeLoad(R);
+  const el = L.el;
+  el.classList.add("rl-error-state");
+  el.setAttribute("aria-busy", "false");
+  // 中断点: 満ちていた弧の先端位置に、余燼色の光点をひとつだけ残す
+  const ember = el.querySelector(".rl-ember");
+  if (ember) {
+    ember.style.transform = `rotate(${(L.shown * 3.6).toFixed(1)}deg)`;
+    ember.hidden = false;
+  }
+  if (L.veil) L.veil.style.opacity = "0.86";
+  const panel = el.querySelector(".rl-error");
+  if (panel) {
+    panel.querySelector(".rl-err-heading").textContent = copy.heading;
+    panel.querySelector(".rl-err-body").textContent = copy.body;
+    panel.hidden = false;
+    wireOpenErrorPanel(R, hooks, panel, opts);
+  }
 }
 
 /* ---------- リーダー本体 ---------- */
@@ -309,6 +470,11 @@ export async function openReader(fileId, hooks, opts = {}) {
                 <stop offset="40%" stop-color="#FAF8F4" stop-opacity="0.32"/>
                 <stop offset="100%" stop-color="#FAF8F4" stop-opacity="0"/>
               </radialGradient>
+              <radialGradient id="rl-ember-bloom" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#D4846A" stop-opacity="0.55"/>
+                <stop offset="45%" stop-color="#D4846A" stop-opacity="0.16"/>
+                <stop offset="100%" stop-color="#D4846A" stop-opacity="0"/>
+              </radialGradient>
             </defs>
             <circle class="rl-arc-track" cx="150" cy="150" r="148.5"/>
             <circle class="rl-arc-bloom" cx="150" cy="150" r="148.5" pathLength="100"/>
@@ -317,6 +483,11 @@ export async function openReader(fileId, hooks, opts = {}) {
               <path d="M 96 11 A 149 149 0 0 1 150 1" fill="none" stroke="url(#rl-eclipse-grad)" stroke-width="2.2" stroke-linecap="round"/>
               <circle cx="150" cy="1" r="7.5" fill="url(#rl-tip-bloom)"/>
               <circle cx="150" cy="1" r="1.7" fill="#FFFFFF"/>
+            </g>
+            <g class="rl-shimmer" aria-hidden="true"><circle cx="150" cy="1" r="5" fill="url(#rl-tip-bloom)"/></g>
+            <g class="rl-ember" hidden aria-hidden="true">
+              <circle cx="150" cy="1" r="7.5" fill="url(#rl-ember-bloom)"/>
+              <circle cx="150" cy="1" r="1.7" fill="#D4846A"/>
             </g>
           </svg>
           <div class="rl-orbit" aria-hidden="true"><div class="rl-beacon-rotor"><i class="rl-beacon"></i></div></div>
@@ -333,6 +504,12 @@ export async function openReader(fileId, hooks, opts = {}) {
           </div></div>
         </div>
         <div class="rl-meta"><i class="rl-tick" aria-hidden="true"></i><div class="rl-pct"><span data-pct>0</span><small>%</small></div></div>
+        <div class="rl-wait" hidden>
+          <p class="rl-wait-heading">大きな本のため、準備に少し時間がかかっています</p>
+          <p class="rl-wait-sub">そのままお待ちいただくか、いつでも本棚へ戻れます</p>
+          <div class="rl-wait-actions"><button type="button" class="rl-btn-secondary" data-wait-back>本棚へ戻る</button></div>
+        </div>
+        ${openErrorPanelHtml()}
       </div>
     </div>`;
 
@@ -380,7 +557,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261204180923156-f082f1eb").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261204231851871-82fdc311").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -396,7 +573,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261204180923156-f082f1eb").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261204231851871-82fdc311").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -480,16 +657,23 @@ export async function openReader(fileId, hooks, opts = {}) {
   } catch (err) {
     R.lastError = err;
     if (R.objectUrl) { URL.revokeObjectURL(R.objectUrl); R.objectUrl = null; } // 失敗時に Blob URL を残さない
-    root.innerHTML = `<div class="reader-bar">
-        <button type="button" class="rbtn" data-act="close">← 戻る</button>
-        <span class="r-title">開けませんでした</span></div>
-      <div class="reader-stage"><div class="page-error">
-        ${err && err.code === "VERSION_CHANGED" ? "内容が更新されています。棚に戻って開き直してください。" : "この本を開けませんでした（" + escapeHtml(loadErrorText(err)) + "）。"}
-        <br><button type="button" data-act="close">本棚へ戻る</button>
-        <br><button type="button" data-act="consult-err">この本について相談する</button></div></div>`;
-    root.querySelectorAll("[data-act=close]").forEach((b) => b.addEventListener("click", () => closeReader(R, hooks)));
-    const cb = root.querySelector("[data-act=consult-err]");
-    if (cb) cb.addEventListener("click", () => openConsultSheet({ screen: "reader", fileId, contentVersion: R.contentVersion, readerName: hooks.readerName || "" }));
+    // 観測: 例外の要約を端末内に記録する（画面には出さない。相談送信時に自動添付される）
+    recordOpenFailure({
+      name: (err && err.name) || "Error",
+      message: (err && err.message) || "",
+      status: err && Number.isInteger(err.status) ? err.status : null,
+      code: (err && err.code) || null,
+      file_id: fileId,
+      content_version: R.contentVersion || null,
+    });
+    // 409 VERSION_CHANGED: 版が切り替わっていただけなら、最新の本情報を取り直して
+    // 1回だけ自動で開き直す（利用者にエラーを見せない）。オフライン開封では版の概念が無いので対象外。
+    // 読み位置はサーバー保存済みが正で、開き直し側が通常経路で復元する（この試行ではまだ保存していない）。
+    if (isVersionChangedError(err) && !opts._versionRetried && !R.offline) {
+      teardownAttempt(R);
+      return openReader(fileId, hooks, { ...opts, _versionRetried: true });
+    }
+    showOpenError(R, hooks, err, opts);
   }
   return R;
 }
@@ -515,6 +699,22 @@ function askResume(R, prog) {
     });
     observer.observe(document.getElementById("sheetRoot"), { childList: true });
   });
+}
+
+/* タップゾーンの左右配置を開き方向に合わせる。
+   開く時だけでなく、表示設定シートで方向を切り替えた時にも即時に再配置する（D4） */
+function layoutTapZones(root, dir) {
+  const tzPrev = root.querySelector(".tapzone.prev");
+  const tzNext = root.querySelector(".tapzone.next");
+  if (!tzPrev || !tzNext) return;
+  if (dir === "rtl") {
+    // 右開き本は「次へ」が左側ゾーン
+    tzPrev.style.left = "auto"; tzPrev.style.right = "0";
+    tzNext.style.left = "0"; tzNext.style.right = "auto";
+  } else {
+    tzPrev.style.left = ""; tzPrev.style.right = "";
+    tzNext.style.left = ""; tzNext.style.right = "";
+  }
 }
 
 function buildChrome(R, root, hooks) {
@@ -561,21 +761,23 @@ function buildChrome(R, root, hooks) {
       </div>
     </div>`;
 
-  // 開き方向: 右開き本は「次へ」が左側ゾーン／左ボタン
-  const tzPrev = root.querySelector(".tapzone.prev");
-  const tzNext = root.querySelector(".tapzone.next");
-  if (dir === "rtl") {
-    tzPrev.style.left = "auto"; tzPrev.style.right = "0";
-    tzNext.style.left = "0"; tzNext.style.right = "auto";
-  }
+  // 開き方向に合わせてタップゾーンを配置する
+  layoutTapZones(root, dir);
   const goPrev = (e) => step(R, -1, e);
   const goNext = (e) => step(R, +1, e);
-  // ページをめくったら操作 UI は即座に引っ込める（読み始めを待たせない。Neon r5 指摘）
-  const turnAndHide = (fn) => (e) => { tryImmersiveFullscreen(R); fn(e); if (!root.classList.contains("hud-hidden")) hideHud(R, root); };
+  // ページをめくったら操作 UI は即座に引っ込める（読み始めを待たせない。Neon r5 指摘）。
+  // ただし没入「表示したまま」設定の時は隠さない（D10: pokeHud と同じ条件で判定する）
+  const turnAndHide = (fn) => (e) => { tryImmersiveFullscreen(R); fn(e); if (hudAutoHideEnabled() && !root.classList.contains("hud-hidden")) hideHud(R, root); };
   // タップは click を待たず pointerup で即応する（Kaneko 指摘 2026-12-04：中央タップの感度）。
   // 指が動いた場合（ドラッグ／カール操作）はタップとして扱わない。click はキーボード操作用に残し、
   // pointerup で処理済みのものは二重に発火させない。
-  const uiOpen = () => !!document.querySelector(".more-popover:not([hidden]), .sheet-backdrop");
+  const uiOpen = () => {
+    if (document.querySelector(".more-popover:not([hidden])")) return true;
+    const bd = document.querySelector(".sheet-backdrop");
+    // iPad 横向きのドック表示では backdrop が display:none のまま DOM に残る。
+    // 実際に画面に出ている時だけ「UI表示中」と判定する（I4: ドック時はタップ送りを止めない）
+    return !!bd && bd.getClientRects().length > 0;
+  };
   const bindTap = (el, fn) => {
     let sx = 0, sy = 0, st = 0, handled = false;
     el.addEventListener("pointerdown", (e) => {
@@ -596,8 +798,8 @@ function buildChrome(R, root, hooks) {
     el.addEventListener("pointercancel", () => { st = 0; });
     el.addEventListener("click", (e) => { if (handled || uiOpen()) return; fn(e); });
   };
-  bindTap(tzPrev, turnAndHide(goPrev));
-  bindTap(tzNext, turnAndHide(goNext));
+  bindTap(root.querySelector(".tapzone.prev"), turnAndHide(goPrev));
+  bindTap(root.querySelector(".tapzone.next"), turnAndHide(goNext));
   // 中央タップ: 没入中なら操作 UI を一時的に呼び出し、表示中なら即座に没入へ戻る（§38-補足2）
   bindTap(root.querySelector(".tapzone.center"), () => {
     if (root.classList.contains("hud-hidden")) showHud(R, root);
@@ -620,7 +822,10 @@ function buildChrome(R, root, hooks) {
   root.querySelector("[data-act=reload]").addEventListener("click", () => reloadPdf(R));
   root.querySelector("[data-act=bookmark]").addEventListener("click", () => toggleBookmark(R));
   root.querySelector("[data-act=sheet]").addEventListener("click", () => openReaderSheet(R));
-  root.querySelector("[data-act=display]").addEventListener("click", () => openReaderSheet(R, "toc", "display"));
+  // [data-act=display] はポップオーバー側が先にマッチするため、フッターの Aa は専用セレクタで拾う
+  // （従来は Aa にリスナーが付いておらず押しても開かなかった。ポップオーバー側は下の popDisplay が担当）
+  const footAa = root.querySelector(".foot-aa");
+  if (footAa) footAa.addEventListener("click", () => openReaderSheet(R, "toc", "display"));
   const pop = root.querySelector(".more-popover");
   const moreBtn = root.querySelector("[data-act=more]");
   const closePop = () => { if (pop) pop.hidden = true; if (moreBtn) moreBtn.setAttribute("aria-expanded", "false"); };
@@ -685,11 +890,13 @@ function buildChrome(R, root, hooks) {
   renderTicks(R, root);
   updateDisplay(R, root);
 
-  // キーボード操作（PC・開き方向連動）
+  // キーボード操作（PC・開き方向連動。方向は切替に追従するよう毎回 R.book から読む: D4）
   R.onKey = (e) => {
     if (R.closed || /INPUT|TEXTAREA/.test(document.activeElement?.tagName || "")) return;
-    if (e.key === "ArrowLeft") { (dir === "rtl" ? goNext : goPrev)(); if (!root.classList.contains("hud-hidden")) hideHud(R, root); }
-    else if (e.key === "ArrowRight") { (dir === "rtl" ? goPrev : goNext)(); if (!root.classList.contains("hud-hidden")) hideHud(R, root); }
+    const d = R.book.direction || "ltr";
+    const hideAfter = () => { if (hudAutoHideEnabled() && !root.classList.contains("hud-hidden")) hideHud(R, root); };
+    if (e.key === "ArrowLeft") { (d === "rtl" ? goNext : goPrev)(); hideAfter(); }
+    else if (e.key === "ArrowRight") { (d === "rtl" ? goPrev : goNext)(); hideAfter(); }
   };
   document.addEventListener("keydown", R.onKey);
 
@@ -2785,7 +2992,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261204180923156-f082f1eb"), import("./offline-core.js?build=20261204180923156-f082f1eb")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261204231851871-82fdc311"), import("./offline-core.js?build=20261204231851871-82fdc311")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
@@ -3013,6 +3220,7 @@ function openReaderSheet(R, initialTab = "toc", kind = "nav") {
     try {
       await api.putDirection(R.fileId, next, R.contentVersion);
       R.book.direction = next;
+      layoutTapZones(root, next); // タップゾーンの左右も即時に追従させる（D4）
       el.querySelectorAll("[data-dir]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
       R.slotsDirty = true;
       R.pageCache.clear();
@@ -3241,14 +3449,18 @@ function openPageInput(R) {
   const { el, close } = openSheet(`
     <h3>ページ番号で移動</h3>
     <p class="sheet-sub">論理ページ番号（1〜${denom}）を入力してください。</p>
-    <form class="pageinput-form">
-      <input type="number" inputmode="numeric" min="1" max="${denom}" id="pageInputNum" aria-label="論理ページ番号">
+    <form class="pageinput-form" novalidate>
+      <input type="number" inputmode="numeric" id="pageInputNum" aria-label="論理ページ番号">
       <button type="submit" class="consult-send">移動する</button>
     </form>
   `, "ページ番号で移動");
   el.querySelector(".pageinput-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    const v = Number(el.querySelector("#pageInputNum").value);
+    // 範囲外はブラウザ標準検証に送信を止めさせず、アプリ側で端へ寄せて移動する（R11: 設計§4のクランプ）
+    const raw = el.querySelector("#pageInputNum").value.trim();
+    const num = Number(raw);
+    if (!raw || !Number.isFinite(num)) { toast("そのページ番号は範囲外です"); return; }
+    const v = Math.min(Math.max(1, Math.floor(num)), denom);
     const phys = pages.physFromLogical(v, V, S);
     if (phys == null) { toast("そのページ番号は範囲外です"); return; }
     close();

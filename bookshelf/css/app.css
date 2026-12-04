@@ -2794,3 +2794,89 @@ body.bs-docked .reader { right: clamp(276px, 26vw, 320px); }
   .reader-loading.rl-lit .rl-assembly { transform: scale(1); }
   .reader-loading.rl-lit .rl-cover { transform: none; }
 }
+
+/* ============ ラウンド10: 長時間待ちと開封エラー（Neon 設計 bookshelf-error） ============
+   読み込み画面と地続きのまま状態だけを変える。信号色 #D4846A（余燼色）は
+   中断点の光と見出し下の極細線の2か所だけに使う。 */
+.rl-stage { transition: transform 700ms cubic-bezier(0.19, 1, 0.22, 1); }
+.rl-shimmer { transform-box: view-box; transform-origin: 150px 150px; opacity: 0; transition: opacity 700ms ease-out; pointer-events: none; }
+.rl-ember { transform-box: view-box; transform-origin: 150px 150px; }
+.rl-ember[hidden] { display: none; }
+
+/* 長時間待ち: 舞台を少し引いて、光の動きを落とす */
+.reader-loading.rl-longwait .rl-stage { transform: scale(0.88); }
+.reader-loading.rl-longwait .rl-halo { animation-duration: 5.8s; }
+.reader-loading.rl-longwait .rl-ringline-in { animation-duration: 5.8s; }
+.reader-loading.rl-longwait .rl-ringline-out { animation-duration: 5.8s; }
+.reader-loading.rl-longwait .rl-sweep-a, .reader-loading.rl-longwait .rl-sweep-b { animation-duration: 4.8s; }
+/* 待機・エラーでは下部のボタンが主になるため、左上の戻るは静かに譲る */
+.reader-loading.rl-longwait .rl-back, .reader-loading.rl-error-state .rl-back {
+  opacity: 0; visibility: hidden; pointer-events: none;
+}
+.rl-back { transition: opacity 320ms ease-out, visibility 320ms ease-out, transform 180ms cubic-bezier(0.19, 1, 0.22, 1); }
+
+.rl-wait {
+  margin-top: 22px; max-width: 324px; width: 100%;
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  animation: rl-panel-in 600ms ease-out both;
+}
+.rl-wait[hidden], .rl-error[hidden] { display: none !important; }
+.rl-wait-heading { margin: 0; font-size: 13.5px; font-weight: 400; line-height: 1.65; letter-spacing: 0.03em; color: rgba(246, 244, 239, 0.82); }
+.rl-wait-sub { margin: 8px 0 0; font-size: 12px; font-weight: 300; line-height: 1.7; letter-spacing: 0.03em; color: rgba(246, 244, 239, 0.52); }
+.rl-wait-actions { margin-top: 22px; display: flex; justify-content: center; }
+
+/* エラー: 弧は破線の軌道だけを残し、光は中断点で静止する */
+.reader-loading.rl-error-state .rl-stage { transform: scale(0.76); }
+.reader-loading.rl-error-state .rl-meta { display: none; }
+.reader-loading.rl-error-state .rl-arc-track { stroke-dasharray: 3 5; opacity: 0.5; }
+.reader-loading.rl-error-state .rl-arc-line, .reader-loading.rl-error-state .rl-arc-bloom { opacity: 0.32; }
+.reader-loading.rl-error-state .rl-tip { opacity: 0 !important; }
+.reader-loading.rl-error-state .rl-orbit { opacity: 0.42; }
+.reader-loading.rl-error-state .rl-beacon-rotor { opacity: 0; }
+.reader-loading.rl-error-state .rl-breath { opacity: 0.34; }
+.reader-loading.rl-error-state .rl-halo,
+.reader-loading.rl-error-state .rl-ringline-in,
+.reader-loading.rl-error-state .rl-ringline-out { animation-play-state: paused; }
+.reader-loading.rl-error-state .rl-sweeps { opacity: 0; }
+.reader-loading.rl-static { display: flex; align-items: center; justify-content: center; }
+
+.rl-error {
+  margin-top: 20px; max-width: 324px; width: 100%;
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  animation: rl-panel-in 600ms ease-out both;
+}
+@keyframes rl-panel-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+.rl-err-cue { display: flex; justify-content: center; }
+.rl-err-tick { width: 1px; height: 14px; background: linear-gradient(to bottom, transparent, #D4846A, transparent); margin-bottom: 14px; }
+.rl-err-heading {
+  margin: 0; font-family: "Shippori Mincho", "Hiragino Mincho ProN", "YuMincho", "Yu Mincho", serif;
+  font-size: 18px; font-weight: 500; letter-spacing: 0.04em; line-height: 1.5; color: var(--rl-light);
+}
+.rl-err-body { margin: 12px 0 0; font-size: 13px; font-weight: 300; line-height: 1.8; letter-spacing: 0.02em; color: rgba(246, 244, 239, 0.66); max-width: 318px; }
+.rl-err-actions { margin-top: 26px; width: 100%; max-width: 256px; display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+.rl-btn-primary {
+  width: 100%; min-height: 48px; border-radius: 999px; cursor: pointer;
+  background: #FAF8F4; border: 1px solid #FAF8F4; color: #0B0B0E;
+  font-size: 14px; font-weight: 500; letter-spacing: 0.04em;
+  transition: opacity 160ms ease-out, transform 140ms cubic-bezier(0.19, 1, 0.22, 1);
+}
+.rl-btn-primary:active { opacity: 0.88; transform: scale(0.985); }
+.rl-btn-secondary {
+  min-height: 44px; padding: 0 22px; border-radius: 999px; cursor: pointer;
+  background: rgba(255, 255, 255, 0.025); border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(246, 244, 239, 0.76); font-size: 13px; font-weight: 300; letter-spacing: 0.04em;
+  transition: opacity 160ms ease-out, transform 140ms cubic-bezier(0.19, 1, 0.22, 1);
+}
+.rl-btn-secondary:active { opacity: 0.85; transform: scale(0.985); }
+.rl-err-actions .rl-btn-secondary { width: 100%; }
+.rl-btn-quiet {
+  align-self: center; min-height: 44px; padding: 0 12px; cursor: pointer;
+  background: transparent; border: none; color: rgba(246, 244, 239, 0.58);
+  font-size: 12.5px; font-weight: 300; letter-spacing: 0.03em;
+  text-decoration: underline; text-underline-offset: 4px; text-decoration-color: rgba(246, 244, 239, 0.3);
+}
+.rl-err-note { margin: 14px 0 0; font-size: 11.5px; font-weight: 300; letter-spacing: 0.02em; color: rgba(246, 244, 239, 0.45); }
+
+@media (prefers-reduced-motion: reduce) {
+  .rl-stage, .rl-wait, .rl-error, .rl-shimmer { transition-duration: 1ms; animation-duration: 1ms; }
+}

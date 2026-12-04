@@ -12,8 +12,9 @@
    - シートを閉じたら、進行中の非同期処理は監視を再開しない。
    - context には content_version・直近エラー・表示モード要約も含める。
    - 端末ラベル未設定時は "この端末" を送らない（null）。端末識別は device_id（UUID）。 */
-import { api } from "./api.js?build=20261204180923156-f082f1eb";
-import { openSheet } from "./sheet.js?build=20261204180923156-f082f1eb";
+import { api } from "./api.js?build=20261204231851871-82fdc311";
+import { openSheet } from "./sheet.js?build=20261204231851871-82fdc311";
+import { latestOpenFailure } from "./openlog.js?build=20261204231851871-82fdc311";
 
 const APP_VERSION = "phase1-0.2.0";
 const draftKey = () => `bookshelf.consultDraft.${api.readerId || "none"}`;
@@ -170,12 +171,16 @@ export function openConsultSheet(context = {}) {
     localStorage.setItem(sentKey(), JSON.stringify({ id: consultationId, body: bodyText })); // 送信記録を固定
     const snapshot = textarea.value;
     const lastErr = window.__bookshelfLastError;
+    // 開封失敗の記録（ラウンド10）: 直近30分以内のものがあれば技術情報として自動添付する。
+    // Worker は context をそのまま JSON で保存するので、既存形式を壊さずフィールド追加だけで足りる
+    const failRec = latestOpenFailure(context.fileId || null);
     const ctx = {
       screen: context.screen || "shelf",
       file_id: context.fileId || null,
       phys_page: context.physPage || null,
       content_version: context.contentVersion || null,
       last_error: lastErr && Date.now() - lastErr.at < 10 * 60 * 1000 ? lastErr.code : null,
+      open_failure: failRec && Date.now() - failRec.at < 30 * 60 * 1000 ? failRec : null,
       display_mode: `${deviceClass()} / ${document.documentElement.dataset.theme || "dark"}${context.displayMode ? " / " + context.displayMode : ""}`,
       theme: document.documentElement.dataset.theme || "dark",
       device_class: deviceClass(),
