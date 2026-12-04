@@ -1,266 +1,440 @@
 /* ============================================================
-   デザイントークン — DESIGN.md（正本）から転記。
-   構造方針: 骨格（寸法・余白・タイポ）は :root の共通トークン、
-   質感（色・テクスチャ・棚板・角・影）は [data-theme] 層に分離する。
-   テーマ差し替えは質感層のトークン差し替えだけで済むこと。
-   3テーマ（dark / wood / paper）すべて実働。値は DESIGN.md の
-   themes.dark / themes.wood / themes.paper を正とする。
+   デザイントークン v2 — 承認済みモック（bookshelf-redesign/index.html）正本
+   構造方針:
+     - 骨格（寸法・余白・角丸・モーション・タイポ）は :root 共通トークン
+     - 質感（色・棚板・影・函・クローム）は [data-theme] 層に分離
+     - UI タイポグラフィは 100% サンセリフ（明朝体は一切使わない）
+   テーマ切替（data-theme 属性）:
+     1. dark （既定）: 黒基調 — 深いグラファイト黒＋艶消し黒3面棚板
+     2. gray / paper : 白っぽい灰色基調 — ニュートラルな白灰＋マット白灰棚板
+                       （※現行 index.html/app.js の data-theme="paper" 互換を維持）
+     3. wood         : マット茶（第3案）— 木目なし・静かなマット濃茶
    ============================================================ */
 
 /* ---- 共通骨格トークン（全テーマ共通） ---- */
 :root {
-  --shelf-padding: 14px 16px 18px;
-  --shelf-grid-gap: 14px 12px;
-  --section-gap-top: 16px;
-  --section-label-gap-bottom: 8px;
-  --header-padding: 14px 16px 10px;
-  --hero-padding: 12px;
-  --hero-gap: 12px;
-  --folder-cell-padding: 12px;
-  --board-margin: 8px -4px 2px;
-
-  --font-ui: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
-  --font-mincho: "Hiragino Mincho ProN", "YuMincho", serif;
+  /* タイポグラフィ（UI はサンセリフのみ。数字の等幅整列用に --font-mono を補助保持） */
+  --font-ui: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+  --head-font: var(--font-ui);
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
 
-  --fs-app-title: 19px;
-  --fs-section: 14.5px;
+  /* 余白スケール（4/8px グリッド） */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  --page-px: 18px;
+  --shelf-padding: 12px 18px 20px;
+  --shelf-grid-gap: 14px 14px;
+  --book-gap: 14px;
+  --row-gap: 36px;
+  --section-gap-top: 18px;
+  --section-label-gap-bottom: 10px;
+  --header-padding: calc(10px + env(safe-area-inset-top)) 18px 10px;
+  --hero-padding: 12px;
+  --hero-gap: 14px;
+  --folder-cell-padding: 10px 10px 0 12px;
+  --board-margin: 10px -12px 6px;
+
+  /* 文字サイズスケール */
+  --fs-app-title: 20px;
+  --fs-section: 14px;
   --fs-hero-title: 14.5px;
   --fs-body-sm: 12.5px;
   --fs-cell-title: 11.5px;
-  --fs-cell-meta: 10.5px;
+  --fs-cell-meta: 10px;
   --fs-caption: 11px;
-  --fs-tab: 10.5px;
-  --fs-pill: 11.5px;
+  --fs-tab: 10px;
+  --fs-pill: 12px;
 
+  /* 寸法・タッチ領域 */
   --device-max-width: 430px;
   --hero-cover-width: 74px;
-  --folder-thumb-width: 52px;
+  --folder-thumb-width: 74px;
   --reader-page-max-width: 520px;
 
-  --tab-min-height: 48px;
+  --tab-min-height: 46px;
   --touch-min: 44px;
   --scrub-area-height: 44px;
-  --scrub-track-h: 3px;
+  --scrub-track-h: 4px;
   --scrub-tick-w: 2px;
   --scrub-tick-h: 11px;
-  --sig-h: 2px; /* 署名: 栞インジケータ */
-}
+  --thumb-size: 14px;
+  --thumb-radius: 999px;
+  --sig-h: 2.5px;
 
-/* ---- 質感層: ダーク（既定） ---- */
-:root, [data-theme="dark"] {
-  --bg: #101114;
-  --surface: #17191d;
-  --surface-2: #1f2228;
-  --line: rgba(255,255,255,0.08);
-  --line-strong: rgba(255,255,255,0.17);
-  --text: #e9eaec;
-  --muted: #99a0a8;
-  --faint: #666c74;
-  --accent: #d9b26a;
-  --accent-ink: #171204;
-  --tab-bg: #0d0e10;
-  --tab-line: rgba(255,255,255,0.10);
-  --head-bg: #101114;
-  --sheet: #141518;
-  --surround: #08080a;
-  --reader-stage-bg: #000;
-  --device-border: rgba(255,255,255,0.13);
+  /* 同心角丸（Sheet 24 -> Padding 12 -> Group 12 -> Pad 4 -> Pill 8） */
+  --r-sheet: 24px;
+  --r-group: 12px;
+  --r-pill: 8px;
+  --r-capsule: 22px;
 
-  --head-font: var(--font-ui);
-  /* texture.background: 微細な縦の加工線＋冷たいスポットライト */
-  --tex: radial-gradient(130% 55% at 50% -5%, rgba(255,255,255,0.055), transparent 60%),
-         repeating-linear-gradient(90deg, rgba(255,255,255,0.016) 0 1px, transparent 1px 54px);
-  /* texture.header: ガラス質グラデーション */
-  --head-tex: linear-gradient(180deg, rgba(255,255,255,0.05), transparent);
-  --head-border: 1px solid var(--line);
-  --head-shadow: inset 0 -1px 0 rgba(0,0,0,0.55);
-  /* texture.surround */
-  --surround-tex: radial-gradient(90% 70% at 50% 32%, rgba(255,255,255,0.05), transparent 65%);
-  /* texture.sheet / texture.tab: none */
-  --tex-sheet: linear-gradient(transparent, transparent);
-  --tab-tex: linear-gradient(transparent, transparent);
-
-  /* board: 金属板の断面 */
-  --board-h: 6px;
-  --board-top-h: 1px;
-  --board-top-bg: rgba(235,240,255,0.4);
-  --board-bg: linear-gradient(180deg, #5b5f67 0%, #2e3138 42%, #131417 100%);
-  --board-radius: 1px;
-  --board-shadow: 0 16px 15px -8px rgba(0,0,0,0.85), inset 0 -1px 0 rgba(0,0,0,0.7);
-
-  /* shapes */
-  --device-radius: 22px;
-  --radius: 5px;
-  --cover-radius-rtl: 3px 1px 1px 3px; /* 右開き: 右が背（ノド） */
-  --cover-radius-ltr: 1px 3px 3px 1px; /* 左開き: 左が背 */
-  --card-radius: 6px;
-  --btn-radius: 4px;
+  /* 既存 app.css 互換の角丸トークン */
+  --device-radius: 34px;
+  --radius: 10px;
+  --card-radius: 14px;
+  --btn-radius: 10px;
   --pill-radius: 999px;
   --sync-radius: 999px;
   --sync-dot-radius: 50%;
-  --frame-radius: 10px;
+  --frame-radius: 12px;
+  --cover-radius-rtl: 4px 1.5px 1.5px 4px; /* 右開き: 右が背（ノド） */
+  --cover-radius-ltr: 1.5px 4px 4px 1.5px; /* 左開き: 左が背 */
 
-  /* elevation */
-  --book-shadow: inset 3px 0 5px rgba(0,0,0,0.3), inset 0 0 0 1px rgba(255,255,255,0.1), 0 4px 7px rgba(0,0,0,0.38);
-  --book-shadow-rtl: inset -3px 0 5px rgba(0,0,0,0.3), inset 0 0 0 1px rgba(255,255,255,0.1), 0 4px 7px rgba(0,0,0,0.38);
-  --book-drop: 0 4px 7px rgba(0,0,0,0.38);
-  --hero-bg: var(--surface);
-  --hero-shadow: none;
+  /* タブ選択インジケータ（全テーマ共通の静かな点） */
+  --tab-on-bg: transparent;
+  --tab-ind-w: 4px;
+  --tab-ind-h: 4px;
+  --tab-ind-radius: 99px;
+
+  /* モーション（opacity / transform 専用） */
+  --ease-press: cubic-bezier(0.2, 0, 0, 1);
+  --ease-chrome: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-press: 130ms;
+  --dur-chrome: 200ms;
+  --dur-sheet: 340ms;
+
+  /* 微細粒子ノイズ SVG */
+  --noise-svg: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* ============================================================
+   THEME 1（既定）: DARK — 黒基調（Architectural Obsidian / Quiet Graphite）
+   ============================================================ */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* v2 セマンティックサーフェス */
+  --bg-canvas: #0A0A0C;
+  --bg-surface: #121215;
+  --bg-elevated: #19191E;
+  --bg-elevated-2: #24242B;
+  --bg-chrome: rgba(18, 18, 22, 0.84);
+  --bg-chrome-solid: #16161B;
+  --bg-input: #0F0F13;
+  --bg-outer: #050507;
+
+  /* 既存 app.css 互換エイリアス */
+  --bg: var(--bg-canvas);
+  --surface: var(--bg-elevated);
+  --surface-2: var(--bg-elevated-2);
+  --head-bg: var(--bg-chrome);
+  --tab-bg: var(--bg-chrome);
+  --sheet: var(--bg-chrome-solid);
+  --surround: var(--bg-outer);
+  --reader-stage-bg: #0C0C0F;
+  --device-border: oklch(1 0 0 / 0.12);
+
+  /* テキスト3階層 */
+  --text-1: rgba(244, 244, 246, 0.95);
+  --text-2: rgba(244, 244, 246, 0.62);
+  --text-3: rgba(244, 244, 246, 0.42);
+  --text: var(--text-1);
+  --muted: var(--text-2);
+  --faint: var(--text-3);
+
+  /* アクセント・ステータス */
+  --accent: #C9AD7A;
+  --accent-ink: #13110C;
+  --accent-soft: rgba(201, 173, 122, 0.16);
+  --status-ok: #68B587;
+  --status-err: #D96B5E;
   --btn-bg: var(--accent);
   --btn-shadow: none;
-  --page-shadow: 0 8px 30px rgba(0,0,0,0.55);
 
-  /* selection: 小さな点のみ */
-  --tab-on-bg: transparent;
-  --tab-ind-w: 4px; --tab-ind-h: 4px; --tab-ind-radius: 50%;
-  --thumb-size: 17px; --thumb-radius: 50%;
-}
-
-/* ---- 質感層: ウッド ---- */
-[data-theme="wood"] {
-  --bg: #20150c;
-  --surface: #2c1e11;
-  --surface-2: #3a2817;
-  --line: rgba(255,220,170,0.14);
-  --line-strong: rgba(255,220,170,0.30);
-  --text: #f2e8d8;
-  --muted: #c9ad87;
-  --faint: #977d5c;
-  --accent: #d3ab63;
-  --accent-ink: #201304;
-  --tab-bg: #160d06;
-  --tab-line: rgba(255,220,170,0.18);
-  --head-bg: #20150c;
-  --sheet: #231708;
-  --surround: #110a04;
-  --reader-stage-bg: #110a04;
-  --device-border: rgba(255,220,170,0.22);
-
-  --head-font: var(--font-mincho);
-  /* texture.background: 暖色の照明ムラ */
-  --tex: radial-gradient(120% 50% at 50% -10%, rgba(255,186,105,0.1), transparent 60%),
-         repeating-linear-gradient(0deg, rgba(0,0,0,0.05) 0 2px, transparent 2px 8px);
-  /* texture.header */
-  --head-tex: linear-gradient(180deg, rgba(255,205,140,0.07), transparent);
-  --head-border: 1px solid var(--line);
-  /* elevation.header */
-  --head-shadow: inset 0 -1px 0 rgba(211,171,99,0.28), 0 6px 12px -8px rgba(0,0,0,0.6);
-  /* texture.surround */
-  --surround-tex: radial-gradient(90% 70% at 50% 30%, rgba(255,180,100,0.06), transparent 65%);
-  /* texture.sheet: none */
-  --tex-sheet: linear-gradient(transparent, transparent);
-  /* texture.tab */
-  --tab-tex: linear-gradient(180deg, rgba(255,205,140,0.05), rgba(0,0,0,0.25));
-
-  /* board: 板の上面（top-edge）＋木目の流れと年輪状の濃淡（前面） */
-  --board-h: 16px;
-  --board-top-h: 6px;
-  --board-top-bg: repeating-linear-gradient(91deg, rgba(0,0,0,0.1) 0 2px, transparent 2px 11px),
-                  linear-gradient(180deg, #8a6136, #77522c);
-  --board-bg: repeating-linear-gradient(93deg, rgba(0,0,0,0.14) 0 2px, transparent 2px 9px),
-              repeating-linear-gradient(88deg, rgba(255,216,160,0.05) 0 1px, transparent 1px 14px),
-              linear-gradient(180deg, #5d3f22 0%, #4a3018 55%, #37220f 100%);
-  --board-radius: 2px;
-  --board-shadow: 0 20px 20px -10px rgba(0,0,0,0.9), inset 0 -3px 4px rgba(0,0,0,0.45);
-
-  /* shapes */
-  --device-radius: 30px;
-  --radius: 10px;
-  --cover-radius-rtl: 7px 3px 3px 7px; /* 右開き: 右が背 */
-  --cover-radius-ltr: 3px 7px 7px 3px; /* 左開き: 左が背（DESIGN の cover-radius） */
-  --card-radius: 12px;
-  --btn-radius: 999px;
-  --pill-radius: 999px;
-  --sync-radius: 999px;
-  --sync-dot-radius: 50%;
-  --frame-radius: 16px;
-
-  /* elevation */
-  --book-shadow: inset 3px 0 6px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,232,190,0.16), 0 9px 15px rgba(0,0,0,0.5);
-  --book-shadow-rtl: inset -3px 0 6px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,232,190,0.16), 0 9px 15px rgba(0,0,0,0.5);
-  --book-drop: 0 9px 15px rgba(0,0,0,0.5);
-  --hero-bg: linear-gradient(180deg, #33220f, #291a0c);
-  --hero-shadow: inset 0 1px 0 rgba(255,226,180,0.13), 0 14px 20px -12px rgba(0,0,0,0.75);
-  --btn-bg: linear-gradient(180deg, #dcb671, #bd9448); /* 真鍮グラデーション */
-  --btn-shadow: inset 0 1px 0 rgba(255,242,205,0.55), 0 5px 9px -4px rgba(0,0,0,0.65);
-  --page-shadow: 0 10px 32px rgba(0,0,0,0.6);
-
-  /* selection: 色＋薄い面で受ける＋点 */
-  --tab-on-bg: rgba(211,171,99,0.17);
-  --tab-ind-w: 4px; --tab-ind-h: 4px; --tab-ind-radius: 50%;
-  --thumb-size: 19px; --thumb-radius: 50%;
-}
-
-/* ---- 質感層: ペーパー ---- */
-[data-theme="paper"] {
-  --bg: #e8e3d6;
-  --surface: #f5f1e8;
-  --surface-2: #ede8da;
-  --line: rgba(38,36,28,0.16);
-  --line-strong: rgba(38,36,28,0.34);
-  --text: #27251f;
-  --muted: #5e594e;
-  --faint: #8d8778;
-  --accent: #a6341f;
-  --accent-ink: #fdf6ec;
-  --tab-bg: #f5f1e8;
-  --tab-line: rgba(38,36,28,0.30);
-  --head-bg: #e8e3d6;
-  --sheet: #f8f5ee;
-  --surround: #d8d2c0;
-  --reader-stage-bg: #d8d2c0;
-  --device-border: rgba(38,36,28,0.32);
-
-  --head-font: var(--font-mincho);
-  /* texture.background: 生成りのムラ＋紙の繊維感（2方向の微細な織り） */
-  --tex: radial-gradient(120% 60% at 18% -5%, rgba(255,255,255,0.55), transparent 55%),
-         radial-gradient(100% 55% at 85% 5%, rgba(120,105,70,0.09), transparent 60%),
-         repeating-linear-gradient(45deg, rgba(110,100,70,0.025) 0 1px, transparent 1px 5px),
-         repeating-linear-gradient(-45deg, rgba(110,100,70,0.02) 0 1px, transparent 1px 5px);
-  /* texture.header: none（二重罫 3px double で受ける） */
-  --head-tex: linear-gradient(transparent, transparent);
-  --head-border: 3px double var(--line-strong);
+  /* 境界線・リム光 */
+  --border-subtle: oklch(1 0 0 / 0.08);
+  --border-med: oklch(1 0 0 / 0.14);
+  --line: var(--border-subtle);
+  --line-strong: var(--border-med);
+  --tab-line: var(--border-subtle);
+  --head-border: 0.5px solid var(--border-subtle);
   --head-shadow: none;
-  /* texture.surround: none */
-  --surround-tex: linear-gradient(transparent, transparent);
-  /* texture.sheet: 罫線ノート様の横罫（行ピッチ 28px） */
-  --tex-sheet: repeating-linear-gradient(180deg, transparent 0 27px, rgba(38,36,28,0.045) 27px 28px);
-  /* texture.tab: none */
+  --rim-top: inset 0 1px 0 oklch(1 0 0 / 0.10);
+  --rim-book: inset 0 1px 0 oklch(1 0 0 / 0.22), inset 0 0 0 1px oklch(1 0 0 / 0.10);
+
+  /* 背景の環境光・微細粒子 */
+  --noise-opacity: 0.028;
+  --noise-blend: overlay;
+  --downlight: radial-gradient(ellipse 88% 34% at 50% 0%, rgba(235, 236, 242, 0.048), transparent 72%);
+  --tex: var(--downlight);
+  --head-tex: linear-gradient(transparent, transparent);
   --tab-tex: linear-gradient(transparent, transparent);
+  --tex-sheet: linear-gradient(transparent, transparent);
+  --surround-tex: radial-gradient(90% 65% at 50% 25%, rgba(255, 255, 255, 0.03), transparent 70%);
 
-  /* board: 平らな帯 */
-  --board-h: 3px;
-  --board-top-h: 0px;
-  --board-top-bg: transparent;
-  --board-bg: #a89f88;
-  --board-radius: 0px;
-  --board-shadow: 0 4px 5px -3px rgba(60,55,40,0.3);
+  /* 3面建築棚板（艶消し黒スレート） */
+  --shelf-top-bg: linear-gradient(180deg, #0D0D10 0%, #202127 100%);
+  --shelf-top-inset: inset 0 4px 8px rgba(0, 0, 0, 0.58);
+  --shelf-bevel: linear-gradient(90deg, oklch(1 0 0 / 0.05), oklch(1 0 0 / 0.20) 50%, oklch(1 0 0 / 0.05));
+  --shelf-front-bg: linear-gradient(180deg, #1B1C21 0%, #111216 100%);
+  --shelf-front-shadow:
+    0 2px 3px rgba(0, 0, 0, 0.82),
+    0 11px 20px -2px rgba(0, 0, 0, 0.66),
+    0 22px 34px -4px rgba(0, 0, 0, 0.46);
+  --shelf-back-shadow: linear-gradient(180deg, rgba(0,0,0,0.52) 0%, rgba(0,0,0,0.04) 36%, rgba(0,0,0,0.34) 100%);
 
-  /* shapes: 角を立てる（同期ピル・ドットまで四角） */
-  --device-radius: 10px;
-  --radius: 3px;
-  --cover-radius-rtl: 2px 1px 1px 2px; /* 右開き: 右が背 */
-  --cover-radius-ltr: 1px 2px 2px 1px; /* 左開き: 左が背 */
-  --card-radius: 3px;
-  --btn-radius: 2px;
-  --pill-radius: 3px;
-  --sync-radius: 3px;
-  --sync-dot-radius: 1px;
-  --frame-radius: 6px;
+  /* 既存 .board 互換の棚板トークン */
+  --board-h: 15px;
+  --board-top-h: 1px;
+  --board-top-bg: var(--shelf-bevel);
+  --board-bg: var(--shelf-front-bg);
+  --board-radius: 0 0 3px 3px;
+  --board-shadow: var(--shelf-front-shadow);
 
-  /* elevation: 浅く平たい影＋ずらし影 */
-  --book-shadow: inset 2px 0 3px rgba(0,0,0,0.14), inset 0 0 0 1px rgba(0,0,0,0.16), 0 1px 2px rgba(60,55,40,0.28);
-  --book-shadow-rtl: inset -2px 0 3px rgba(0,0,0,0.14), inset 0 0 0 1px rgba(0,0,0,0.16), 0 1px 2px rgba(60,55,40,0.28);
-  --book-drop: 0 1px 2px rgba(60,55,40,0.28);
-  --hero-bg: #fbf8f0;
-  --hero-shadow: 3px 3px 0 rgba(60,55,40,0.13);
+  /* 本の3層影・接地アンビエントオクルージョン */
+  --shadow-book:
+    0 1px 2px rgba(0, 0, 0, 0.80),
+    0 6px 12px -2px rgba(0, 0, 0, 0.56),
+    0 16px 28px -6px rgba(0, 0, 0, 0.44);
+  --book-shadow: var(--shadow-book);
+  --book-shadow-rtl: var(--shadow-book);
+  --book-drop: 0 6px 14px rgba(0, 0, 0, 0.52);
+  --book-ao: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.74) 0%, rgba(0, 0, 0, 0) 76%);
+  --prog-fill-cover: var(--accent);
+
+  /* カード・クローム・紙面の影 */
+  --hero-bg: var(--bg-elevated);
+  --hero-shadow: var(--rim-top), 0 8px 20px -8px rgba(0, 0, 0, 0.36);
+  --shadow-chrome:
+    0 1px 2px rgba(0, 0, 0, 0.48),
+    0 10px 28px -4px rgba(0, 0, 0, 0.58);
+  --shadow-sheet: var(--rim-top), 0 -16px 44px rgba(0, 0, 0, 0.48);
+  --page-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  --page-shadow-filter: 0 10px 28px rgba(0, 0, 0, 0.48);
+
+  /* 函（スリップケース） */
+  --case-bg: linear-gradient(160deg, #212228 0%, #14151A 100%);
+  --case-pocket: linear-gradient(180deg, rgba(0,0,0,0.36) 0%, transparent 45%, rgba(0,0,0,0.28) 100%);
+  --case-lip-bg: linear-gradient(180deg, #282931 0%, #1C1D23 100%);
+  --case-peek-1: linear-gradient(160deg, #3A2724 0%, #261917 100%);
+  --case-peek-2: linear-gradient(160deg, #252E3A 0%, #181F28 100%);
+
+  /* リーダー紙面基準 */
+  --page-paper: #F5F4F0;
+  --page-ink: #191A1C;
+  --page-back-tint: rgba(238, 236, 230, 0.86);
+}
+
+/* ============================================================
+   THEME 2（共同主役）: GRAY / PAPER — 白っぽい灰色基調（Pale Stone Gray）
+   ※現行アプリの data-theme="paper" と v2 の data-theme="gray" の両方で動作
+   ============================================================ */
+[data-theme="gray"],
+[data-theme="paper"] {
+  color-scheme: light;
+
+  --bg-canvas: #E8E9EC;
+  --bg-surface: #F0F1F4;
+  --bg-elevated: #F7F8FA;
+  --bg-elevated-2: #DFE2E7;
+  --bg-chrome: rgba(247, 248, 250, 0.86);
+  --bg-chrome-solid: #F5F6F8;
+  --bg-input: #E1E3E8;
+  --bg-outer: #D4D6DC;
+
+  --bg: var(--bg-canvas);
+  --surface: var(--bg-elevated);
+  --surface-2: var(--bg-elevated-2);
+  --head-bg: var(--bg-chrome);
+  --tab-bg: var(--bg-chrome);
+  --sheet: var(--bg-chrome-solid);
+  --surround: var(--bg-outer);
+  --reader-stage-bg: #E2E4E9;
+  --device-border: oklch(0 0 0 / 0.12);
+
+  --text-1: #16181D;
+  --text-2: rgba(22, 24, 29, 0.62);
+  --text-3: rgba(22, 24, 29, 0.44);
+  --text: var(--text-1);
+  --muted: var(--text-2);
+  --faint: var(--text-3);
+
+  --accent: #1E222B;
+  --accent-ink: #F7F8FA;
+  --accent-soft: rgba(30, 34, 43, 0.10);
+  --status-ok: #26784D;
+  --status-err: #B83A2F;
   --btn-bg: var(--accent);
-  --btn-shadow: 2px 2px 0 rgba(60,55,40,0.22);
-  --page-shadow: 0 2px 10px rgba(60,55,40,0.25);
+  --btn-shadow: none;
 
-  /* selection: 下線バー */
-  --tab-on-bg: transparent;
-  --tab-ind-w: 16px; --tab-ind-h: 3px; --tab-ind-radius: 0;
-  --thumb-size: 17px; --thumb-radius: 2px;
+  --border-subtle: oklch(0 0 0 / 0.08);
+  --border-med: oklch(0 0 0 / 0.13);
+  --line: var(--border-subtle);
+  --line-strong: var(--border-med);
+  --tab-line: var(--border-subtle);
+  --head-border: 0.5px solid var(--border-subtle);
+  --head-shadow: none;
+  --rim-top: inset 0 1px 0 oklch(1 0 0 / 0.80);
+  --rim-book: inset 0 1px 0 oklch(1 0 0 / 0.40), inset 0 0 0 1px oklch(0 0 0 / 0.10);
+
+  --noise-opacity: 0.032;
+  --noise-blend: multiply;
+  --downlight: radial-gradient(ellipse 90% 34% at 50% 0%, rgba(255, 255, 255, 0.72), transparent 72%);
+  --tex: var(--downlight);
+  --head-tex: linear-gradient(transparent, transparent);
+  --tab-tex: linear-gradient(transparent, transparent);
+  --tex-sheet: linear-gradient(transparent, transparent);
+  --surround-tex: linear-gradient(transparent, transparent);
+
+  /* 3面建築棚板（マット白灰ギャラリー棚） */
+  --shelf-top-bg: linear-gradient(180deg, #D3D6DD 0%, #F4F5F8 100%);
+  --shelf-top-inset: inset 0 4px 8px rgba(18, 22, 30, 0.12);
+  --shelf-bevel: linear-gradient(90deg, rgba(255,255,255,0.55), rgba(255,255,255,0.98) 50%, rgba(255,255,255,0.55));
+  --shelf-front-bg: linear-gradient(180deg, #ECEEF2 0%, #DDE0E6 100%);
+  --shelf-front-shadow:
+    0 1px 2px rgba(18, 22, 30, 0.18),
+    0 8px 18px -3px rgba(18, 22, 30, 0.14),
+    0 18px 28px -6px rgba(18, 22, 30, 0.10);
+  --shelf-back-shadow: linear-gradient(180deg, rgba(18, 22, 30, 0.10) 0%, rgba(18, 22, 30, 0.0) 34%, rgba(18, 22, 30, 0.06) 100%);
+
+  --board-h: 15px;
+  --board-top-h: 1px;
+  --board-top-bg: var(--shelf-bevel);
+  --board-bg: var(--shelf-front-bg);
+  --board-radius: 0 0 3px 3px;
+  --board-shadow: var(--shelf-front-shadow);
+
+  --shadow-book:
+    0 1px 2px rgba(18, 22, 30, 0.28),
+    0 6px 12px -2px rgba(18, 22, 30, 0.18),
+    0 14px 24px -5px rgba(18, 22, 30, 0.12);
+  --book-shadow: var(--shadow-book);
+  --book-shadow-rtl: var(--shadow-book);
+  --book-drop: 0 4px 10px rgba(18, 22, 30, 0.20);
+  --book-ao: radial-gradient(ellipse at center, rgba(18, 22, 30, 0.42) 0%, rgba(18, 22, 30, 0) 76%);
+  --prog-fill-cover: #F7F8FA;
+
+  --hero-bg: var(--bg-elevated);
+  --hero-shadow: var(--rim-top), 0 8px 20px -8px rgba(18, 22, 30, 0.14);
+  --shadow-chrome:
+    0 1px 2px rgba(18, 22, 30, 0.08),
+    0 10px 26px -4px rgba(18, 22, 30, 0.14);
+  --shadow-sheet: var(--rim-top), 0 -16px 40px rgba(18, 22, 30, 0.16);
+  --page-shadow: 0 8px 24px rgba(18, 22, 30, 0.18);
+  --page-shadow-filter: 0 8px 22px rgba(18, 22, 30, 0.18);
+
+  /* 函（淡石色アーカイバルスリップケース） */
+  --case-bg: linear-gradient(160deg, #DFE2E8 0%, #CFD3DC 100%);
+  --case-pocket: linear-gradient(180deg, rgba(18, 22, 30, 0.14) 0%, transparent 45%, rgba(18, 22, 30, 0.10) 100%);
+  --case-lip-bg: linear-gradient(180deg, #F0F2F5 0%, #E5E7EC 100%);
+  --case-peek-1: linear-gradient(160deg, #523B36 0%, #3B2926 100%);
+  --case-peek-2: linear-gradient(160deg, #354150 0%, #242D38 100%);
+
+  --page-paper: #FAFBFD;
+  --page-ink: #181A1F;
+  --page-back-tint: rgba(242, 244, 247, 0.88);
+}
+
+/* ============================================================
+   THEME 3（第3案・控えめ）: WOOD — 静かなマット茶（木目なし）
+   ============================================================ */
+[data-theme="wood"] {
+  color-scheme: dark;
+
+  --bg-canvas: #15110E;
+  --bg-surface: #1D1814;
+  --bg-elevated: #251F1A;
+  --bg-elevated-2: #302822;
+  --bg-chrome: rgba(25, 20, 17, 0.85);
+  --bg-chrome-solid: #1E1915;
+  --bg-input: #14100D;
+  --bg-outer: #0B0907;
+
+  --bg: var(--bg-canvas);
+  --surface: var(--bg-elevated);
+  --surface-2: var(--bg-elevated-2);
+  --head-bg: var(--bg-chrome);
+  --tab-bg: var(--bg-chrome);
+  --sheet: var(--bg-chrome-solid);
+  --surround: var(--bg-outer);
+  --reader-stage-bg: #14100D;
+  --device-border: rgba(255, 232, 204, 0.12);
+
+  --text-1: rgba(245, 240, 232, 0.94);
+  --text-2: rgba(235, 224, 210, 0.62);
+  --text-3: rgba(226, 212, 194, 0.42);
+  --text: var(--text-1);
+  --muted: var(--text-2);
+  --faint: var(--text-3);
+
+  --accent: #C7A672;
+  --accent-ink: #19130C;
+  --accent-soft: rgba(199, 166, 114, 0.16);
+  --status-ok: #72B88C;
+  --status-err: #DC7162;
+  --btn-bg: var(--accent);
+  --btn-shadow: none;
+
+  --border-subtle: rgba(255, 232, 204, 0.08);
+  --border-med: rgba(255, 232, 204, 0.14);
+  --line: var(--border-subtle);
+  --line-strong: var(--border-med);
+  --tab-line: var(--border-subtle);
+  --head-border: 0.5px solid var(--border-subtle);
+  --head-shadow: none;
+  --rim-top: inset 0 1px 0 rgba(255, 232, 204, 0.11);
+  --rim-book: inset 0 1px 0 oklch(1 0 0 / 0.20), inset 0 0 0 1px oklch(1 0 0 / 0.09);
+
+  --noise-opacity: 0.026;
+  --noise-blend: overlay;
+  --downlight: radial-gradient(ellipse 88% 36% at 50% 0%, rgba(255, 224, 186, 0.052), transparent 72%);
+  --tex: var(--downlight);
+  --head-tex: linear-gradient(transparent, transparent);
+  --tab-tex: linear-gradient(transparent, transparent);
+  --tex-sheet: linear-gradient(transparent, transparent);
+  --surround-tex: radial-gradient(90% 65% at 50% 28%, rgba(255, 212, 164, 0.03), transparent 70%);
+
+  /* 3面建築棚板（木目なしの静かなマット濃茶） */
+  --shelf-top-bg: linear-gradient(180deg, #1B1511 0%, #382D25 100%);
+  --shelf-top-inset: inset 0 4px 8px rgba(0, 0, 0, 0.56);
+  --shelf-bevel: linear-gradient(90deg, rgba(255, 232, 204, 0.06), rgba(255, 232, 204, 0.20) 50%, rgba(255, 232, 204, 0.06));
+  --shelf-front-bg: linear-gradient(180deg, #2E241D 0%, #201914 100%);
+  --shelf-front-shadow:
+    0 2px 3px rgba(5, 3, 1, 0.80),
+    0 11px 20px -2px rgba(5, 3, 1, 0.64),
+    0 22px 34px -4px rgba(5, 3, 1, 0.46);
+  --shelf-back-shadow: linear-gradient(180deg, rgba(6, 4, 2, 0.52) 0%, rgba(6, 4, 2, 0.05) 38%, rgba(6, 4, 2, 0.34) 100%);
+
+  --board-h: 15px;
+  --board-top-h: 1px;
+  --board-top-bg: var(--shelf-bevel);
+  --board-bg: var(--shelf-front-bg);
+  --board-radius: 0 0 3px 3px;
+  --board-shadow: var(--shelf-front-shadow);
+
+  --shadow-book:
+    0 1px 2px rgba(6, 4, 2, 0.78),
+    0 6px 12px -2px rgba(6, 4, 2, 0.54),
+    0 16px 28px -6px rgba(6, 4, 2, 0.42);
+  --book-shadow: var(--shadow-book);
+  --book-shadow-rtl: var(--shadow-book);
+  --book-drop: 0 6px 14px rgba(6, 4, 2, 0.50);
+  --book-ao: radial-gradient(ellipse at center, rgba(6, 4, 2, 0.74) 0%, rgba(6, 4, 2, 0) 76%);
+  --prog-fill-cover: var(--accent);
+
+  --hero-bg: var(--bg-elevated);
+  --hero-shadow: var(--rim-top), 0 8px 20px -8px rgba(6, 4, 2, 0.42);
+  --shadow-chrome:
+    0 1px 2px rgba(6, 4, 2, 0.52),
+    0 12px 28px -4px rgba(6, 4, 2, 0.60);
+  --shadow-sheet: var(--rim-top), 0 -16px 44px rgba(6, 4, 2, 0.52);
+  --page-shadow: 0 10px 30px rgba(6, 4, 2, 0.58);
+  --page-shadow-filter: 0 10px 28px rgba(6, 4, 2, 0.48);
+
+  --case-bg: linear-gradient(160deg, #2B221C 0%, #1C1612 100%);
+  --case-pocket: linear-gradient(180deg, rgba(0,0,0,0.34) 0%, transparent 45%, rgba(0,0,0,0.26) 100%);
+  --case-lip-bg: linear-gradient(180deg, #352B23 0%, #251E19 100%);
+  --case-peek-1: linear-gradient(160deg, #472924 0%, #2E1A17 100%);
+  --case-peek-2: linear-gradient(160deg, #26313E 0%, #18202A 100%);
+
+  --page-paper: #F4F0E8;
+  --page-ink: #1C1815;
+  --page-back-tint: rgba(238, 232, 222, 0.88);
 }

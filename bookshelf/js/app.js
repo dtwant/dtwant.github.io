@@ -1,11 +1,12 @@
 /* 本棚アプリ Phase 1 フロント骨格 — メインコントローラ。
    作法: 同期状態の表示はヘッダー内バッジのみ。書名は全ての本に常時表示。
    データ取得は API 優先、無ければ fixtures.js へフォールバック（api.js が判定）。 */
-import { api, apiUrl } from "./api.js";
-import * as pages from "./pages.js";
-import { openSheet, toast } from "./sheet.js";
-import { openConsultSheet, deviceLabel } from "./consult.js";
-import { watchCover } from "./covers.js";
+import { api, apiUrl } from "./api.js?build=20261204075226001-48be61b4";
+import * as pages from "./pages.js?build=20261204075226001-48be61b4";
+import { openSheet, toast } from "./sheet.js?build=20261204075226001-48be61b4";
+import { openConsultSheet, deviceLabel } from "./consult.js?build=20261204075226001-48be61b4";
+import { watchCover } from "./covers.js?build=20261204075226001-48be61b4";
+import { installUpdateUI } from "./update.js?build=20261204075226001-48be61b4";
 
 const state = {
   readers: [],
@@ -31,6 +32,7 @@ const SYNC_TEXT = {
   synced: "<b>同期済み</b>",
   pending: "<b>未送信</b> あり",
   failed: "<b>保存失敗</b>",
+  syncfailed: "<b>同期失敗</b>",
   conflict: "<b>競合</b> があります",
 };
 export function setSync(s, timeText) {
@@ -75,7 +77,7 @@ async function boot() {
     state.readers = session.readers || [];
     state.reader = state.readers.find((r) => r.reader_id === session.reader_id) || null;
   } catch (_) {
-    setSync("failed");
+    setSync("syncfailed");
   }
   // 前回の読み手を自動復帰する（セッション未確定の時だけ）
   if (!state.reader) {
@@ -92,18 +94,18 @@ async function boot() {
   // 例外（ラウンド6）：圏外の冷起動などでセッション自体が取れなかった時は、端末保存がある場合に限り
   // 選択シートで塞がずに棚フォールバック（保存した本だけ開ける）へ進む。読み手はスナップショット側を使う。
   if (!state.reader) {
-    const hasOffline = !session && await import("./offline.js").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
+    const hasOffline = !session && await import("./offline.js?build=20261204075226001-48be61b4").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
     if (!hasOffline) await openReaderSwitchSheet(true);
   }
   // 復帰順序: セッション確認 → ローカル退避の再送 → 棚取得
-  const readerMod = await import("./reader.js");
+  const readerMod = await import("./reader.js?build=20261204075226001-48be61b4");
   await readerMod.flushPendingProgress().catch(() => {});
   await loadShelf();
   // 起動時 sync（自動実行のクールダウンはサーバー側契約）
   syncFully().then(async (r) => {
     if (state.shelf && r.generation !== state.shelf.generation) await loadShelf();
     else setSync("synced", timeOf(r.synced_at));
-  }).catch(() => setSync("failed"));
+  }).catch(() => setSync("syncfailed"));
 
   // 他タブの読み手切替通知で状態系キャッシュを破棄して再取得
   const onExternalReaderChange = async () => {
@@ -196,7 +198,22 @@ function buildTabbar() {
   bar.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
 }
 
+const THEME_COLORS = { dark: "#0A0A0C", gray: "#E8E9EC", wood: "#15110E" };
+function applyThemeColor(t) {
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (m && THEME_COLORS[t]) m.setAttribute("content", THEME_COLORS[t]);
+}
+applyThemeColor((document.documentElement.dataset.theme || "dark").replace("paper", "gray"));
+
 function switchTab(id, fromPop = false) {
+  // 本棚タブの再タップでフォルダからルートへ戻る
+  if (id === "shelf" && state.tab === "shelf" && state.folderId && !fromPop) {
+    state.folderId = null;
+    renderShelf();
+    const m0 = document.getElementById("main");
+    if (m0) m0.scrollTop = 0;
+    return;
+  }
   state.tab = id;
   for (const t of TABS) {
     document.getElementById("view-" + t.id).hidden = t.id !== id;
@@ -210,6 +227,7 @@ function switchTab(id, fromPop = false) {
   if (id === "search") renderSearch();
   if (id === "settings") renderSettings();
   if (!fromPop) navPush();
+  setTimeout(() => updateUI.onScreenChange(), 60);
 }
 
 /* ---------- アプリ内履歴（右スワイプ／戻るをアプリ内の「1つ前」にする） ----------
@@ -247,7 +265,7 @@ async function loadShelf() {
     setSync("synced", timeOf(state.shelf.synced_at));
     renderShelf();
   } catch (_) {
-    setSync("failed");
+    setSync("syncfailed");
     const view = document.getElementById("view-shelf");
     view.innerHTML = `<div class="empty">棚を読み込めませんでした。<br><button type="button" class="clear-btn" id="retryShelf">再試行</button></div>`;
     document.getElementById("retryShelf").addEventListener("click", loadShelf);
@@ -258,7 +276,7 @@ async function loadShelf() {
 /* 棚が読めない時（圏外起動など）のフォールバック：端末保存の一覧を棚ビューに出す */
 async function renderOfflineShelfFallback(view) {
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js"), import("./offline-core.js")]); } catch { return; }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261204075226001-48be61b4"), import("./offline-core.js?build=20261204075226001-48be61b4")]); } catch { return; }
   const saved = await offline.listSaved().catch(() => []);
   if (!saved.length || !document.body.contains(view)) return;
   const box = document.createElement("div");
@@ -310,7 +328,13 @@ function coverEl(book, { mini = false, inButton = false } = {}) {
   el.className = "cov";
   el.dataset.dir = dir;
   el.style.aspectRatio = String(aspect);
-  el.style.setProperty("--cov-h", book.cover_hue ?? 220);
+  // 未生成表紙のクロス装丁色: 書名ハッシュで落ち着いた8色から決める（全冊同じ青になるのを防ぐ）
+  const CLOTH = [[355, "#471E23"], [152, "#1E342A"], [217, "#1C283A"], [12, "#522B22"], [218, "#2C323A"], [45, "#594326"], [290, "#352337"], [260, "#252528"]];
+  let _h = 2166136261; const _hs = (book.title || "") + "|" + (book.series_name || "");
+  for (let i = 0; i < _hs.length; i++) { _h ^= _hs.charCodeAt(i); _h = Math.imul(_h, 16777619); }
+  const _cloth = CLOTH[Math.abs(_h) % CLOTH.length];
+  el.style.setProperty("--cov-h", book.cover_hue ?? _cloth[0]);
+  el.style.setProperty("--cloth-color", _cloth[1]);
   if (!inButton) {
     el.setAttribute("role", "img");
     el.setAttribute("aria-label", pages.displayTitle(book));
@@ -326,6 +350,16 @@ function coverEl(book, { mini = false, inButton = false } = {}) {
   return el;
 }
 
+function fillCellMeta(meta, book) {
+  const p = book.my_progress;
+  if (p && p.is_finished) meta.innerHTML = `<span class="cell-finished">読了</span>`;
+  else if (p) {
+    const { V, S } = bookCtxOf(book);
+    const d = pages.pageDisplay(book, p.page, V, S);
+    meta.textContent = `${d.text} ・ ${Math.round(bookPercent(book) * 100)}%`;
+  } else meta.textContent = book.total_pages ? `全${book.total_pages}ページ` : "ページ数未登録";
+}
+
 function cellEl(book) {
   const wrap = document.createElement("div");
   wrap.className = "cell";
@@ -339,15 +373,56 @@ function cellEl(book) {
   title.textContent = pages.displayTitle(book);
   const meta = document.createElement("div");
   meta.className = "cell-meta num";
-  const p = book.my_progress;
-  if (p && p.is_finished) meta.innerHTML = `<span class="cell-finished">読了</span>`;
-  else if (p) {
-    const { V, S } = bookCtxOf(book);
-    const d = pages.pageDisplay(book, p.page, V, S);
-    meta.textContent = `${d.text} ・ ${Math.round(bookPercent(book) * 100)}%`;
-  } else meta.textContent = book.total_pages ? `全${book.total_pages}ページ` : "ページ数未登録";
+  fillCellMeta(meta, book);
   wrap.append(btn, title, meta);
   return wrap;
+}
+
+/* 棚行（v2）: 本は棚板の上に接地して立ち、書名キャプションは棚板の下に置く */
+function shelfCols() { const w = window.innerWidth || 390; return w >= 900 ? 5 : w >= 600 ? 4 : 3; }
+function shelfRowsEl(books) {
+  const frag = document.createDocumentFragment();
+  const cols = shelfCols();
+  for (let i = 0; i < books.length; i += cols) {
+    const chunk = books.slice(i, i + cols);
+    const row = document.createElement("div");
+    row.className = "shelf-row";
+    const cav = document.createElement("div");
+    cav.className = "shelf-cavity";
+    const g = document.createElement("div");
+    g.className = "grid";
+    const caps = document.createElement("div");
+    caps.className = "shelf-captions";
+    for (const b of chunk) {
+      const c = document.createElement("div");
+      c.className = "cell";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cell-open";
+      btn.appendChild(coverEl(b, { inButton: true }));
+      btn.addEventListener("click", () => openBook(b.file_id));
+      c.appendChild(btn);
+      g.appendChild(c);
+      const cap = document.createElement("div");
+      cap.className = "book-caption";
+      const t = document.createElement("p");
+      t.className = "book-caption-title";
+      t.textContent = pages.displayTitle(b);
+      const m = document.createElement("div");
+      m.className = "book-caption-meta num";
+      fillCellMeta(m, b);
+      cap.append(t, m);
+      caps.appendChild(cap);
+    }
+    cav.appendChild(g);
+    const plank = document.createElement("div");
+    plank.className = "shelf-plank";
+    plank.setAttribute("aria-hidden", "true");
+    plank.innerHTML = '<div class="shelf-plank-top"></div><div class="shelf-plank-bevel"></div><div class="shelf-plank-front"></div>';
+    row.append(cav, plank, caps);
+    frag.appendChild(row);
+  }
+  return frag;
 }
 
 /* フォルダの子孫フォルダにある本も含めた冊数と代表本（親子関係をたどる） */
@@ -373,19 +448,26 @@ function folderCellEl(folder, books) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "fcell";
+  const peek2 = document.createElement("span"); peek2.className = "slip-peek slip-peek-2"; peek2.setAttribute("aria-hidden", "true");
+  const peek1 = document.createElement("span"); peek1.className = "slip-peek slip-peek-1"; peek1.setAttribute("aria-hidden", "true");
+  btn.append(peek2, peek1);
   if (rep) {
     const thumb = document.createElement("div");
     thumb.className = "fthumb";
     thumb.appendChild(coverEl(rep, { mini: true, inButton: true }));
     btn.appendChild(thumb);
   }
+  const lip = document.createElement("div");
+  lip.className = "slipcase-lip";
+  lip.innerHTML = `<span class="slip-count num">${inFolder.length}冊</span>`;
+  btn.appendChild(lip);
   btn.addEventListener("click", () => { state.folderId = folder.folder_id; renderShelf(); navPush(); const m = document.getElementById("main"); if (m) m.scrollTop = 0; });
   const title = document.createElement("div");
   title.className = "cell-title";
   title.textContent = folder.name;
   const meta = document.createElement("div");
-  meta.className = "cell-meta num";
-  meta.textContent = `${inFolder.length}冊`;
+  meta.className = "cell-meta";
+  meta.textContent = recent ? `前回: ${pages.displayTitle(recent)}` : "";
   wrap.append(btn, title, meta);
   return wrap;
 }
@@ -397,7 +479,7 @@ function sectionEl(label, countText) {
   return s;
 }
 function boardEl() { const b = document.createElement("div"); b.className = "board"; b.setAttribute("aria-hidden", "true"); return b; }
-function gridOf(cells) { const g = document.createElement("div"); g.className = "grid"; cells.forEach((c) => g.appendChild(c)); return g; }
+function gridOf(cells, cls = "") { const g = document.createElement("div"); g.className = "grid" + (cls ? " " + cls : ""); cells.forEach((c) => g.appendChild(c)); return g; }
 
 let shelfRenderSeq = 0;
 async function renderShelf() {
@@ -414,20 +496,25 @@ async function renderShelf() {
     const folderIds = new Set(folders.map((f) => f.folder_id));
     const folder = folders.find((f) => f.folder_id === state.folderId);
     const parent = folder && folderIds.has(folder.parent_id) ? folders.find((f) => f.folder_id === folder.parent_id) : null;
+    const crumb = document.createElement("div");
+    crumb.className = "folder-crumb";
     const back = document.createElement("button");
-    back.type = "button"; back.className = "clear-btn"; back.style.cssText = "min-height:44px;padding:6px 12px;border:1px solid var(--line-strong);border-radius:var(--btn-radius)";
-    back.textContent = parent ? `← ${parent.name} へ戻る` : "← 本棚へ戻る";
+    back.type = "button"; back.className = "crumb-back";
+    back.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>${escapeHtml(parent ? parent.name : "本棚")}`;
+    back.setAttribute("aria-label", parent ? `${parent.name}へ戻る` : "本棚へ戻る");
     back.addEventListener("click", () => {
       if (history.state && history.state.bs) history.back();
       else { state.folderId = parent ? parent.folder_id : null; renderShelf(); }
     });
-    view.appendChild(back);
+    const sep = document.createElement("span"); sep.className = "crumb-sep"; sep.textContent = "/";
+    const ct = document.createElement("span"); ct.className = "crumb-title"; ct.textContent = folder ? folder.name : "フォルダ";
+    crumb.append(back, sep, ct);
+    view.appendChild(crumb);
     view.appendChild(sectionEl(folder ? folder.name : "フォルダ", `${descendantBooks(state.folderId, folders, books).length}冊`));
     const children = folders.filter((f) => f.parent_id === state.folderId)
       .sort((a, b) => a.name.localeCompare(b.name, "ja"));
     if (children.length) {
-      view.appendChild(gridOf(children.map((f) => folderCellEl(f, books))));
-      view.appendChild(boardEl());
+      view.appendChild(gridOf(children.map((f) => folderCellEl(f, books)), "folder-grid"));
     }
     const inFolder = books.filter((b) => b.folder_id === state.folderId)
       .sort((a, b) => (a.series_name || "").localeCompare(b.series_name || "") || (a.volume_no ?? 999) - (b.volume_no ?? 999) || a.title.localeCompare(b.title));
@@ -437,8 +524,7 @@ async function renderShelf() {
       e.innerHTML = `このフォルダは空です。<br>Drive に本を入れるとここに並びます。`;
       view.appendChild(e);
     } else if (inFolder.length) {
-      view.appendChild(gridOf(inFolder.map(cellEl)));
-      view.appendChild(boardEl());
+      view.appendChild(shelfRowsEl(inFolder));
     }
     return;
   }
@@ -492,8 +578,7 @@ async function renderShelf() {
     const ids = new Set(allFolders.map((f) => f.folder_id));
     const topFolders = allFolders.filter((f) => !ids.has(f.parent_id));
     view.appendChild(sectionEl("フォルダ", `${topFolders.length}フォルダ`));
-    view.appendChild(gridOf(topFolders.map((f) => folderCellEl(f, books))));
-    view.appendChild(boardEl());
+    view.appendChild(gridOf(topFolders.map((f) => folderCellEl(f, books)), "folder-grid"));
   }
 
   // シリーズ別セクション（フォルダ内の本はフォルダ段から開くため、ここでは二重に出さない）
@@ -507,8 +592,7 @@ async function renderShelf() {
   for (const [label, list] of groups) {
     const sorted = [...list].sort((a, b) => (a.volume_no ?? 999) - (b.volume_no ?? 999));
     view.appendChild(sectionEl(label, `${list.length}冊`));
-    view.appendChild(gridOf(sorted.map(cellEl)));
-    view.appendChild(boardEl());
+    view.appendChild(shelfRowsEl(sorted));
   }
   if (!books.length) {
     const e = document.createElement("div");
@@ -546,7 +630,7 @@ async function openBook(fileId, opts = {}) {
   document.getElementById("tabbar").hidden = true;
   readerOpenId = fileId;
   navPush();
-  const readerMod = await import("./reader.js");
+  const readerMod = await import("./reader.js?build=20261204075226001-48be61b4");
   await readerMod.openReader(fileId, {
     readerName: state.reader ? state.reader.display_name : "",
     readerColor: state.reader ? state.reader.badge_color : "#999",
@@ -564,7 +648,7 @@ async function openBook(fileId, opts = {}) {
 /* ---------- 読み手切替シート ---------- */
 async function pendingForCurrentReader() {
   // 退避は読み手×本のキーで分かれている（reader.js）。旧形式の単一キーが残っていれば読み手一致分だけ拾う
-  const readerMod = await import("./reader.js");
+  const readerMod = await import("./reader.js?build=20261204075226001-48be61b4");
   const mine = readerMod.listPending().filter((p) => state.reader && p.reader_id === state.reader.reader_id);
   const legacyRaw = localStorage.getItem("bookshelf.pendingProgress");
   if (legacyRaw) {
@@ -609,7 +693,7 @@ function openReaderSwitchSheet(firstTime = false) {
       // 連打で複数の切替が並行しないよう、処理中は全選択肢を無効化する
       list.querySelectorAll(".reader-option").forEach((x) => { x.disabled = true; });
       if (hasUnsaved && pendingChoice === "save") {
-        const readerMod = await import("./reader.js");
+        const readerMod = await import("./reader.js?build=20261204075226001-48be61b4");
         await readerMod.flushPendingProgress().catch(() => {});
       } else if (hasUnsaved) {
         // 既定は破棄：現在の読み手の退避キーだけを消す（他人の退避には触れない）
@@ -825,14 +909,14 @@ function renderSearch() {
 /* ---------- 設定 ---------- */
 function renderSettings() {
   const view = document.getElementById("view-settings");
-  const theme = document.documentElement.dataset.theme || "dark";
+  const theme = (document.documentElement.dataset.theme || "dark").replace("paper", "gray");
   view.innerHTML = `
     <div class="sec-label"><h2>設定</h2><span class="cnt">${api.mode === "fixture" ? "モックデータ表示中" : ""}</span></div>
     <div class="sec-label"><h2>テーマ</h2></div>
     <div class="seg" role="group" aria-label="テーマ">
-      <button type="button" data-theme-btn="dark" aria-pressed="${theme === "dark"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13.5A8.5 8.5 0 1 1 10.5 4a7 7 0 0 0 9.5 9.5z"/></svg>ダーク</button>
-      <button type="button" data-theme-btn="wood" aria-pressed="${theme === "wood"}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="5.2"/><circle cx="12.8" cy="11.2" r="1.8"/></svg>ウッド</button>
-      <button type="button" data-theme-btn="paper" aria-pressed="${theme === "paper"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h8L19 8v12.5H6z"/><path d="M13.5 3.5V8H19"/><path d="M9 12h6M9 15.5h6"/></svg>ペーパー</button>
+      <button type="button" data-theme-btn="dark" aria-pressed="${theme === "dark"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13.5A8.5 8.5 0 1 1 10.5 4a7 7 0 0 0 9.5 9.5z"/></svg>黒</button>
+      <button type="button" data-theme-btn="gray" aria-pressed="${theme === "gray"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h8L19 8v12.5H6z"/><path d="M13.5 3.5V8H19"/><path d="M9 12h6M9 15.5h6"/></svg>白灰</button>
+      <button type="button" data-theme-btn="wood" aria-pressed="${theme === "wood"}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="5.2"/><circle cx="12.8" cy="11.2" r="1.8"/></svg>マット茶</button>
     </div>
     <p style="font-size:11px;color:var(--faint)">テーマはこの端末に保存されます。切替はこの設定内でのみ行います。</p>
     <div class="sec-label"><h2>読み手・端末</h2></div>
@@ -863,6 +947,7 @@ function renderSettings() {
   view.querySelectorAll("[data-theme-btn]").forEach((b) => b.addEventListener("click", () => {
     document.documentElement.dataset.theme = b.dataset.themeBtn;
     localStorage.setItem("bookshelf.theme", b.dataset.themeBtn);
+    applyThemeColor(b.dataset.themeBtn);
     renderSettings();
   }));
   view.querySelector("#setReader").addEventListener("click", () => openReaderSwitchSheet());
@@ -905,7 +990,7 @@ function renderSettings() {
 async function renderOfflineSettings(box) {
   if (!box) return;
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js"), import("./offline-core.js")]); }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261204075226001-48be61b4"), import("./offline-core.js?build=20261204075226001-48be61b4")]); }
   catch { box.innerHTML = ""; return; }
   const draw = async () => {
     const saved = await offline.listSaved().catch(() => []);
@@ -953,7 +1038,31 @@ function escapeAttr(s) { return escapeHtml(s); }
 document.addEventListener("DOMContentLoaded", boot);
 if (document.readyState !== "loading") boot();
 
-// PWA: Service Worker（アプリシェルのキャッシュ。API はキャッシュしない）を登録する。失敗しても通常表示に影響させない
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("sw.js").catch(() => {});
+// PWA: Service Worker 登録と更新の安全な適用（ラウンド7: ビルドID方式）。
+// リーダー表示中は絶対にリロードしない。更新は本棚が見えている時だけトーストで知らせる。
+function showUpdateToast({ text, actionLabel, onAction, onDismiss }) {
+  const root = document.getElementById("toastRoot");
+  if (!root) { onDismiss && onDismiss(); return; }
+  root.innerHTML = "";
+  const el = document.createElement("div");
+  el.className = "toast toast-update";
+  el.setAttribute("role", "status");
+  const span = document.createElement("span");
+  span.textContent = text;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "toast-action";
+  btn.textContent = actionLabel;
+  btn.addEventListener("click", () => { el.remove(); onAction && onAction(); });
+  el.append(span, btn);
+  root.appendChild(el);
+  setTimeout(() => { if (el.parentNode) { el.remove(); onDismiss && onDismiss(); } }, 15000);
 }
+const updateUI = installUpdateUI({
+  isBookshelfVisible: () => {
+    const reader = document.getElementById("reader");
+    return document.visibilityState === "visible" && (!reader || reader.hidden);
+  },
+  showUpdateToast,
+});
+window.addEventListener("bookshelf:reader-changed", () => setTimeout(() => updateUI.onScreenChange(), 60));

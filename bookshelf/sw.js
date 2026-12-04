@@ -1,76 +1,116 @@
-// 本棚アプリ Service Worker（ラウンド6で通過型からアプリシェルのキャッシュへ格上げ）
-// 方針（Codex r6 1周目の指摘を受けて厳格化）:
-// - キャッシュ対象は SHELL の許可リストだけ。それ以外の同一オリジン GET（API・PDF・書き出し等）は
-//   一切触らない（respondWith しない）。/api/ は特に明示して除外する。
-// - インストールは addAll で原子的：必須ファイルが1つでも欠けたら新 SW 自体が入らず、旧版が動き続ける。
-// - 更新はキャッシュ名の版単位でのみ行う（ファイル単位の裏更新はしない＝版の混在を作らない）。
-//   シェルのファイルや sw.js 自身を変えたら、必ず CACHE の版を上げること（版を上げないと、
-//   新 SW のインストールが旧 SW の使っているキャッシュを書き換えてしまう）。skipWaiting はせず、
-//   更新は全タブを閉じた後の起動で効く。
-// - キャッシュ欠落時はネットワークから返すだけで、キャッシュへは足さない（新しい版のファイルが
-//   旧版のキャッシュに混ざるのを防ぐ。キャッシュを満たすのはインストール時の addAll だけ）。
-// - 本の PDF 本体はオフライン保存（IndexedDB、front/js/offline.js）が担い、ここでは扱わない。
-const CACHE = "bookshelf-shell-r7";
-const SHELL = [
-  "index.html",
-  "css/tokens.css",
-  "css/app.css",
-  "js/app.js",
-  "js/api.js",
-  "js/pages.js",
-  "js/sheet.js",
-  "js/consult.js",
-  "js/covers.js",
-  "js/reader.js",
-  "js/trim.js",
-  "js/fixtures.js",
-  "js/offline.js",
-  "js/offline-core.js",
-  "manifest.webmanifest",
-  "icons/icon-192.png",
-  "icons/icon-512.png",
-  "vendor/pdfjs/pdf.min.mjs",
-  "vendor/pdfjs/pdf.worker.min.mjs",
-];
-const SHELL_SET = new Set(SHELL);
-const SCOPE_PATH = new URL("./", self.location.href).pathname;
+// 本棚アプリ Service Worker（ラウンド7: ビルドID方式。ビルドIDと資産一覧は prod/inject-build.mjs が埋め込む）
+/* sw.js — ビルド時にビルドIDと資産一覧を注入する */
 
-self.addEventListener("install", (event) => {
+const BUILD = "20261204075226001-48be61b4";
+const CACHE = `bookshelf-shell-${BUILD}`;
+const CACHE_PREFIX = "bookshelf-shell-";
+const SCOPE = new URL(self.registration.scope);
+const SHELL_URL = new URL("index.html", SCOPE).href;
+const ASSETS = [new URL("/bookshelf/css/tokens.css?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/css/app.css?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/js/fixtures.js?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/js/app.js?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/js/api.js?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/js/consult.js?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/js/covers.js?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/js/offline-core.js?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/js/offline.js?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/js/pages.js?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/js/reader.js?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/js/sheet.js?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/js/trim.js?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/js/update.js?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/vendor/pdfjs/pdf.min.mjs?build=20261204075226001-48be61b4", self.location.origin).href,new URL("/bookshelf/vendor/pdfjs/pdf.worker.min.mjs?build=20261204075226001-48be61b4", self.location.origin).href];
+const TIMEOUT_MS = 2500;
+
+function withTimeout(promise, ms) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  return promise(controller.signal).finally(() => clearTimeout(timer));
+}
+
+function isShell(request, url) {
+  if (request.mode !== "navigate" || url.origin !== SCOPE.origin) return false;
+  const scopePath = SCOPE.pathname;
+  return url.pathname === scopePath ||
+    url.pathname === new URL("index.html", SCOPE).pathname;
+}
+
+function isVersionedAsset(url) {
+  return url.origin === SCOPE.origin &&
+    url.searchParams.get("build") === BUILD &&
+    ASSETS.includes(url.href);
+}
+
+async function validShell(response) {
+  if (!response || !response.ok) return false;
+  const text = await response.clone().text();
+  return text.includes(`<meta name="app-build" content="${BUILD}">`);
+}
+
+self.addEventListener("install", event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    await cache.addAll(SHELL); // 原子的：失敗したらインストール自体が失敗し、旧 SW が残る
-  })());
-});
-
-self.addEventListener("activate", (event) => {
-  event.waitUntil((async () => {
-    const keys = await caches.keys();
-    await Promise.all(keys.filter((k) => k.startsWith("bookshelf-shell-") && k !== CACHE).map((k) => caches.delete(k)));
-    await self.clients.claim();
-  })());
-});
-
-self.addEventListener("fetch", (event) => {
-  const url = new URL(event.request.url);
-  if (event.request.method !== "GET" || url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith(SCOPE_PATH + "api/")) return; // API は常にネットワーク
-  if (!url.pathname.startsWith(SCOPE_PATH)) return; // スコープ外は触らない
-  let rel = url.pathname.slice(SCOPE_PATH.length);
-  if (rel === "" || rel === "/") rel = "index.html";
-  if (!SHELL_SET.has(rel)) return; // 許可リスト外はキャッシュしない（PDF・書き出し・その他）
-  event.respondWith((async () => {
-    const cache = await caches.open(CACHE);
-    const cached = await cache.match(rel);
-    if (cached) return cached;
     try {
-      // 欠落時は返すだけでキャッシュへ足さない（版の混在防止。上部コメント参照）
-      return await fetch(event.request);
-    } catch (err) {
-      if (event.request.mode === "navigate") {
-        const shell = await cache.match("index.html");
-        if (shell) return shell;
-      }
-      throw err;
+      const shell = await fetch(SHELL_URL, { cache: "reload" });
+      if (!(await validShell(shell))) throw new Error("Shell build mismatch");
+      await cache.put(SHELL_URL, shell);
+      await cache.addAll(ASSETS.map(url => new Request(url, { cache: "reload" })));
+    } catch (error) {
+      await caches.delete(CACHE);
+      throw error;
     }
+    // 自動 skipWaiting はしない。ユーザーが本棚で更新を選択する。
   })());
+});
+
+self.addEventListener("activate", event => {
+  event.waitUntil((async () => {
+    await self.clients.claim();
+    /*
+     * 旧タブが旧版の資産を要求する可能性があるため、直前の版までは残す。
+     * それより古いビルドのキャッシュは掃除する（統合担当の追加: 蓄積防止）。
+     */
+    try {
+      const keys = (await caches.keys()).filter(k => k.startsWith(CACHE_PREFIX));
+      const others = keys.filter(k => k !== CACHE).sort();
+      const keep = others.slice(-1);
+      await Promise.all(keys.filter(k => k !== CACHE && !keep.includes(k)).map(k => caches.delete(k)));
+    } catch (_) {}
+  })());
+});
+
+self.addEventListener("message", event => {
+  if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
+});
+
+self.addEventListener("fetch", event => {
+  const request = event.request;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+
+  if (isShell(request, url)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE);
+      try {
+        const response = await withTimeout(
+          signal => fetch(request, { signal, cache: "no-store" }),
+          TIMEOUT_MS
+        );
+        if (await validShell(response)) {
+          await cache.put(SHELL_URL, response.clone());
+          return response;
+        }
+      } catch (_) {}
+      return (await cache.match(SHELL_URL)) || Response.error();
+    })());
+    return;
+  }
+
+  if (isVersionedAsset(url)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE);
+      // 同版のキャッシュ以外へフォールバックしない。
+      return (await cache.match(request)) || Response.error();
+    })());
+    return;
+  }
+
+  /*
+   * 旧タブが旧版の URL を要求した場合も、その版のキャッシュから返す。
+   * ネットワーク上の同名ファイルにフォールバックしない。
+   */
+  const requestedBuild = url.searchParams.get("build");
+  if (url.origin === SCOPE.origin && requestedBuild) {
+    event.respondWith((async () => {
+      const cache = await caches.open(`${CACHE_PREFIX}${requestedBuild}`);
+      return (await cache.match(request)) || Response.error();
+    })());
+  }
 });

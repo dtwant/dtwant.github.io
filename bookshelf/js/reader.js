@@ -15,11 +15,11 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js";
-import * as pages from "./pages.js";
-import { openSheet, toast } from "./sheet.js";
-import { deviceLabel, openConsultSheet } from "./consult.js";
-import { applyTrim } from "./trim.js";
+import { api, ApiError, apiUrl } from "./api.js?build=20261204075226001-48be61b4";
+import * as pages from "./pages.js?build=20261204075226001-48be61b4";
+import { openSheet, toast } from "./sheet.js?build=20261204075226001-48be61b4";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204075226001-48be61b4";
+import { applyTrim } from "./trim.js?build=20261204075226001-48be61b4";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -36,8 +36,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204075226001-48be61b4").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204075226001-48be61b4", import.meta.url).href;
       return lib;
     });
   }
@@ -97,7 +97,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js");
+  const offline = await import("./offline.js?build=20261204075226001-48be61b4");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -187,7 +187,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261204075226001-48be61b4").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -216,7 +216,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         httpHeaders: src.httpHeaders,
         disableStream: true,      // Range 専用（Phase 0 結論）
         disableAutoFetch: true,   // Range 専用（Phase 0 結論）
-        rangeChunkSize: 65536,
+        rangeChunkSize: 262144,
       });
     }
     R.pdfTask = task;
@@ -303,16 +303,21 @@ function buildChrome(R, root, hooks) {
   root.innerHTML = `
     <div class="reader-bar">
       <button type="button" class="rbtn" data-act="close" aria-label="本棚へ戻る"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>
-      <span class="r-title">${escapeHtml(title)}</span>
-      <button type="button" class="reader-badge rb-mini" data-act="whoami" aria-label="現在の読み手：${escapeAttr(hooks.readerName || "未選択")}">
-        <span class="rb-initial" style="color:${escapeAttr(hooks.readerColor || "#999")}">${escapeHtml((hooks.readerName || "?").slice(0, 1))}</span>
+      <button type="button" class="r-title" data-act="pageinput" aria-label="ページ番号で移動">
+        <span class="r-title-main">${escapeHtml(title)}</span>
+        <span class="r-title-sub page-display num"></span>
       </button>
-      <button type="button" class="rbtn" data-act="reload" aria-label="再読み込み"><svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12) scale(0.82) translate(-12 -12)"><polyline points="22.5 4 22.5 9.8 16.7 9.8" vector-effect="non-scaling-stroke"/><path d="M20.2 14.9a8.6 8.6 0 1 1-2-9l4.3 3.9" vector-effect="non-scaling-stroke"/></g></svg></button>
       <button type="button" class="rbtn bm-toggle" data-act="bookmark" aria-pressed="false" aria-label="このページにしおりを打つ"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h10V21l-5-3.6L7 21z"/></svg></button>
-      <button type="button" class="rbtn act-sheet" data-act="sheet" aria-label="目次・ページ・しおりを開く"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
+      <button type="button" class="rbtn" data-act="more" aria-label="その他の操作" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
+    </div>
+    <div class="more-popover" hidden>
+      <button type="button" class="more-item" data-act="reload">再読み込み</button>
+      <button type="button" class="more-item" data-act="whoami">読み手<span>${escapeHtml(hooks.readerName || "未選択")}</span></button>
+      <button type="button" class="more-item" data-act="display">表示設定</button>
     </div>
     <div class="reader-stage">
       <div class="slot-wrap"></div>
+      <div class="scroll-view" hidden></div>
       <button type="button" class="tapzone prev" data-act="tz-prev" aria-label="前へ"></button>
       <button type="button" class="tapzone center" data-act="tz-center" aria-label="バーの表示切替"></button>
       <button type="button" class="tapzone next" data-act="tz-next" aria-label="次へ"></button>
@@ -323,19 +328,15 @@ function buildChrome(R, root, hooks) {
       <div class="pill-slot return-slot"></div>
     </div>
     <div class="reader-foot">
-      <div class="foot-row">
-        <button type="button" class="page-display num" data-act="pageinput" aria-label="ページ番号で移動"></button>
-        <!-- 直前位置への復帰はリターンピルに一本化した（同じ導線を2つ置かない。Neon r5 指摘 #4） -->
-      </div>
       <div style="display:flex;align-items:center;gap:6px">
-        <button type="button" class="rbtn" data-act="btn-prev" aria-label="前のページ"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>
+        <button type="button" class="rbtn" data-act="sheet" aria-label="ページ・しおり・目次を開く"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h7v7H4zM13 5h7v7h-7zM4 14h7v7H4zM13 14h7v7h-7z"/></svg></button>
         <div class="scrub" style="flex:1">
           <div class="ticks"></div>
           <input type="range" class="scrub-input" min="0" step="1" value="0" aria-label="ページ移動">
           <div class="scrub-live num" hidden></div>
           <div class="scrub-preview" hidden><span class="sp-img"></span><span class="sp-label num"></span></div>
         </div>
-        <button type="button" class="rbtn" data-act="btn-next" aria-label="次のページ"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5L16 12l-6.5 6.5"/></svg></button>
+        <button type="button" class="rbtn foot-aa" data-act="display" aria-label="表示設定を開く">Aa</button>
       </div>
     </div>`;
 
@@ -354,13 +355,23 @@ function buildChrome(R, root, hooks) {
   // 指が動いた場合（ドラッグ／カール操作）はタップとして扱わない。click はキーボード操作用に残し、
   // pointerup で処理済みのものは二重に発火させない。
   const bindTap = (el, fn) => {
-    let sx = 0, sy = 0, st = 0, handledAt = 0;
-    el.addEventListener("pointerdown", (e) => { sx = e.clientX; sy = e.clientY; st = Date.now(); });
+    let sx = 0, sy = 0, st = 0, handled = false;
+    el.addEventListener("pointerdown", (e) => {
+      // 主ポインタの左ボタン/タッチだけをタップ候補にする（ピンチや右クリックの誤爆防止）
+      if (!e.isPrimary || e.button !== 0) { st = 0; return; }
+      sx = e.clientX; sy = e.clientY; st = Date.now();
+    });
     el.addEventListener("pointerup", (e) => {
-      if (st && Math.hypot(e.clientX - sx, e.clientY - sy) < 14 && Date.now() - st < 600) { handledAt = Date.now(); fn(e); }
+      if (!e.isPrimary) { st = 0; return; }
+      if (st && Math.hypot(e.clientX - sx, e.clientY - sy) < 14 && Date.now() - st < 600) {
+        handled = true;
+        fn(e);
+        setTimeout(() => { handled = false; }, 350);
+      }
       st = 0;
     });
-    el.addEventListener("click", (e) => { if (Date.now() - handledAt < 800) return; fn(e); });
+    el.addEventListener("pointercancel", () => { st = 0; });
+    el.addEventListener("click", (e) => { if (handled) return; fn(e); });
   };
   bindTap(tzPrev, turnAndHide(goPrev));
   bindTap(tzNext, turnAndHide(goNext));
@@ -374,16 +385,34 @@ function buildChrome(R, root, hooks) {
   root.querySelector(".reader-foot").addEventListener("pointerdown", () => pokeHud(R, root));
   const btnPrev = root.querySelector("[data-act=btn-prev]");
   const btnNext = root.querySelector("[data-act=btn-next]");
-  // 記号は位置で固定する（左=‹、右=›：スライダーの進行方向と一致させる）。
-  // RTL では役割（次へ／前へ）とラベルだけを入れ替える（記号を反転させると内側向きに見える）
-  if (dir === "rtl") { btnPrev.setAttribute("aria-label", "次のページ"); btnNext.setAttribute("aria-label", "前のページ"); btnPrev.addEventListener("click", goNext); btnNext.addEventListener("click", goPrev); }
-  else { btnPrev.addEventListener("click", goPrev); btnNext.addEventListener("click", goNext); }
+  // ページ送りはタップゾーン／スワイプ／カールに集約したため、下部に前へ/次へボタンは置かない。
+  // （要素が残る場合のみ配線する）
+  if (btnPrev && btnNext) {
+    if (dir === "rtl") { btnPrev.setAttribute("aria-label", "次のページ"); btnNext.setAttribute("aria-label", "前のページ"); btnPrev.addEventListener("click", goNext); btnNext.addEventListener("click", goPrev); }
+    else { btnPrev.addEventListener("click", goPrev); btnNext.addEventListener("click", goNext); }
+  }
 
   root.querySelector("[data-act=close]").addEventListener("click", () => closeReader(R, hooks));
   root.querySelector("[data-act=whoami]").addEventListener("click", () => toast(`現在の読み手：${hooks.readerName || "未選択"}（切替は本棚のバッジから）`));
   root.querySelector("[data-act=reload]").addEventListener("click", () => reloadPdf(R));
   root.querySelector("[data-act=bookmark]").addEventListener("click", () => toggleBookmark(R));
   root.querySelector("[data-act=sheet]").addEventListener("click", () => openReaderSheet(R));
+  root.querySelector("[data-act=display]").addEventListener("click", () => openReaderSheet(R, "toc", "display"));
+  const pop = root.querySelector(".more-popover");
+  const moreBtn = root.querySelector("[data-act=more]");
+  const closePop = () => { if (pop) pop.hidden = true; if (moreBtn) moreBtn.setAttribute("aria-expanded", "false"); };
+  if (pop && moreBtn) {
+    moreBtn.addEventListener("click", () => {
+      const open = pop.hidden;
+      pop.hidden = !open;
+      moreBtn.setAttribute("aria-expanded", String(open));
+      if (open) pokeHud(R, root);
+    });
+    pop.querySelectorAll(".more-item").forEach((it) => it.addEventListener("click", closePop));
+    root.querySelector(".reader-stage").addEventListener("pointerdown", closePop);
+  }
+  const popDisplay = pop && pop.querySelector("[data-act=display]");
+  if (popDisplay) popDisplay.addEventListener("click", () => openReaderSheet(R, "toc", "display"));
   ensureOutline(R); // 章見出しの自動紐付け用にアウトラインを先読みする（失敗しても打刻はできる）
   // 読了は案A（§38）: 上部バーに常設せず、巻末到達時のみ finish-cta に出す
   root.querySelector(".finish-cta").addEventListener("click", async (e) => {
@@ -446,7 +475,7 @@ function buildChrome(R, root, hooks) {
   let resizeTimer = null;
   R.resizeObs = new ResizeObserver(() => {
     if (resizeTimer) clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { if (!R.closed && R.pdf) renderPage(R); }, 200);
+    resizeTimer = setTimeout(() => { if (!R.closed && R.pdf) { if (R.scrollMode) buildScrollPages(R, root); else renderPage(R); } }, 200);
   });
   R.resizeObs.observe(stage);
 
@@ -467,6 +496,7 @@ function buildChrome(R, root, hooks) {
   document.addEventListener("visibilitychange", R.onVis);
   // 他タブでの読み手切替リスナーは openReader の冒頭で登録済み（読込中の切替を逃さないため）
 
+  if (readMode() === "scroll") enterScrollMode(R, root);
   // 没入モード: 開いた直後は操作 UI を見せ、無操作が続いたら自動で紙面だけにする
   pokeHud(R, root);
 }
@@ -634,7 +664,7 @@ async function reloadPdf(R) {
     const pdfjsLib = await loadPdfjs();
     const task = (R.offline && R.objectUrl)
       ? pdfjsLib.getDocument({ url: R.objectUrl })
-      : (() => { const src = api.fileSource(R.fileId, R.contentVersion); return pdfjsLib.getDocument({ url: src.url, httpHeaders: src.httpHeaders, disableStream: true, disableAutoFetch: true, rangeChunkSize: 65536 }); })();
+      : (() => { const src = api.fileSource(R.fileId, R.contentVersion); return pdfjsLib.getDocument({ url: src.url, httpHeaders: src.httpHeaders, disableStream: true, disableAutoFetch: true, rangeChunkSize: 262144 }); })();
     const old = R.pdf;
     const oldTask = R.pdfTask;
     R.pdfTask = task;
@@ -745,6 +775,7 @@ function cachePut(R, phys, canvas) {
 async function renderPage(R) { return renderSlot(R); }
 
 async function renderSlot(R) {
+  if (R.scrollMode) return; // 縦スクロール中はスロット描画をしない
   const root = document.getElementById("reader");
   const stage = root.querySelector(".reader-stage");
   const wrap = root.querySelector(".slot-wrap");
@@ -797,7 +828,7 @@ async function renderSlot(R) {
     if (!canvas) continue;
     const shown = document.createElement("canvas");
     shown.width = canvas.width; shown.height = canvas.height;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2); // 描画上限（renderPageCanvas）と一致させる
     shown.style.width = Math.floor(canvas.width / dpr) + "px";
     shown.style.height = Math.floor(canvas.height / dpr) + "px";
     if (slot.pages.length === 1) shown.id = "pageCanvas";
@@ -903,6 +934,12 @@ function updateFinishCta(R, root) {
 }
 
 function step(R, delta, e) {
+  if (R.scrollMode) {
+    const idx = R.ctx.V.indexOf(R.current);
+    const n = R.ctx.V[idx + delta];
+    if (n != null) scrollToPhys(R, n);
+    return;
+  }
   if (performance.now() < (R.suppressStepUntil || 0)) return; // ドラッグ送りの直後の click を抑止
   if (R.turnAnim) R.turnAnim.finish(); // 進行中の送りを先に確定させ、確定後の現在位置から次を決める（Codex r4 #7）
   currentSlot(R);
@@ -947,6 +984,280 @@ function readerPaperMode() {
   try { return localStorage.getItem("bookshelf.readerPaper") || "plain"; } catch (_) { return "plain"; }
 }
 
+function readMode() {
+  try { return localStorage.getItem("bookshelf.readMode") || "page"; } catch (_) { return "page"; }
+}
+
+/* ---------- 縦スクロール読み（ラウンド7 追加機能） ----------
+   ページを縦に連ね、スクロールで読み進める。現在ページはスクロール位置から
+   同期し、進捗保存・表示更新は横めくりと同じ経路（R.dirty → 通常保存）に乗せる。 */
+function enterScrollMode(R, root) {
+  R.scrollMode = true;
+  root.classList.add("mode-scroll");
+  const view = root.querySelector(".scroll-view");
+  if (view) view.hidden = false;
+  buildScrollPages(R, root);
+}
+
+function exitScrollMode(R, root) {
+  R.scrollMode = false;
+  root.classList.remove("mode-scroll");
+  const view = root.querySelector(".scroll-view");
+  if (view) { view.hidden = true; view.innerHTML = ""; }
+  if (R.scrollObs) { R.scrollObs.disconnect(); R.scrollObs = null; }
+  goTo(R, R.current, { explicit: true, force: true });
+}
+
+function buildScrollPages(R, root) {
+  const view = root.querySelector(".scroll-view");
+  if (!view || !R.pdf) return;
+  view.innerHTML = "";
+  if (R.scrollObs) R.scrollObs.disconnect();
+  const W = view.clientWidth || 360;
+  R.scrollObs = new IntersectionObserver((entries) => {
+    for (const en of entries) {
+      if (!en.isIntersecting) continue;
+      const holder = en.target;
+      if (holder.dataset.done || holder.dataset.loading) continue;
+      holder.dataset.loading = "1";
+      const phys = Number(holder.dataset.phys);
+      renderPageCanvas(R, phys, { widthCss: W, plain: true }).then((canvas) => {
+        if (R.closed || !holder.isConnected) return;
+        canvas.className = "scroll-canvas";
+        holder.replaceChildren(canvas);
+        holder.style.minHeight = "";
+        delete holder.dataset.loading;
+        holder.dataset.done = "1";
+      }).catch(() => { delete holder.dataset.loading; });
+    }
+  }, { root: view, rootMargin: "900px 0px" });
+  for (const phys of R.ctx.V) {
+    const holder = document.createElement("div");
+    holder.className = "scroll-page";
+    holder.dataset.phys = String(phys);
+    const aspect = R.aspects.get(phys) || 0.7071;
+    holder.style.minHeight = Math.round(W / aspect) + "px";
+    view.appendChild(holder);
+    R.scrollObs.observe(holder);
+  }
+  requestAnimationFrame(() => {
+    const cur = view.querySelector(`[data-phys="${R.current}"]`);
+    if (cur) view.scrollTop = Math.max(0, cur.offsetTop - 10);
+  });
+  if (!view.dataset.bound) {
+    view.dataset.bound = "1";
+    let tick = false;
+    view.addEventListener("scroll", () => {
+      if (tick) return;
+      tick = true;
+      requestAnimationFrame(() => { tick = false; syncScrollCurrent(R, root); });
+    }, { passive: true });
+  }
+}
+
+function syncScrollCurrent(R, root) {
+  const view = root.querySelector(".scroll-view");
+  if (!view || R.closed || !R.scrollMode) return;
+  const mid = view.scrollTop + view.clientHeight * 0.4;
+  let best = null;
+  for (const h of view.children) { if (h.offsetTop <= mid) best = h; else break; }
+  if (!best) return;
+  const phys = Number(best.dataset.phys);
+  if (phys && phys !== R.current) {
+    R.current = phys;
+    const idx = pages.slotIndexOf(R.slots, phys, R.ctx.V);
+    if (idx >= 0) R.slotIdx = idx;
+    R.dirty = true;
+    updateDisplay(R, root);
+  }
+}
+
+function scrollToPhys(R, phys) {
+  const root = document.getElementById("reader");
+  const view = root && root.querySelector(".scroll-view");
+  const h = view && view.querySelector(`[data-phys="${phys}"]`);
+  if (!h) return;
+  view.scrollTop = Math.max(0, h.offsetTop - 10);
+  if (phys !== R.current) {
+    R.current = phys;
+    const idx = pages.slotIndexOf(R.slots, phys, R.ctx.V);
+    if (idx >= 0) R.slotIdx = idx;
+    R.dirty = true;
+  }
+  updateDisplay(R, root);
+}
+
+/* ---------- 本文検索（ラウンド7 追加機能） ----------
+   検索モードとして開く専用シート。PDF のテキスト層（スキャンの OCR 文字）を
+   全ページ分まとめて索引化し、ヒットしたページへ跳べる。常駐 UI にはしない。 */
+function normText(t) { return (t || "").replace(/\s+/g, "").toLowerCase(); }
+
+async function buildSearchIndex(R, onProgress) {
+  if (R.searchIndex) return R.searchIndex;
+  const token = (R.searchToken = (R.searchToken || 0) + 1);
+  const idx = [];
+  const total = R.pdf.numPages;
+  for (let p = 1; p <= total; p++) {
+    if (R.searchToken !== token || R.closed) return null;
+    try {
+      const page = await R.pdf.getPage(p);
+      const tc = await page.getTextContent();
+      idx[p] = tc.items.map((i) => i.str).join(" ");
+    } catch (_) { idx[p] = ""; }
+    if (p % 8 === 0) {
+      if (onProgress) onProgress(p, total);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+  R.searchIndex = idx;
+  return idx;
+}
+
+function openTextSearch(R) {
+  const { el, close } = openSheet(`
+    <div class="rsheet-head"><h3>本文を検索</h3></div>
+    <div class="search-bar">
+      <input type="search" class="search-input" placeholder="検索する言葉" aria-label="検索する言葉">
+      <button type="button" class="seg-btn search-go">検索</button>
+    </div>
+    <p class="search-status">この本の全ページの文字から探します。</p>
+    <div class="search-results"></div>
+  `, "本文を検索");
+  const input = el.querySelector(".search-input");
+  const status = el.querySelector(".search-status");
+  const results = el.querySelector(".search-results");
+  const run = async () => {
+    const q = normText(input.value);
+    if (!q) return;
+    results.innerHTML = "";
+    status.textContent = "本文を読み取っています…";
+    const idx = await buildSearchIndex(R, (done, total) => { status.textContent = `本文を読み取っています… ${done} / ${total} ページ`; });
+    if (!idx) return;
+    const hits = [];
+    for (let p = 1; p < idx.length; p++) {
+      if (!R.ctx.V.includes(p)) continue; // 隠しページは対象外（跳んでも表示できないため）
+      const pos = normText(idx[p]).indexOf(q);
+      if (pos >= 0) hits.push({ page: p, raw: idx[p] || "", pos });
+    }
+    if (!hits.length) { status.textContent = `「${input.value}」は見つかりませんでした。`; return; }
+    status.textContent = `${hits.length} ページで見つかりました`;
+    for (const h of hits.slice(0, 60)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "search-hit";
+      const d = pages.pageDisplay(R.book, h.page, R.ctx.V, R.ctx.S);
+      const flat = h.raw.replace(/\s+/g, " ");
+      const approx = Math.max(0, h.pos - 8);
+      const snip = flat.slice(Math.max(0, approx - 26), approx + q.length + 36);
+      btn.innerHTML = `<span class="search-hit-page num">${escapeHtml(d.text)}</span><span class="search-hit-text">${escapeHtml(snip)}</span>`;
+      btn.addEventListener("click", () => { close(); goTo(R, h.page, { explicit: true }); });
+      results.appendChild(btn);
+    }
+  };
+  el.querySelector(".search-go").addEventListener("click", run);
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
+  setTimeout(() => { try { input.focus(); } catch (_) {} }, 80);
+}
+
+/* ---------- ページ書き出し（ラウンド7 追加機能） ----------
+   現在ページの画像保存と、ページ範囲の PDF 書き出し（画像 PDF）。
+   共有シートが使える環境では共有、無ければダウンロードに倒す。 */
+async function shareOrDownload(blob, filename) {
+  const file = new File([blob], filename, { type: blob.type || "application/octet-stream" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return "share"; }
+    catch (e) { if (e && e.name === "AbortError") return "cancel"; }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return "download";
+}
+
+function safeFileName(name) { return String(name || "book").replace(/[\\/:*?"<>|]/g, "_").slice(0, 80); }
+
+async function exportCurrentPageImage(R) {
+  toast("画像を作っています…");
+  const canvas = await renderPageCanvas(R, R.current, { widthCss: 1240, plain: true });
+  const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+  if (!blob) { toast("画像を作れませんでした"); return; }
+  const how = await shareOrDownload(blob, `${safeFileName(pages.displayTitle(R.book))}-p${R.current}.png`);
+  toast(how === "download" ? "画像を保存しました" : how === "share" ? "共有しました" : "共有をやめました");
+}
+
+function buildImagesPdf(images) {
+  const enc = new TextEncoder();
+  const chunks = [];
+  let len = 0;
+  const push = (u8) => { chunks.push(u8); len += u8.length; };
+  const offsets = [];
+  const objStr = (n, body) => { offsets[n] = len; push(enc.encode(`${n} 0 obj\n${body}\nendobj\n`)); };
+  push(enc.encode("%PDF-1.4\n"));
+  const pageRefs = images.map((_, i) => 3 + i * 3);
+  objStr(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  objStr(2, `<< /Type /Pages /Kids [${pageRefs.map((r) => r + " 0 R").join(" ")}] /Count ${images.length} >>`);
+  images.forEach((im, i) => {
+    const pRef = 3 + i * 3, cRef = pRef + 1, iRef = pRef + 2;
+    objStr(pRef, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${im.w} ${im.h}] /Resources << /XObject << /Im0 ${iRef} 0 R >> >> /Contents ${cRef} 0 R >>`);
+    const content = `q ${im.w} 0 0 ${im.h} 0 0 cm /Im0 Do Q`;
+    objStr(cRef, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+    offsets[iRef] = len;
+    push(enc.encode(`${iRef} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${im.bytes.length} >>\nstream\n`));
+    push(im.bytes);
+    push(enc.encode("\nendstream\nendobj\n"));
+  });
+  const xrefAt = len;
+  const total = 3 + images.length * 3;
+  let xref = `xref\n0 ${total}\n0000000000 65535 f \n`;
+  for (let n = 1; n < total; n++) xref += String(offsets[n] || 0).padStart(10, "0") + " 00000 n \n";
+  push(enc.encode(xref + `trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF`));
+  return new Blob(chunks, { type: "application/pdf" });
+}
+
+function openExportPdf(R) {
+  const total = R.pdf.numPages;
+  const { el, close } = openSheet(`
+    <div class="rsheet-head"><h3>ページ範囲をPDFで書き出す</h3></div>
+    <p class="search-status">物理ページ番号で指定します（全 ${total} ページ）。選んだページを画像として新しい PDF にまとめます。</p>
+    <div class="export-range">
+      <label>開始 <input type="number" class="export-from" min="1" max="${total}" value="${R.current}"></label>
+      <label>終了 <input type="number" class="export-to" min="1" max="${total}" value="${Math.min(total, R.current + 9)}"></label>
+    </div>
+    <button type="button" class="seg-btn seg-wide export-go">書き出す</button>
+    <p class="search-status export-status"></p>
+  `, "ページ範囲をPDFで書き出す");
+  const status = el.querySelector(".export-status");
+  el.querySelector(".export-go").addEventListener("click", async (e) => {
+    const from = Math.max(1, Math.min(total, Number(el.querySelector(".export-from").value) || R.current));
+    const to = Math.max(from, Math.min(total, Number(el.querySelector(".export-to").value) || from));
+    if (to - from > 99) { status.textContent = "一度に書き出せるのは100ページまでです。"; return; }
+    e.target.disabled = true;
+    try {
+      const images = [];
+      for (let p = from; p <= to; p++) {
+        status.textContent = `ページを作っています… ${p - from + 1} / ${to - from + 1}`;
+        const canvas = await renderPageCanvas(R, p, { widthCss: 1000, plain: true });
+        const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.82));
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        images.push({ bytes, w: canvas.width, h: canvas.height });
+      }
+      status.textContent = "PDFを組み立てています…";
+      const pdf = buildImagesPdf(images);
+      const how = await shareOrDownload(pdf, `${safeFileName(pages.displayTitle(R.book))}-p${from}-${to}.pdf`);
+      toast(how === "download" ? "PDFを保存しました" : how === "share" ? "共有しました" : "共有をやめました");
+      close();
+    } catch (_) {
+      status.textContent = "書き出しに失敗しました。";
+      e.target.disabled = false;
+    }
+  });
+}
+
 /* ページを描画して表示用 canvas を返す。
    opts.widthCss: その幅に合わせる（サムネイル用）。opts.plain: トリミングを適用しない。
    通常経路では余白トリミング（表示レイヤ）を適用し、失敗時は無加工に倒れる。 */
@@ -957,25 +1268,53 @@ async function renderPageCanvas(R, phys, opts = {}) {
   const aspect = base.width / base.height;
   if (R.aspects.get(phys) !== aspect) { R.aspects.set(phys, aspect); R.slotsDirty = true; }
   const dpr = window.devicePixelRatio || 1;
+  const dprFinal = Math.min(dpr, 2); // ラウンド7 性能: 最終描画の上限（DPR3→2 で画素数 約44%）
   let scale;
   if (opts.widthCss) {
-    scale = (opts.widthCss * dpr) / base.width;
+    scale = (opts.widthCss * dprFinal) / base.width;
   } else {
     const cell = cellDims(R);
-    scale = Math.min(cell.w / base.width, cell.h / base.height) * dpr;
+    scale = Math.min(cell.w / base.width, cell.h / base.height) * dprFinal;
   }
   const viewport = page.getViewport({ scale });
   const c = document.createElement("canvas");
   c.width = Math.floor(viewport.width);
   c.height = Math.floor(viewport.height);
-  await page.render({ canvasContext: c.getContext("2d"), viewport }).promise;
-  if (opts.plain) return c;
   const trim = trimSetting();
-  if (trim !== "off") {
-    const t = applyTrim(c, trim);
-    if (t) return t;
+  const finish = (raw) => {
+    if (opts.plain) return raw;
+    if (trim !== "off") { const t = applyTrim(raw, trim); if (t) return t; }
+    return raw;
+  };
+  // 段階的精細化（ラウンド7 性能）: 表示中ページだけ、まず低解像で即返し、後から最終解像を同じ canvas へ流し込む。
+  const inCurrent = (() => { try { const s = currentSlot(R); return s && s.pages.includes(phys); } catch (_) { return false; } })();
+  if (!opts.plain && !opts.widthCss && inCurrent && dprFinal > 1.5) {
+    const pvScale = scale * (1.5 / dprFinal);
+    const pvViewport = page.getViewport({ scale: pvScale });
+    const pv = document.createElement("canvas");
+    pv.width = Math.floor(pvViewport.width); pv.height = Math.floor(pvViewport.height);
+    await page.render({ canvasContext: pv.getContext("2d"), viewport: pvViewport }).promise;
+    c.getContext("2d").drawImage(pv, 0, 0, c.width, c.height);
+    const out = finish(c);
+    // 精細化は裏で。同じ canvas（キャッシュ・表示のコピー元）を更新し、表示中なら描き直す。
+    (async () => {
+      try {
+        if (R.closed) return;
+        const hi = document.createElement("canvas");
+        hi.width = c.width; hi.height = c.height;
+        await page.render({ canvasContext: hi.getContext("2d"), viewport }).promise;
+        if (R.closed) return;
+        const hiOut = finish(hi);
+        if (hiOut.width !== out.width || hiOut.height !== out.height) return;
+        out.getContext("2d").drawImage(hiOut, 0, 0);
+        const s = currentSlot(R);
+        if (s && s.pages.includes(phys)) renderSlot(R);
+      } catch (_) { /* 精細化の失敗はプレビューのまま読めるので無視 */ }
+    })();
+    return out;
   }
-  return c;
+  await page.render({ canvasContext: c.getContext("2d"), viewport }).promise;
+  return finish(c);
 }
 
 function animateTurn(R, target, delta, tap, mode, rapid = false) {
@@ -1058,106 +1397,174 @@ function animateTurn(R, target, delta, tap, mode, rapid = false) {
   });
 }
 
-function clipHalfPlane(poly, M, u, C) {
-  const nx = -u.y, ny = u.x;
-  const sC = (C.x - M.x) * nx + (C.y - M.y) * ny;
+/* ---------- ページカールの描画（ラウンド7: Codex 制作の新ジオメトリ） ---------- */
+const CURL = {
+  activation: 8,
+  edgeFraction: 0.34,
+  velocityWindow: 100,
+  velocityLimit: 3000,
+  radius: 30,
+  epsilon: 0.01,
+};
+
+function curlClamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+/* CSS cubic-bezier(0.22, 1, 0.36, 1) */
+function curlEase(x) {
+  const x1 = 0.22, x2 = 0.36;
+  const y1 = 1, y2 = 1;
+  const bez = (t, a, b) =>
+    3 * (1 - t) * (1 - t) * t * a +
+    3 * (1 - t) * t * t * b +
+    t * t * t;
+  let lo = 0, hi = 1, t = x;
+  for (let i = 0; i < 12; i++) {
+    t = (lo + hi) / 2;
+    if (bez(t, x1, x2) < x) lo = t;
+    else hi = t;
+  }
+  return bez(t, y1, y2);
+}
+
+function curlClipPolygon(ctx, points) {
+  if (!points.length) return;
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length; i++) {
+    ctx.lineTo(points[i].x, points[i].y);
+  }
+  ctx.closePath();
+  ctx.clip();
+}
+
+/* Keep points where n·(p-M) has the requested sign. */
+function curlHalfPlane(poly, M, n, positive) {
+  const value = (p) => (p.x - M.x) * n.x + (p.y - M.y) * n.y;
+  const inside = (v) => positive ? v >= -1e-7 : v <= 1e-7;
   const out = [];
   for (let i = 0; i < poly.length; i++) {
-    const A = poly[i], B = poly[(i + 1) % poly.length];
-    const dA = (A.x - M.x) * nx + (A.y - M.y) * ny;
-    const dB = (B.x - M.x) * nx + (B.y - M.y) * ny;
-    const inA = dA * sC >= 0, inB = dB * sC >= 0;
-    if (inA) out.push(A);
-    if (inA !== inB) {
-      const t = dA / (dA - dB);
-      out.push({ x: A.x + (B.x - A.x) * t, y: A.y + (B.y - A.y) * t });
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const va = value(a);
+    const vb = value(b);
+    const ia = inside(va);
+    const ib = inside(vb);
+    if (ia) out.push(a);
+    if (ia !== ib) {
+      const t = va / (va - vb);
+      out.push({
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+      });
     }
   }
   return out;
 }
-function pathFrom(ctx, poly) {
-  ctx.beginPath();
-  poly.forEach((p, i) => { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); });
-  ctx.closePath();
-}
-function appendPath(ctx, poly) {
-  poly.forEach((p, i) => { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); });
-  ctx.closePath();
-}
 
-function drawCurlFrame(ctx, cur, nxt, Pin, C, W, H, prog = 0) {
-  // 終端（0.85→1.0）で影とハイライトを消し、継ぎ目を見せない（Neon r4 3-4）
-  const fade = 1 - Math.min(1, Math.max(0, (prog - 0.85) / 0.15));
+function drawCurlFrame(ctx, cur, nxt, P, C, W, H, prog) {
+  const t = curlClamp(prog, 0, 1);
+  const dx = C.x - P.x;
+  const dy = C.y - P.y;
+  const distance = Math.hypot(dx, dy);
+
   ctx.clearRect(0, 0, W, H);
   ctx.drawImage(nxt, 0, 0, W, H);
-  const P = { x: Math.min(Math.max(Pin.x, 0), W), y: Math.min(Math.max(Pin.y, 0), H) };
-  const dx = P.x - C.x, dy = P.y - C.y;
-  const dist = Math.hypot(dx, dy);
-  if (dist < 4) { ctx.drawImage(cur, 0, 0); return; }
+  ctx.fillStyle = `rgba(0,0,0,${0.14 * (1 - t)})`;
+  ctx.fillRect(0, 0, W, H);
+
+  if (distance < CURL.epsilon) {
+    ctx.drawImage(cur, 0, 0, W, H);
+    return;
+  }
+
+  const n = { x: dx / distance, y: dy / distance };
   const M = { x: (C.x + P.x) / 2, y: (C.y + P.y) / 2 };
-  const u = { x: -dy / dist, y: dx / dist };
-  const nx = -u.y, ny = u.x;
-  const rect = [{ x: 0, y: 0 }, { x: W, y: 0 }, { x: W, y: H }, { x: 0, y: H }];
-  const srcFlap = clipHalfPlane(rect, M, u, C);
-  if (srcFlap.length < 3) { ctx.drawImage(cur, 0, 0); return; }
-  const a = u.x * u.x - nx * nx, b = u.x * u.y - nx * ny;
-  const c2 = u.y * u.x - ny * nx, d = u.y * u.y - ny * ny;
-  const e2 = M.x - (a * M.x + b * M.y), f = M.y - (c2 * M.x + d * M.y);
-  const reflect = (X) => ({ x: a * X.x + c2 * X.y + e2, y: b * X.x + d * X.y + f });
-  const visFlap = srcFlap.map(reflect);
-  // フラップの落影
+  const rect = [
+    { x: 0, y: 0 }, { x: W, y: 0 },
+    { x: W, y: H }, { x: 0, y: H },
+  ];
+
+  // 画面上の、まだめくられていない表面。
+  const front = curlHalfPlane(rect, M, n, false);
+  if (front.length >= 3) {
+    ctx.save();
+    curlClipPolygon(ctx, front);
+    ctx.drawImage(cur, 0, 0, W, H);
+    ctx.restore();
+  }
+
+  // 折り返した領域を折り線で鏡映し、画面内にクリップする。
+  const lifted = curlHalfPlane(rect, M, n, true);
+  if (lifted.length < 3) return;
+  const reflect = p => {
+    const d = (p.x - M.x) * n.x + (p.y - M.y) * n.y;
+    return { x: p.x - 2 * d * n.x, y: p.y - 2 * d * n.y };
+  };
+  const back = lifted.map(reflect);
+  const amplitude = Math.sin(Math.PI * t);
+  const scale = W / Math.max(ctx.canvas.getBoundingClientRect().width || W, 1);
+  const shadowWidth = (18 + 36 * amplitude) * scale;
+  const radius = curlClamp(CURL.radius * scale, 24 * scale, 36 * scale);
+
+  // 落ち影。折り返し面の周囲に投影する。
+  if (amplitude > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(back[0].x, back[0].y);
+    for (let i = 1; i < back.length; i++) ctx.lineTo(back[i].x, back[i].y);
+    ctx.closePath();
+    ctx.shadowColor = `rgba(0,0,0,${0.36 * amplitude})`;
+    ctx.shadowBlur = shadowWidth;
+    ctx.shadowOffsetX = -n.x * shadowWidth * 0.25;
+    ctx.shadowOffsetY = -n.y * shadowWidth * 0.25;
+    ctx.fillStyle = "rgba(0,0,0,0.01)";
+    ctx.fill();
+    ctx.restore();
+  }
+
   ctx.save();
-  pathFrom(ctx, visFlap);
-  ctx.shadowColor = `rgba(0,0,0,${0.35 * fade})`;
-  ctx.shadowBlur = 24;
-  ctx.shadowOffsetX = C.x === 0 ? 10 : -10;
-  ctx.shadowOffsetY = 6;
-  ctx.fillStyle = `rgba(0,0,0,${0.35 * fade})`;
-  ctx.fill();
-  ctx.restore();
-  // 平らな部分
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, 0, W, H);
-  appendPath(ctx, srcFlap);
-  appendPath(ctx, visFlap);
-  ctx.clip("evenodd");
-  ctx.drawImage(cur, 0, 0);
-  ctx.restore();
-  // フラップ裏面（鏡像＋連続グラデーションの陰影）
-  ctx.save();
-  pathFrom(ctx, visFlap);
-  ctx.clip();
-  ctx.setTransform(a, b, c2, d, e2, f);
-  ctx.drawImage(cur, 0, 0);
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  const gBack = ctx.createLinearGradient(M.x, M.y, P.x, P.y);
-  gBack.addColorStop(0, "rgba(70,62,48,0.10)");
-  gBack.addColorStop(0.35, "rgba(70,62,48,0.22)");
-  gBack.addColorStop(1, "rgba(70,62,48,0.42)");
-  ctx.fillStyle = gBack;
+  curlClipPolygon(ctx, back);
+
+  // 鏡像の表面を裏写り 15% で残し、紙色のベールを重ねる。
+  ctx.fillStyle = "#f1eee6";
   ctx.fillRect(0, 0, W, H);
-  ctx.restore();
-  // 折り目付近の影とハイライト
-  const sC = Math.sign((C.x - M.x) * nx + (C.y - M.y) * ny) || 1;
-  const shadowW = Math.min(46, dist * 0.5);
-  const gShadow = ctx.createLinearGradient(M.x, M.y, M.x + sC * nx * shadowW, M.y + sC * ny * shadowW);
-  gShadow.addColorStop(0, `rgba(0,0,0,${0.30 * fade})`);
-  gShadow.addColorStop(1, "rgba(0,0,0,0)");
   ctx.save();
-  pathFrom(ctx, srcFlap); ctx.clip();
-  ctx.fillStyle = gShadow;
-  ctx.fillRect(0, 0, W, H);
+  ctx.globalAlpha = 0.15;
+  ctx.transform(
+    1 - 2 * n.x * n.x,
+    -2 * n.x * n.y,
+    -2 * n.x * n.y,
+    1 - 2 * n.y * n.y,
+    2 * n.x * (n.x * M.x + n.y * M.y),
+    2 * n.y * (n.x * M.x + n.y * M.y)
+  );
+  ctx.drawImage(cur, 0, 0, W, H);
   ctx.restore();
-  const gHi = ctx.createLinearGradient(M.x, M.y, M.x - sC * nx * 26, M.y - sC * ny * 26);
-  gHi.addColorStop(0, `rgba(255,255,255,${0.38 * fade})`);
-  gHi.addColorStop(1, "rgba(255,255,255,0)");
-  ctx.save();
-  pathFrom(ctx, visFlap); ctx.clip();
-  ctx.fillStyle = gHi;
+
+  // 折り線の裏側に円筒ロールを近似する。
+  const grad = ctx.createLinearGradient(
+    M.x, M.y,
+    M.x - n.x * radius * 2,
+    M.y - n.y * radius * 2
+  );
+  grad.addColorStop(0, "rgba(0,0,0,0.22)");
+  grad.addColorStop(0.28, "rgba(255,255,255,0.24)");
+  grad.addColorStop(0.70, "rgba(0,0,0,0.06)");
+  grad.addColorStop(1, "rgba(0,0,0,0.18)");
+  ctx.fillStyle = grad;
   ctx.fillRect(0, 0, W, H);
   ctx.restore();
 }
+
+/*
+ * drag:
+ *   { stage, side, target, clientX, clientY, samples, cornerY }
+ *
+ * canvas の取得中も session は存在し、move/end を受け付ける。
+ * 両画像が揃うまで描画もページ確定も行わない。
+ */
 
 function drawSlideFrame(ctx, cur, nxt, e, side, W, H) {
   ctx.clearRect(0, 0, W, H);
@@ -1206,7 +1613,7 @@ function animateSlotSlide(R, targetIdx, delta, rapid = false) {
     const moveLeft = (dir === "ltr") === (delta > 0); // 次へ: LTR は左へ流れ、RTL は右へ流れる
     const anim = document.createElement("div");
     anim.className = "slot-anim";
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2); // 描画上限と一致
     const mkGroup = (pairs) => {
       const g = document.createElement("div");
       g.className = "slot-wrap slot-group";
@@ -1262,11 +1669,13 @@ function bindDragCurl(R, root) {
   stage.addEventListener("pointerdown", (e) => {
     if (R.closed || !R.pdf) return;
     if (e.target.closest("button")) { /* タップゾーン上でも開始する（click は抑止で制御） */ }
-    drag = { x0: e.clientX, y0: e.clientY, pointerId: e.pointerId, session: null, started: false, lastX: e.clientX, lastY: e.clientY };
+    drag = { x0: e.clientX, y0: e.clientY, pointerId: e.pointerId, session: null, started: false, lastX: e.clientX, lastY: e.clientY, samples: [{ x: e.clientX, t: performance.now() }] };
   });
   window.addEventListener("pointermove", (e) => {
     if (!drag || e.pointerId !== drag.pointerId) return;
     drag.lastX = e.clientX; drag.lastY = e.clientY;
+    drag.samples.push({ x: e.clientX, t: performance.now() });
+    if (drag.samples.length > 14) drag.samples.shift();
     if (!drag.started) {
       const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
       if (Math.abs(dx) < 14 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
@@ -1282,9 +1691,16 @@ function bindDragCurl(R, root) {
     const d = drag; drag = null;
     if (d.started && d.session) {
       R.suppressStepUntil = performance.now() + 150;
-      const willCommit = commit && Math.abs(d.lastX - d.x0) > stage.clientWidth * 0.3;
-      if (willCommit && !root.classList.contains("hud-hidden")) hideHud(R, root); // めくれたら UI も引っ込める
-      d.session.end(willCommit);
+      // 直近100msの水平速度（CSS px/s）。確定判定と終了アニメの初速はセッション側が持つ（ラウンド7）。
+      let vCss = 0;
+      const now = performance.now();
+      const recent = (d.samples || []).filter((s) => now - s.t <= 100);
+      if (recent.length >= 2) {
+        const a = recent[0], b = recent[recent.length - 1];
+        if (b.t > a.t) vCss = (b.x - a.x) / (b.t - a.t) * 1000;
+      }
+      if (commit && Math.abs(d.lastX - d.x0) > stage.clientWidth * 0.2 && !root.classList.contains("hud-hidden")) hideHud(R, root); // めくれたら UI も引っ込める
+      d.session.end(commit, vCss);
     }
   };
   window.addEventListener("pointerup", () => end(true));
@@ -1305,13 +1721,14 @@ function startDragCurl(R, drag, dx) {
   const side = forward ? (dir === "rtl" ? "left" : "right") : (dir === "rtl" ? "right" : "left");
   const top = drag.y0 - stage.getBoundingClientRect().top < stage.clientHeight * 0.5;
   const C = { x: side === "right" ? W : 0, y: top ? 0 : H };
-  const session = { overlay: null, nxt: null, P: { ...C }, raf: 0, done: false, unavailable: false };
+  const session = { overlay: null, nxt: null, P: { ...C }, raf: 0, done: false, unavailable: false, prog: 0, pendingEnd: null };
   renderPageCanvas(R, target).then((nxt) => {
     if (session.done || R.closed) return;
     // トリミング量はページごとに数%ずれるのが普通なので、描画時に伸縮して続行する。
     // 大きく違う時（2割超）だけカール表現を諦めるが、ページ送り自体は end() で必ず行う。
     if (!nxt || Math.abs(nxt.width - W) > W * 0.2 || Math.abs(nxt.height - H) > H * 0.2) { session.unavailable = true; return; }
     session.nxt = nxt;
+    if (session.pendingEnd) { const pe = session.pendingEnd; session.pendingEnd = null; session.runEnd(pe.commit, pe.vCss); }
     const overlay = document.createElement("canvas");
     overlay.id = "curlCanvas";
     overlay.className = "turn-canvas";
@@ -1333,6 +1750,7 @@ function startDragCurl(R, drag, dx) {
     if (!session.overlay || !session.nxt) return;
     const ctx = session.overlay.getContext("2d");
     const prog = Math.min(1, Math.hypot(session.P.x - C.x, session.P.y - C.y) / (W * 1.1));
+    session.prog = prog;
     drawCurlFrame(ctx, canvas, session.nxt, session.P, C, W, H, prog);
   };
   session.move = (clientX, clientY) => {
@@ -1343,30 +1761,65 @@ function startDragCurl(R, drag, dx) {
     };
     session.draw();
   };
-  session.end = (commit) => {
+  session.end = (commitHint, vCss = 0) => {
+    if (session.done) return;
+    // 速度予測で確定判定する（ラウンド7 Codex 仕様: 投影進捗 > 0.38 または内向きフリック）。
+    const cr0 = canvas.getBoundingClientRect();
+    const vC = vCss * (W / Math.max(cr0.width, 1)); // canvas px/s
+    const inwardV = side === "right" ? -vC : vC;
+    const flick = 480 * (W / Math.max(cr0.width, 1));
+    const projected = session.prog + Math.max(0, inwardV) / W * 0.18;
+    let commit = Boolean(commitHint) && (projected > 0.38 || inwardV > flick);
+    if (inwardV < -flick) commit = false; // 外向きの強いフリックは閾値を越えていても戻す
+    if (!session.nxt && !session.unavailable) { session.pendingEnd = { commit, vCss }; return; } // 描画が間に合っていない時は離した事実を保持し、準備でき次第アニメで確定する
+    session.runEnd(commit, vCss);
+  };
+  session.runEnd = (commit, vCss = 0) => {
     if (session.done) return;
     session.done = true;
-    const finishAnim = (toP, done) => {
-      const fromP = { ...session.P };
-      const t0 = performance.now();
-      const dur = 140;
-      const tick = (now) => {
-        const t = Math.min(1, (now - t0) / dur);
-        const e = 1 - Math.pow(1 - t, 3);
-        session.P = { x: fromP.x + (toP.x - fromP.x) * e, y: fromP.y + (toP.y - fromP.y) * e };
-        session.draw();
-        if (t < 1) session.raf = requestAnimationFrame(tick);
-        else done();
-      };
-      session.raf = requestAnimationFrame(tick);
-    };
     const cleanup = () => { if (session.overlay) session.overlay.remove(); };
     if (commit) {
-      const endP = { x: side === "right" ? -W * 0.12 : W * 1.12, y: top ? H * 0.42 : H * 0.58 };
-      if (session.overlay && session.nxt) finishAnim(endP, () => { cleanup(); goTo(R, target, { explicit: true, preCanvas: session.nxt }); });
-      else goTo(R, target, { explicit: true });
+      if (session.overlay && session.nxt) {
+        // 初速を引き継ぎ、画面外まで描き切ってからページを確定する（最終フレーム→goTo→overlay除去の順）。
+        const cr0 = canvas.getBoundingClientRect();
+        const vC = vCss * (W / Math.max(cr0.width, 1));
+        const speed = Math.abs(vC) / (W / Math.max(cr0.width, 1)); // CSS px/s 換算
+        const dur = Math.min(320, Math.max(190, 320 - speed / 480 * 130));
+        const fromP = { ...session.P };
+        const fromProg = session.prog;
+        const toP = { x: side === "right" ? -W * 0.12 : W * 1.12, y: top ? H * 0.42 : H * 0.58 };
+        const tangentX = Math.max(-W, Math.min(W, vC * dur / 1000));
+        const t0 = performance.now();
+        const tick = (now) => {
+          const u = Math.min(1, (now - t0) / dur);
+          const e = 1 - Math.pow(1 - u, 3);
+          const tangent = u * (1 - u) * (1 - u);
+          session.P = { x: fromP.x + (toP.x - fromP.x) * e + tangentX * tangent, y: fromP.y + (toP.y - fromP.y) * e };
+          if (session.overlay) {
+            const ctx = session.overlay.getContext("2d");
+            const prog = fromProg + (1 - fromProg) * e;
+            drawCurlFrame(ctx, canvas, session.nxt, session.P, C, W, H, prog);
+          }
+          if (u < 1) session.raf = requestAnimationFrame(tick);
+          else { goTo(R, target, { explicit: true, preCanvas: session.nxt }); cleanup(); }
+        };
+        session.raf = requestAnimationFrame(tick);
+      } else goTo(R, target, { explicit: true });
     } else {
-      if (session.overlay) finishAnim({ ...C }, cleanup);
+      if (session.overlay) {
+        const fromP = { ...session.P };
+        const t0 = performance.now();
+        const dur = 200;
+        const tick = (now) => {
+          const u = Math.min(1, (now - t0) / dur);
+          const e = 1 - Math.pow(1 - u, 3);
+          session.P = { x: fromP.x + (C.x - fromP.x) * e, y: fromP.y + (C.y - fromP.y) * e };
+          session.draw();
+          if (u < 1) session.raf = requestAnimationFrame(tick);
+          else cleanup();
+        };
+        session.raf = requestAnimationFrame(tick);
+      }
     }
   };
   return session;
@@ -1421,6 +1874,7 @@ async function toggleOrientationLock(btn) {
 }
 
 async function goTo(R, phys, opts = {}) {
+  if (R.scrollMode) { scrollToPhys(R, phys); return; }
   // 送りアニメーション中の別経路ジャンプ（目次・スライダー等）は、先に送りを確定させる
   // （アニメーション完了後の古い goTo がジャンプを上書きしないため。Codex r4-2 #4）
   if (R.turnAnim && !opts.fromTurn) R.turnAnim.finish();
@@ -1657,7 +2111,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js"), import("./offline-core.js")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261204075226001-48be61b4"), import("./offline-core.js?build=20261204075226001-48be61b4")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
@@ -1705,13 +2159,14 @@ async function renderReaderOfflineSection(R, container) {
   render();
 }
 
-function openReaderSheet(R, initialTab = "toc") {
+function openReaderSheet(R, initialTab = "toc", kind = "nav") {
   const root = document.getElementById("reader");
   const title = pages.displayTitle(R.book);
   const paper = readerPaperMode();
   const turn = pageTurnMode();
   const { el, close } = openSheet(`
     <div class="rsheet-head"><h3>${escapeHtml(title)}</h3></div>
+    <button type="button" class="rsheet-search-open" data-search-open>本文を検索する</button>
     <button type="button" class="rsheet-adjust-toggle" aria-expanded="false">表示とめくり</button>
     <div class="rsheet-adjust" hidden>
     <div class="seg-group-label">見え方</div>
@@ -1751,6 +2206,14 @@ function openReaderSheet(R, initialTab = "toc") {
       </div>
     </div>
     <div class="seg-block">
+      <div class="seg-label">読み方</div>
+      <div class="seg-row" role="group" aria-label="読み方">
+        <button type="button" class="seg-btn" data-readmode="page" aria-pressed="${readMode() === "page"}">横めくり</button>
+        <button type="button" class="seg-btn" data-readmode="scroll" aria-pressed="${readMode() === "scroll"}">縦スクロール</button>
+      </div>
+      <p class="seg-note">縦スクロールは漫画やスマホで読みやすい連続表示です。</p>
+    </div>
+    <div class="seg-block">
       <div class="seg-label">タップ範囲</div>
       <div class="seg-row" role="group" aria-label="タップ範囲">
         <button type="button" class="seg-btn" data-tapz="narrow" aria-pressed="${tapZonePreset() === "narrow"}">狭い</button>
@@ -1771,6 +2234,16 @@ function openReaderSheet(R, initialTab = "toc") {
       <div class="seg-row">
         <button type="button" class="seg-btn seg-wide" data-orient>画面の向きを固定する</button>
       </div>
+    </div>
+    <div class="seg-group-label">書き出し</div>
+    <div class="seg-block">
+      <div class="seg-row">
+        <button type="button" class="seg-btn seg-wide" data-export-img>このページを画像で保存</button>
+      </div>
+      <div class="seg-row">
+        <button type="button" class="seg-btn seg-wide" data-export-pdf>ページ範囲をPDFで書き出す</button>
+      </div>
+      <p class="seg-note">書き出したファイルは共有シートから保存できます。</p>
     </div>
     </div>
     <div class="rsheet-tabs" role="tablist" aria-label="本の案内">
@@ -1821,6 +2294,25 @@ function openReaderSheet(R, initialTab = "toc") {
     try { localStorage.setItem("bookshelf.pageTurn", b.dataset.turn); } catch (_) {}
     toast(b.dataset.turn === "curl" ? "めくり：カール" : b.dataset.turn === "slide" ? "めくり：スライド" : "めくり：なし");
   }));
+
+  // 読み方（縦スクロール）: 端末ローカル。即時切替する
+  el.querySelectorAll("[data-readmode]").forEach((b) => b.addEventListener("click", () => {
+    el.querySelectorAll("[data-readmode]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    try { localStorage.setItem("bookshelf.readMode", b.dataset.readmode); } catch (_) {}
+    if (b.dataset.readmode === "scroll") enterScrollMode(R, root); else exitScrollMode(R, root);
+    closeSheet();
+  }));
+  // 本文検索（検索モードとして開き、閉じれば読書に戻る。常駐 UI にはしない）
+  const searchBtn = el.querySelector("[data-search-open]");
+  if (searchBtn) searchBtn.addEventListener("click", () => { closeSheet(); openTextSearch(R); });
+  // 書き出し
+  const expImg = el.querySelector("[data-export-img]");
+  if (expImg) expImg.addEventListener("click", async () => {
+    closeSheet();
+    try { await exportCurrentPageImage(R); } catch (_) { toast("画像を作れませんでした"); }
+  });
+  const expPdf = el.querySelector("[data-export-pdf]");
+  if (expPdf) expPdf.addEventListener("click", () => { closeSheet(); openExportPdf(R); });
 
   // 見開き（この本×この端末の指定。auto の時だけ画面条件で見開きになる）
   el.querySelectorAll("[data-spread]").forEach((b) => b.addEventListener("click", () => {
@@ -2023,6 +2515,25 @@ function openReaderSheet(R, initialTab = "toc") {
   el.querySelectorAll("[data-rtab]").forEach((b) => b.addEventListener("click", () => renderTab(b.dataset.rtab)));
   renderTab(initialTab);
   renderReturn();
+  // シートの2種分離: 案内（検索・目次・ページ・しおり・相談）と表示（見え方・めくり・書き出し）。
+  // 要素の出し分けは全ハンドラ配線の後に行う（配線側の null 参照を避けるため）。
+  if (kind === "display") {
+    el.querySelector(".rsheet-search-open")?.remove();
+    el.querySelector(".rsheet-tabs")?.remove();
+    el.querySelector(".rsheet-body")?.remove();
+    el.querySelector(".rsheet-consult")?.remove();
+    const tgl = el.querySelector(".rsheet-adjust-toggle");
+    const adj = el.querySelector(".rsheet-adjust");
+    if (tgl && adj) {
+      adj.hidden = false;
+      tgl.setAttribute("aria-expanded", "true");
+      const bd = sheetRoot.querySelector(".sheet-backdrop");
+      if (bd) bd.style.background = "transparent";
+    }
+  } else {
+    el.querySelector(".rsheet-adjust-toggle")?.remove();
+    el.querySelector(".rsheet-adjust")?.remove();
+  }
 }
 
 function openPageInput(R) {
