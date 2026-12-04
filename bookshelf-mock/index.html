@@ -1,21 +1,22 @@
 <!DOCTYPE html>
-<html lang="ja" data-theme="wood" data-direction="a">
+<html lang="ja" data-theme="dark">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<meta name="theme-color" content="#140E0A" id="meta-theme-color" />
-<title>書斎本棚 — Redesign Prototype (Phase 1)</title>
+<meta name="theme-color" content="#0A0A0C" id="meta-theme-color" />
+<title>書庫 — Redesign Prototype v2</title>
 <style>
 /* ==========================================================================
-   TOKENS — 3 Themes (Dark / Wood / Paper) x 3 Directions (A / B / C)
-   All colors, surfaces, shadows, radii, typography flow through :root tokens.
+   TOKENS — Redesign v2
+   Primary Palettes: (1) Dark (黒基調) / (2) Gray (白っぽい灰色基調)
+   Secondary Option: (3) Wood (木目なしの静かなマット質感)
+   UI Typography: 100% Sans-serif (real book cover art & page content excluded)
    ========================================================================== */
 :root {
-  /* Fonts: Latin -> Japanese explicit fallback order */
+  /* Fonts: Latin -> Japanese explicit fallback order (100% Sans for UI) */
   --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
-  --font-serif: "New York", Georgia, "Hiragino Mincho ProN", "Yu Mincho", "Shippori Mincho", serif;
 
   /* Spacing scale (4/8px grid) */
   --sp-1: 4px;
@@ -25,7 +26,6 @@
   --sp-5: 20px;
   --sp-6: 24px;
   --sp-8: 32px;
-  --sp-10: 40px;
 
   /* Concentric Radii: Sheet 24 -> Padding 12 -> Group 12 -> Pad 4 -> Pill 8 */
   --r-sheet: 24px;
@@ -43,196 +43,215 @@
 
   /* Shelf rhythm */
   --book-gap: 14px;
-  --row-gap: 42px;
-  --page-px: 20px;
+  --row-gap: 38px;
+  --page-px: 18px;
 
-  /* Procedural grain data URIs (injected at boot for wood) */
-  --wood-grain-h: none;
-  --wood-grain-v: none;
-
-  /* SVG micro-grain noise */
+  /* Subtle SVG micro-grain noise */
   --noise-svg: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
-/* --- THEME 1: DARK (Quiet Charcoal Study, zero pure #000 on surfaces) --- */
+/* ==========================================================================
+   THEME 1 (DEFAULT): DARK — 黒基調 (Architectural Obsidian / Quiet Graphite)
+   ========================================================================== */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg-canvas: #0B0B0D;
-  --bg-surface: #131317;
-  --bg-elevated: #1C1C22;
-  --bg-elevated-2: #26262E;
-  --bg-chrome: rgba(24, 24, 29, 0.78);
-  --bg-chrome-solid: #19191F;
-  --bg-input: #101014;
+  --bg-canvas: #0A0A0C;
+  --bg-surface: #121215;
+  --bg-elevated: #19191E;
+  --bg-elevated-2: #24242B;
+  --bg-chrome: rgba(18, 18, 22, 0.84);
+  --bg-chrome-solid: #16161B;
+  --bg-input: #0F0F13;
+  --bg-outer: #050507;
 
-  --text-1: rgba(245, 243, 238, 0.94);
-  --text-2: rgba(245, 243, 238, 0.60);
-  --text-3: rgba(245, 243, 238, 0.38);
+  --text-1: rgba(244, 244, 246, 0.95);
+  --text-2: rgba(244, 244, 246, 0.62);
+  --text-3: rgba(244, 244, 246, 0.42);
 
-  --accent: #C9A46A;
-  --accent-ink: #14110B;
-  --accent-soft: rgba(201, 164, 106, 0.16);
+  --accent: #C9AD7A;
+  --accent-ink: #13110C;
+  --accent-soft: rgba(201, 173, 122, 0.16);
   --status-ok: #68B587;
   --status-err: #D96B5E;
 
   --border-subtle: oklch(1 0 0 / 0.08);
-  --border-med: oklch(1 0 0 / 0.13);
+  --border-med: oklch(1 0 0 / 0.14);
   --rim-top: inset 0 1px 0 oklch(1 0 0 / 0.10);
   --rim-book: inset 0 1px 0 oklch(1 0 0 / 0.22), inset 0 0 0 1px oklch(1 0 0 / 0.10);
 
-  --noise-opacity: 0.032;
+  --noise-opacity: 0.028;
   --noise-blend: overlay;
-  --downlight: radial-gradient(ellipse 88% 36% at 50% 0%, rgba(220, 214, 200, 0.055), transparent 72%);
+  --downlight: radial-gradient(ellipse 88% 34% at 50% 0%, rgba(235, 236, 242, 0.048), transparent 72%);
 
-  /* 3-face shelf (anodized dark slate) */
-  --shelf-top-bg: linear-gradient(180deg, #101014 0%, #1E1E25 100%);
-  --shelf-bevel: linear-gradient(90deg, oklch(1 0 0 / 0.05), oklch(1 0 0 / 0.18) 50%, oklch(1 0 0 / 0.05));
-  --shelf-front-bg: linear-gradient(180deg, #1B1B21 0%, #121216 100%);
+  /* 3-face architectural matte obsidian shelf */
+  --shelf-top-bg: linear-gradient(180deg, #0D0D10 0%, #202127 100%);
+  --shelf-top-inset: inset 0 4px 8px rgba(0, 0, 0, 0.58);
+  --shelf-bevel: linear-gradient(90deg, oklch(1 0 0 / 0.05), oklch(1 0 0 / 0.20) 50%, oklch(1 0 0 / 0.05));
+  --shelf-front-bg: linear-gradient(180deg, #1B1C21 0%, #111216 100%);
   --shelf-front-shadow:
-    0 2px 3px rgba(0, 0, 0, 0.78),
-    0 11px 20px -2px rgba(0, 0, 0, 0.64),
+    0 2px 3px rgba(0, 0, 0, 0.82),
+    0 11px 20px -2px rgba(0, 0, 0, 0.66),
     0 22px 34px -4px rgba(0, 0, 0, 0.46);
-  --shelf-back-shadow: linear-gradient(180deg, rgba(0,0,0,0.52) 0%, rgba(0,0,0,0.06) 36%, rgba(0,0,0,0.34) 100%);
+  --shelf-back-shadow: linear-gradient(180deg, rgba(0,0,0,0.52) 0%, rgba(0,0,0,0.04) 36%, rgba(0,0,0,0.34) 100%);
 
   /* 3-layer book shadow */
   --shadow-book:
-    0 1px 2px rgba(0, 0, 0, 0.78),
-    0 6px 12px -2px rgba(0, 0, 0, 0.54),
+    0 1px 2px rgba(0, 0, 0, 0.80),
+    0 6px 12px -2px rgba(0, 0, 0, 0.56),
     0 16px 28px -6px rgba(0, 0, 0, 0.44);
   --shadow-chrome:
-    0 1px 2px rgba(0, 0, 0, 0.45),
-    0 10px 28px -4px rgba(0, 0, 0, 0.55);
+    0 1px 2px rgba(0, 0, 0, 0.48),
+    0 10px 28px -4px rgba(0, 0, 0, 0.58);
+  --book-ao: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.74) 0%, rgba(0, 0, 0, 0) 76%);
 
-  /* Slipcase */
-  --case-bg: linear-gradient(160deg, #212128 0%, #15151A 100%);
-  --case-lip: #2A2A33;
+  /* Slipcase (函) */
+  --case-bg: linear-gradient(160deg, #212228 0%, #14151A 100%);
+  --case-pocket: linear-gradient(180deg, rgba(0,0,0,0.36) 0%, transparent 45%, rgba(0,0,0,0.28) 100%);
+  --case-lip-bg: linear-gradient(180deg, #282931 0%, #1C1D23 100%);
+  --case-peek-1: linear-gradient(160deg, #3A2724 0%, #261917 100%);
+  --case-peek-2: linear-gradient(160deg, #252E3A 0%, #181F28 100%);
 
   /* Reader stage */
-  --reader-bg: #0E0E11;
-  --page-paper: #F4F1EA;
-  --page-ink: #1B1917;
-  --page-back-tint: rgba(236, 232, 223, 0.85);
-}
-
-/* --- THEME 2: WOOD (Dark Oil-Finished Black Walnut x Smoked Glass Chrome) --- */
-:root[data-theme="wood"] {
-  color-scheme: dark;
-  --bg-canvas: #150F0B;
-  --bg-surface: #1D1510;
-  --bg-elevated: #241A14;
-  --bg-elevated-2: #2F221A;
-  /* Chrome NEVER gets wood texture: smoked dark glass + brass border */
-  --bg-chrome: rgba(24, 17, 13, 0.80);
-  --bg-chrome-solid: #1F1611;
-  --bg-input: #140E0A;
-
-  --text-1: rgba(247, 241, 231, 0.94);
-  --text-2: rgba(235, 222, 204, 0.64);
-  --text-3: rgba(226, 208, 186, 0.42);
-
-  --accent: #C9A56B;
-  --accent-ink: #19120A;
-  --accent-soft: rgba(201, 165, 107, 0.17);
-  --status-ok: #72B88C;
-  --status-err: #DC7162;
-
-  --border-subtle: rgba(255, 228, 194, 0.09);
-  --border-med: rgba(255, 228, 194, 0.16);
-  --rim-top: inset 0 1px 0 rgba(255, 228, 194, 0.14);
-  --rim-book: inset 0 1px 0 oklch(1 0 0 / 0.22), inset 0 0 0 1px oklch(1 0 0 / 0.10);
-
-  --noise-opacity: 0.036;
-  --noise-blend: overlay;
-  --downlight: radial-gradient(ellipse 92% 40% at 50% 0%, rgba(255, 214, 165, 0.085), transparent 72%);
-
-  /* 3-face walnut shelf */
-  --shelf-top-bg: linear-gradient(180deg, #1E150E 0%, #443123 100%);
-  --shelf-bevel: linear-gradient(90deg, rgba(255, 226, 188, 0.07), rgba(255, 226, 188, 0.25) 50%, rgba(255, 226, 188, 0.07));
-  --shelf-front-bg: linear-gradient(180deg, #37271B 0%, #261A12 100%);
-  --shelf-front-shadow:
-    0 2px 3px rgba(5, 2, 0, 0.82),
-    0 11px 20px -2px rgba(5, 2, 0, 0.68),
-    0 24px 36px -4px rgba(5, 2, 0, 0.50);
-  --shelf-back-shadow: linear-gradient(180deg, rgba(6,3,1,0.58) 0%, rgba(6,3,1,0.06) 38%, rgba(6,3,1,0.38) 100%);
-
-  --shadow-book:
-    0 1px 2px rgba(6, 3, 1, 0.80),
-    0 6px 12px -2px rgba(6, 3, 1, 0.54),
-    0 18px 28px -6px rgba(6, 3, 1, 0.44);
-  --shadow-chrome:
-    0 1px 2px rgba(6, 3, 1, 0.55),
-    0 12px 30px -4px rgba(6, 3, 1, 0.62);
-
-  /* Walnut & brass slipcase */
-  --case-bg: linear-gradient(160deg, #2D2017 0%, #1C130D 100%);
-  --case-lip: #3C2B1E;
-
-  --reader-bg: #17110D;
-  --page-paper: #F4EFE4;
-  --page-ink: #1D1814;
-  --page-back-tint: rgba(237, 231, 219, 0.89);
-}
-
-/* --- THEME 3: PAPER (Archival Letterpress Cream x Vermilion Seal) --- */
-:root[data-theme="paper"] {
-  color-scheme: light;
-  --bg-canvas: #E6DFD2;
-  --bg-surface: #F3EEE4;
-  --bg-elevated: #FAF7F0;
-  --bg-elevated-2: #EDE7DA;
-  --bg-chrome: rgba(250, 247, 240, 0.84);
-  --bg-chrome-solid: #FAF7F0;
-  --bg-input: #E5DED0;
-
-  --text-1: rgba(28, 25, 22, 0.92);
-  --text-2: rgba(28, 25, 22, 0.58);
-  --text-3: rgba(28, 25, 22, 0.40);
-
-  --accent: #A83B28;
-  --accent-ink: #FAF7F0;
-  --accent-soft: rgba(168, 59, 40, 0.11);
-  --status-ok: #2E7D52;
-  --status-err: #B83527;
-
-  --border-subtle: oklch(0 0 0 / 0.08);
-  --border-med: oklch(0 0 0 / 0.13);
-  --rim-top: inset 0 1px 0 oklch(1 0 0 / 0.68);
-  --rim-book: inset 0 1px 0 oklch(1 0 0 / 0.35), inset 0 0 0 1px oklch(0 0 0 / 0.09);
-
-  --noise-opacity: 0.045;
-  --noise-blend: multiply;
-  --downlight: radial-gradient(ellipse 90% 35% at 50% 0%, rgba(255, 253, 246, 0.65), transparent 70%);
-
-  /* Architectural warm stone / lime plaster shelf */
-  --shelf-top-bg: linear-gradient(180deg, #D5CCBC 0%, #EFEAE0 100%);
-  --shelf-bevel: linear-gradient(90deg, rgba(255,255,255,0.45), rgba(255,255,255,0.88) 50%, rgba(255,255,255,0.45));
-  --shelf-front-bg: linear-gradient(180deg, #E5DDD0 0%, #D7CEC0 100%);
-  --shelf-front-shadow:
-    0 1px 2px rgba(42, 34, 24, 0.22),
-    0 8px 16px -3px rgba(42, 34, 24, 0.16),
-    0 18px 28px -6px rgba(42, 34, 24, 0.12);
-  --shelf-back-shadow: linear-gradient(180deg, rgba(42,34,24,0.14) 0%, rgba(42,34,24,0.0) 35%, rgba(42,34,24,0.08) 100%);
-
-  --shadow-book:
-    0 1px 2px rgba(35, 28, 20, 0.34),
-    0 5px 10px -2px rgba(35, 28, 20, 0.22),
-    0 14px 24px -5px rgba(35, 28, 20, 0.16);
-  --shadow-chrome:
-    0 1px 2px rgba(35, 28, 20, 0.10),
-    0 10px 26px -4px rgba(35, 28, 20, 0.16);
-
-  /* Archival linen slipcase */
-  --case-bg: linear-gradient(160deg, #DED6C6 0%, #CFC6B4 100%);
-  --case-lip: #EAE3D5;
-
-  --reader-bg: #E5DFD3;
-  --page-paper: #FAF7F0;
-  --page-ink: #1E1B18;
-  --page-back-tint: rgba(244, 239, 229, 0.88);
+  --reader-bg: #0C0C0F;
+  --page-paper: #F5F4F0;
+  --page-ink: #191A1C;
+  --page-back-tint: rgba(238, 236, 230, 0.86);
 }
 
 /* ==========================================================================
-   BASE RESET & MOBILE-NATIVE RULES
+   THEME 2 (CO-LEAD): GRAY — 白っぽい灰色基調 (Architectural Pale Stone Gray)
+   ========================================================================== */
+:root[data-theme="gray"] {
+  color-scheme: light;
+  --bg-canvas: #E8E9EC;
+  --bg-surface: #F0F1F4;
+  --bg-elevated: #F7F8FA;
+  --bg-elevated-2: #DFE2E7;
+  --bg-chrome: rgba(247, 248, 250, 0.86);
+  --bg-chrome-solid: #F5F6F8;
+  --bg-input: #E1E3E8;
+  --bg-outer: #D4D6DC;
+
+  --text-1: #16181D;
+  --text-2: rgba(22, 24, 29, 0.62);
+  --text-3: rgba(22, 24, 29, 0.44);
+
+  --accent: #1E222B;
+  --accent-ink: #F7F8FA;
+  --accent-soft: rgba(30, 34, 43, 0.10);
+  --status-ok: #26784D;
+  --status-err: #B83A2F;
+
+  --border-subtle: oklch(0 0 0 / 0.08);
+  --border-med: oklch(0 0 0 / 0.13);
+  --rim-top: inset 0 1px 0 oklch(1 0 0 / 0.80);
+  --rim-book: inset 0 1px 0 oklch(1 0 0 / 0.40), inset 0 0 0 1px oklch(0 0 0 / 0.10);
+
+  --noise-opacity: 0.032;
+  --noise-blend: multiply;
+  --downlight: radial-gradient(ellipse 90% 34% at 50% 0%, rgba(255, 255, 255, 0.72), transparent 72%);
+
+  /* 3-face architectural pale matte concrete / gallery gray shelf */
+  --shelf-top-bg: linear-gradient(180deg, #D3D6DD 0%, #F4F5F8 100%);
+  --shelf-top-inset: inset 0 4px 8px rgba(18, 22, 30, 0.12);
+  --shelf-bevel: linear-gradient(90deg, rgba(255,255,255,0.55), rgba(255,255,255,0.98) 50%, rgba(255,255,255,0.55));
+  --shelf-front-bg: linear-gradient(180deg, #ECEEF2 0%, #DDE0E6 100%);
+  --shelf-front-shadow:
+    0 1px 2px rgba(18, 22, 30, 0.18),
+    0 8px 18px -3px rgba(18, 22, 30, 0.14),
+    0 18px 28px -6px rgba(18, 22, 30, 0.10);
+  --shelf-back-shadow: linear-gradient(180deg, rgba(18, 22, 30, 0.10) 0%, rgba(18, 22, 30, 0.0) 34%, rgba(18, 22, 30, 0.06) 100%);
+
+  --shadow-book:
+    0 1px 2px rgba(18, 22, 30, 0.28),
+    0 6px 12px -2px rgba(18, 22, 30, 0.18),
+    0 14px 24px -5px rgba(18, 22, 30, 0.12);
+  --shadow-chrome:
+    0 1px 2px rgba(18, 22, 30, 0.08),
+    0 10px 26px -4px rgba(18, 22, 30, 0.14);
+  --book-ao: radial-gradient(ellipse at center, rgba(18, 22, 30, 0.42) 0%, rgba(18, 22, 30, 0) 76%);
+
+  /* Architectural pale stone slipcase (函) */
+  --case-bg: linear-gradient(160deg, #DFE2E8 0%, #CFD3DC 100%);
+  --case-pocket: linear-gradient(180deg, rgba(18, 22, 30, 0.14) 0%, transparent 45%, rgba(18, 22, 30, 0.10) 100%);
+  --case-lip-bg: linear-gradient(180deg, #F0F2F5 0%, #E5E7EC 100%);
+  --case-peek-1: linear-gradient(160deg, #523B36 0%, #3B2926 100%);
+  --case-peek-2: linear-gradient(160deg, #354150 0%, #242D38 100%);
+
+  --reader-bg: #E2E4E9;
+  --page-paper: #FAFBFD;
+  --page-ink: #181A1F;
+  --page-back-tint: rgba(242, 244, 247, 0.88);
+}
+
+/* ==========================================================================
+   THEME 3 (SECONDARY): WOOD — 静かなマットウッド (Zero Wood Grain, Ultra-Matte)
+   ========================================================================== */
+:root[data-theme="wood"] {
+  color-scheme: dark;
+  --bg-canvas: #15110E;
+  --bg-surface: #1D1814;
+  --bg-elevated: #251F1A;
+  --bg-elevated-2: #302822;
+  --bg-chrome: rgba(25, 20, 17, 0.85);
+  --bg-chrome-solid: #1E1915;
+  --bg-input: #14100D;
+  --bg-outer: #0B0907;
+
+  --text-1: rgba(245, 240, 232, 0.94);
+  --text-2: rgba(235, 224, 210, 0.62);
+  --text-3: rgba(226, 212, 194, 0.42);
+
+  --accent: #C7A672;
+  --accent-ink: #19130C;
+  --accent-soft: rgba(199, 166, 114, 0.16);
+  --status-ok: #72B88C;
+  --status-err: #DC7162;
+
+  --border-subtle: rgba(255, 232, 204, 0.08);
+  --border-med: rgba(255, 232, 204, 0.14);
+  --rim-top: inset 0 1px 0 rgba(255, 232, 204, 0.11);
+  --rim-book: inset 0 1px 0 oklch(1 0 0 / 0.20), inset 0 0 0 1px oklch(1 0 0 / 0.09);
+
+  --noise-opacity: 0.026;
+  --noise-blend: overlay;
+  --downlight: radial-gradient(ellipse 88% 36% at 50% 0%, rgba(255, 224, 186, 0.052), transparent 72%);
+
+  /* Smooth matte walnut shelf — zero busy wood grain lines */
+  --shelf-top-bg: linear-gradient(180deg, #1B1511 0%, #382D25 100%);
+  --shelf-top-inset: inset 0 4px 8px rgba(0, 0, 0, 0.56);
+  --shelf-bevel: linear-gradient(90deg, rgba(255, 232, 204, 0.06), rgba(255, 232, 204, 0.20) 50%, rgba(255, 232, 204, 0.06));
+  --shelf-front-bg: linear-gradient(180deg, #2E241D 0%, #201914 100%);
+  --shelf-front-shadow:
+    0 2px 3px rgba(5, 3, 1, 0.80),
+    0 11px 20px -2px rgba(5, 3, 1, 0.64),
+    0 22px 34px -4px rgba(5, 3, 1, 0.46);
+  --shelf-back-shadow: linear-gradient(180deg, rgba(6, 4, 2, 0.52) 0%, rgba(6, 4, 2, 0.05) 38%, rgba(6, 4, 2, 0.34) 100%);
+
+  --shadow-book:
+    0 1px 2px rgba(6, 4, 2, 0.78),
+    0 6px 12px -2px rgba(6, 4, 2, 0.54),
+    0 16px 28px -6px rgba(6, 4, 2, 0.42);
+  --shadow-chrome:
+    0 1px 2px rgba(6, 4, 2, 0.52),
+    0 12px 28px -4px rgba(6, 4, 2, 0.60);
+  --book-ao: radial-gradient(ellipse at center, rgba(6, 4, 2, 0.74) 0%, rgba(6, 4, 2, 0) 76%);
+
+  /* Matte espresso slipcase (函) */
+  --case-bg: linear-gradient(160deg, #2B221C 0%, #1C1612 100%);
+  --case-pocket: linear-gradient(180deg, rgba(0,0,0,0.34) 0%, transparent 45%, rgba(0,0,0,0.26) 100%);
+  --case-lip-bg: linear-gradient(180deg, #352B23 0%, #251E19 100%);
+  --case-peek-1: linear-gradient(160deg, #472924 0%, #2E1A17 100%);
+  --case-peek-2: linear-gradient(160deg, #26313E 0%, #18202A 100%);
+
+  --reader-bg: #14100D;
+  --page-paper: #F4F0E8;
+  --page-ink: #1C1815;
+  --page-back-tint: rgba(238, 232, 222, 0.88);
+}
+
+/* ==========================================================================
+   BASE RESET & MOBILE-NATIVE APP SHELL
    ========================================================================== */
 *, *::before, *::after {
   box-sizing: border-box;
@@ -241,8 +260,8 @@
 
 html {
   height: 100%;
-  overflow-x: clip;
-  background-color: #09090B;
+  overflow: hidden;
+  background-color: var(--bg-outer);
   font-family: var(--font-sans);
   font-kerning: normal;
   -webkit-font-smoothing: antialiased;
@@ -251,11 +270,12 @@ html {
 
 body {
   margin: 0;
-  min-height: 100dvh;
-  overflow-x: clip;
+  height: 100%;
+  overflow: hidden;
   overscroll-behavior-y: none;
-  background-color: #09090B;
+  background-color: var(--bg-outer);
   color: var(--text-1);
+  font-family: var(--font-sans);
   line-height: 1.45;
   -webkit-user-select: none;
   user-select: none;
@@ -293,40 +313,33 @@ button:focus-visible {
 }
 
 /* ==========================================================================
-   APP SHELL (Full-bleed on iPhone, framed studio stage on desktop > 520px)
+   APP SHELL (Fixed-viewport Flex Shell on iPhone, framed stage on desktop)
    ========================================================================== */
 .app-shell {
   position: relative;
   width: 100%;
-  min-height: 100dvh;
+  height: 100dvh;
   background-color: var(--bg-canvas);
   color: var(--text-1);
+  display: flex;
+  flex-direction: column;
   isolation: isolate;
-  overflow-x: clip;
+  overflow: hidden;
 }
 
-/* Background micro-grain + subtle wood vertical back-panel texture */
+/* Downlight wash + subtle micro-grain */
 .app-shell::before {
   content: "";
-  position: fixed;
+  position: absolute;
   inset: 0;
   pointer-events: none;
   z-index: 0;
   background-image: var(--downlight);
 }
 
-:root[data-theme="wood"] .app-shell::before {
-  background-image:
-    var(--downlight),
-    var(--wood-grain-v);
-  background-size: 100% 100%, 420px 640px;
-  background-blend-mode: normal, soft-light;
-  opacity: 0.92;
-}
-
 .app-shell::after {
   content: "";
-  position: fixed;
+  position: absolute;
   inset: 0;
   pointer-events: none;
   z-index: 1;
@@ -340,43 +353,32 @@ button:focus-visible {
   body {
     display: flex;
     justify-content: center;
-    align-items: flex-start;
-    padding: 20px 16px 32px;
-    background: radial-gradient(circle at 50% 0%, #1B1A1F 0%, #09090B 68%);
+    align-items: center;
+    padding: 20px 16px;
+    background: var(--bg-outer);
   }
   .app-shell {
     max-width: 414px;
-    min-height: min(868px, calc(100dvh - 52px));
+    height: min(868px, calc(100dvh - 40px));
     border-radius: 38px;
     box-shadow:
-      0 0 0 1px oklch(1 0 0 / 0.10),
-      0 28px 80px rgba(0, 0, 0, 0.72);
-    overflow: hidden;
+      0 0 0 1px var(--border-med),
+      0 28px 80px rgba(0, 0, 0, 0.45);
     clip-path: inset(0 round 38px);
   }
-  .app-shell::before,
-  .app-shell::after {
-    position: absolute;
-  }
-}
-
-.view-shelf {
-  position: relative;
-  z-index: 2;
-  padding-bottom: calc(44px + env(safe-area-inset-bottom));
 }
 
 /* ==========================================================================
-   LIBRARY HEADER & PROTOTYPE SWITCHER
+   COMPACT SINGLE-ROW LIBRARY HEADER (Maximum vertical space for bookshelf)
    ========================================================================== */
 .shelf-header {
-  position: sticky;
-  top: 0;
+  position: relative;
   z-index: 20;
-  padding: calc(12px + env(safe-area-inset-top)) var(--page-px) 12px;
+  flex: 0 0 auto;
+  padding: calc(10px + env(safe-area-inset-top)) var(--page-px) 10px;
   background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(24px) saturate(165%);
-  backdrop-filter: blur(24px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  backdrop-filter: blur(22px) saturate(150%);
   border-bottom: 0.5px solid var(--border-subtle);
 }
 
@@ -384,24 +386,24 @@ button:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 44px;
+  min-height: 40px;
   gap: 12px;
 }
 
 .header-title-wrap {
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: baseline;
+  gap: 8px;
 }
 
 .brand-title {
   margin: 0;
-  font-family: var(--font-serif);
-  font-size: 21px;
-  font-weight: 600;
+  font-family: var(--font-sans);
+  font-size: 20px;
+  font-weight: 700;
   line-height: 1.2;
-  letter-spacing: 0.03em;
+  letter-spacing: -0.01em;
   font-feature-settings: "palt" 1;
   color: var(--text-1);
   overflow: hidden;
@@ -410,22 +412,22 @@ button:focus-visible {
 }
 
 .brand-sub {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--text-3);
-  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
 }
 
 .icon-btn {
   width: 44px;
-  height: 44px;
+  height: 40px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -433,25 +435,13 @@ button:focus-visible {
   color: var(--text-1);
 }
 
-.icon-btn-inner {
-  width: 36px;
-  height: 36px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--bg-elevated);
-  border: 0.5px solid var(--border-subtle);
-  box-shadow: var(--rim-top);
-}
-
 .reader-avatar {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 999px;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent);
-  color: var(--accent);
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border-med);
+  color: var(--text-1);
   font-size: 12px;
   font-weight: 600;
   display: inline-flex;
@@ -459,82 +449,16 @@ button:focus-visible {
   justify-content: center;
 }
 
-/* Prototype Controls Bar (Direction A/B/C + Theme Dark/Wood/Paper) */
-.proto-bar {
-  margin-top: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.seg-control {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px;
-  border-radius: 11px;
-  background: var(--bg-input);
-  border: 0.5px solid var(--border-subtle);
-  gap: 2px;
-}
-
-.seg-btn {
-  min-height: 36px;
-  padding: 0 10px;
-  border-radius: 8px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-2);
-  white-space: nowrap;
+/* Main scrolling shelf region */
+.view-shelf {
   position: relative;
-  transition: transform var(--dur-press) var(--ease-press), opacity var(--dur-press) var(--ease-press);
-}
-
-.seg-btn[aria-pressed="true"] {
-  background: var(--bg-elevated-2);
-  color: var(--text-1);
-  font-weight: 600;
-  box-shadow: var(--rim-top), 0 1px 3px rgba(0, 0, 0, 0.25);
-}
-
-.theme-pills {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px;
-  border-radius: 11px;
-  background: var(--bg-input);
-  border: 0.5px solid var(--border-subtle);
-}
-
-.theme-dot-btn {
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  position: relative;
-}
-
-.theme-dot-btn[aria-pressed="true"] {
-  background: var(--bg-elevated-2);
-  box-shadow: var(--rim-top);
-}
-
-.theme-swatch {
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
-  border: 1px solid oklch(1 0 0 / 0.22);
-  display: block;
-}
-.theme-swatch--dark { background: linear-gradient(135deg, #24242C 0%, #0D0D10 100%); }
-.theme-swatch--wood { background: linear-gradient(135deg, #644732 0%, #2B1D13 100%); }
-.theme-swatch--paper { background: linear-gradient(135deg, #FAF7F0 0%, #DDD4C2 100%); border-color: rgba(0,0,0,0.22); }
-
-.theme-dot-btn[aria-pressed="true"] .theme-swatch {
-  box-shadow: 0 0 0 1.5px var(--accent);
+  z-index: 2;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 20px;
 }
 
 /* Folder Breadcrumb (shown when drilled into a folder) */
@@ -542,24 +466,28 @@ button:focus-visible {
   display: none;
   align-items: center;
   gap: 4px;
-  padding: 10px var(--page-px) 2px;
+  padding: 8px var(--page-px) 0;
 }
 .folder-crumb.is-visible {
   display: flex;
 }
 .crumb-back {
   min-height: 44px;
-  padding: 0 12px 0 4px;
+  padding: 0 10px 0 0;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--accent);
 }
+.crumb-sep {
+  font-size: 12px;
+  color: var(--text-3);
+}
 .crumb-title {
-  font-family: var(--font-serif);
-  font-size: 15px;
+  font-family: var(--font-sans);
+  font-size: 14px;
   font-weight: 600;
   color: var(--text-1);
   overflow: hidden;
@@ -568,25 +496,25 @@ button:focus-visible {
 }
 
 /* ==========================================================================
-   CONTINUE READING HERO (Top of Library)
+   CONTINUE READING HERO (Compact & Quiet)
    ========================================================================== */
 .hero-section {
-  padding: 18px var(--page-px) 10px;
+  padding: 14px var(--page-px) 6px;
 }
 
 .section-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin: 0 0 12px;
+  margin: 0 0 10px;
 }
 
 .section-title {
   margin: 0;
-  font-family: var(--font-serif);
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
   font-feature-settings: "palt" 1;
   color: var(--text-1);
 }
@@ -601,34 +529,34 @@ button:focus-visible {
   width: 100%;
   text-align: left;
   display: grid;
-  grid-template-columns: 82px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 14px;
   align-items: center;
-  padding: 14px;
-  border-radius: 16px;
+  padding: 12px;
+  border-radius: 14px;
   background: var(--bg-elevated);
   border: 0.5px solid var(--border-subtle);
-  box-shadow: var(--rim-top), 0 12px 26px -8px rgba(0, 0, 0, 0.36);
+  box-shadow: var(--rim-top), 0 8px 20px -8px rgba(0, 0, 0, 0.24);
 }
 
 .hero-info {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .hero-kicker {
   font-size: 11px;
-  font-weight: 500;
-  color: var(--accent);
+  font-weight: 600;
+  color: var(--text-3);
 }
 
 .hero-book-title {
   margin: 0;
-  font-family: var(--font-serif);
-  font-size: 15px;
-  font-weight: 600;
+  font-family: var(--font-sans);
+  font-size: 14.5px;
+  font-weight: 700;
   line-height: 1.38;
   line-break: strict;
   color: var(--text-1);
@@ -648,7 +576,7 @@ button:focus-visible {
 }
 
 .hero-progress-row {
-  margin-top: 4px;
+  margin-top: 3px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -689,7 +617,7 @@ button:focus-visible {
 }
 
 .book-obj[data-binding="ltr"] {
-  border-radius: 1.5px 4px 4px 1.5px; /* Left-bound (Serre etc.): spine on left */
+  border-radius: 1.5px 4px 4px 1.5px; /* Left-bound: spine on left */
 }
 
 /* Ambient occlusion contact ellipse right under the bottom edge */
@@ -701,7 +629,7 @@ button:focus-visible {
   bottom: -2px;
   height: 5px;
   border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0) 76%);
+  background: var(--book-ao);
   pointer-events: none;
   z-index: 0;
 }
@@ -724,7 +652,7 @@ button:focus-visible {
   object-fit: cover;
 }
 
-/* Specular rim & pure white/black outline (never muddy gray) */
+/* Specular rim & pure white/black outline */
 .book-rim {
   position: absolute;
   inset: 0;
@@ -770,7 +698,7 @@ button:focus-visible {
     #CFC6B7 0.8px,
     #CFC6B7 1.6px
   );
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.4), -1px 0 2px rgba(0,0,0,0.35);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.4), -1px 0 2px rgba(0,0,0,0.28);
   pointer-events: none;
 }
 
@@ -778,7 +706,7 @@ button:focus-visible {
   left: auto;
   right: -2.5px;
   border-radius: 0 1px 1px 0;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.4), 1px 0 2px rgba(0,0,0,0.35);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.4), 1px 0 2px rgba(0,0,0,0.28);
 }
 
 /* Subtle bottom progress hairline inside cover */
@@ -799,8 +727,11 @@ button:focus-visible {
   height: 100%;
   background: var(--accent);
 }
+:root[data-theme="gray"] .book-prog-bar > span {
+  background: #F7F8FA;
+}
 
-/* --- 8-COLOR CLOTHBOUND FALLBACK (Un-generated covers) --- */
+/* --- 8-COLOR CLOTHBOUND FALLBACK (Un-generated covers, Sans-serif UI text) --- */
 .cloth-cover {
   position: relative;
   width: 100%;
@@ -810,31 +741,29 @@ button:focus-visible {
   flex-direction: column;
   justify-content: space-between;
   background-color: var(--cloth-color, #471E23);
-  color: rgba(244, 234, 212, 0.92);
+  color: rgba(244, 240, 234, 0.94);
   overflow: hidden;
 }
 
-/* Linen weave SVG texture */
 .cloth-cover::before {
   content: "";
   position: absolute;
   inset: 0;
   pointer-events: none;
-  opacity: 0.14;
+  opacity: 0.12;
   background-image:
-    repeating-linear-gradient(0deg, rgba(255,255,255,0.18) 0 1px, transparent 1px 3px),
-    repeating-linear-gradient(90deg, rgba(0,0,0,0.22) 0 1px, transparent 1px 3px);
+    repeating-linear-gradient(0deg, rgba(255,255,255,0.16) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(90deg, rgba(0,0,0,0.20) 0 1px, transparent 1px 3px);
 }
 
-/* Subtle diagonal sheen shimmer while generating */
 .cloth-cover::after {
   content: "";
   position: absolute;
   inset: -20%;
   pointer-events: none;
-  background: linear-gradient(115deg, transparent 42%, rgba(255, 240, 210, 0.08) 50%, transparent 58%);
+  background: linear-gradient(115deg, transparent 42%, rgba(255, 255, 255, 0.08) 50%, transparent 58%);
   transform: translateX(-100%);
-  animation: clothSheen 3.6s ease-in-out infinite;
+  animation: clothSheen 3.8s ease-in-out infinite;
 }
 
 @keyframes clothSheen {
@@ -845,7 +774,7 @@ button:focus-visible {
 .cloth-foil-frame {
   position: absolute;
   inset: 7px;
-  border: 0.75px solid rgba(216, 186, 130, 0.36);
+  border: 0.75px solid rgba(255, 255, 255, 0.22);
   border-radius: 1px;
   pointer-events: none;
 }
@@ -855,13 +784,13 @@ button:focus-visible {
   z-index: 1;
   margin-top: 8px;
   padding: 0 3px;
-  font-family: var(--font-serif);
+  font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 600;
   line-height: 1.42;
   line-break: strict;
-  color: rgba(247, 238, 219, 0.92);
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.45);
+  color: rgba(248, 248, 250, 0.94);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
   display: -webkit-box;
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
@@ -874,12 +803,12 @@ button:focus-visible {
   align-self: center;
   width: 18px;
   height: 1px;
-  background: rgba(216, 186, 130, 0.45);
+  background: rgba(255, 255, 255, 0.35);
   margin-bottom: 4px;
 }
 
 /* ==========================================================================
-   SLIPCASE FOLDER (函: Last-Read Cover as Hero + Stacked Peek + Count)
+   SLIPCASE FOLDER (函: Preserved & Refined across Dark / Gray / Matte Wood)
    ========================================================================== */
 .folder-section {
   padding: 14px var(--page-px) 4px;
@@ -895,7 +824,7 @@ button:focus-visible {
   text-align: left;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
 }
 
@@ -912,12 +841,11 @@ button:focus-visible {
   align-items: flex-end;
 }
 
-/* Case inner dark pocket */
 .slipcase-box::before {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(0,0,0,0.34) 0%, transparent 45%, rgba(0,0,0,0.28) 100%);
+  background: var(--case-pocket);
   pointer-events: none;
 }
 
@@ -926,28 +854,28 @@ button:focus-visible {
   position: absolute;
   bottom: 0;
   border-radius: 2px 2px 0 0;
-  box-shadow: -2px 0 8px rgba(0, 0, 0, 0.50);
+  box-shadow: -2px 0 8px rgba(0, 0, 0, 0.36);
 }
 
 .slip-peek-2 {
   right: 12px;
   width: 50px;
   height: 82px;
-  background: linear-gradient(160deg, #273342 0%, #19222C 100%);
+  background: var(--case-peek-2);
   border-top: 1px solid oklch(1 0 0 / 0.16);
-  border-right: 2px solid rgba(232, 224, 210, 0.45);
+  border-right: 2px solid rgba(235, 232, 224, 0.45);
 }
 
 .slip-peek-1 {
   right: 26px;
   width: 56px;
   height: 92px;
-  background: linear-gradient(160deg, #4B2823 0%, #311916 100%);
+  background: var(--case-peek-1);
   border-top: 1px solid oklch(1 0 0 / 0.18);
-  border-right: 2px solid rgba(235, 227, 214, 0.55);
+  border-right: 2px solid rgba(238, 235, 228, 0.55);
 }
 
-/* Hero cover: Last-read book prominently featured (Kaneko approved!) */
+/* Hero cover: Last-read book prominently featured */
 .slip-hero-cover {
   position: relative;
   z-index: 2;
@@ -956,7 +884,7 @@ button:focus-visible {
   border-radius: 3px 1.5px 0 0;
   overflow: hidden;
   box-shadow:
-    4px 0 12px rgba(0, 0, 0, 0.58),
+    4px 0 12px rgba(0, 0, 0, 0.44),
     inset 0 1px 0 oklch(1 0 0 / 0.25);
 }
 
@@ -967,7 +895,7 @@ button:focus-visible {
   object-fit: cover;
 }
 
-/* Front lip of the slipcase (thumb notch cutout feel) */
+/* Front lip of the slipcase */
 .slipcase-lip {
   position: absolute;
   left: 0;
@@ -975,9 +903,8 @@ button:focus-visible {
   bottom: 0;
   height: 22px;
   z-index: 3;
-  background: linear-gradient(180deg, var(--case-lip) 0%, transparent 100%);
-  background-color: var(--bg-elevated);
-  opacity: 0.92;
+  background: var(--case-lip-bg);
+  opacity: 0.94;
   border-top: 0.5px solid var(--border-med);
   display: flex;
   align-items: center;
@@ -1018,10 +945,10 @@ button:focus-visible {
 }
 
 /* ==========================================================================
-   BOOKSHELF ROWS & 3-FACE ARCHITECTURAL SHELF PLANK (Direction A Default)
+   BOOKSHELF ROWS & 3-FACE ARCHITECTURAL SHELF PLANK (Preserved!)
    ========================================================================== */
 .shelves-wrap {
-  margin-top: 22px;
+  margin-top: 20px;
 }
 
 .shelves-wrap .section-head {
@@ -1037,7 +964,6 @@ button:focus-visible {
   margin-bottom: 12px;
 }
 
-/* Back shadow cavity per shelf tier */
 .shelf-cavity {
   position: relative;
   padding: 14px var(--page-px) 0;
@@ -1069,7 +995,7 @@ button:focus-visible {
   text-align: left;
 }
 
-/* 3-Face Architectural Shelf Plank */
+/* 3-Face Architectural Shelf Plank (Zero busy wood grain) */
 .shelf-plank {
   position: relative;
   z-index: 2;
@@ -1081,20 +1007,9 @@ button:focus-visible {
   height: 16px;
   margin: 0 6px;
   background-image: var(--shelf-top-bg);
-  box-shadow: inset 0 4px 8px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shelf-top-inset);
   clip-path: polygon(2% 0%, 98% 0%, 100% 100%, 0% 100%);
   position: relative;
-}
-
-:root[data-theme="wood"] .shelf-plank-top::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background-image: var(--wood-grain-h);
-  background-size: 460px 100%;
-  background-position: var(--grain-offset, 0%) 50%;
-  opacity: 0.34;
-  mix-blend-mode: soft-light;
 }
 
 .shelf-plank-bevel {
@@ -1113,25 +1028,6 @@ button:focus-visible {
   overflow: hidden;
 }
 
-:root[data-theme="wood"] .shelf-plank-front::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background-image: var(--wood-grain-h);
-  background-size: 520px 140%;
-  background-position: var(--grain-offset, 0%) 30%;
-  transform: scaleX(var(--grain-flip, 1));
-  opacity: 0.42;
-  mix-blend-mode: soft-light;
-}
-
-/* Pseudo-random wood grain shift across 5 shelf tiers (prevents tiled wallpaper tell) */
-.shelf-row:nth-child(5n+1) { --grain-offset: 4%;  --grain-flip: 1; }
-.shelf-row:nth-child(5n+2) { --grain-offset: 31%; --grain-flip: -1; }
-.shelf-row:nth-child(5n+3) { --grain-offset: 63%; --grain-flip: 1; }
-.shelf-row:nth-child(5n+4) { --grain-offset: 82%; --grain-flip: -1; }
-.shelf-row:nth-child(5n+5) { --grain-offset: 47%; --grain-flip: 1; }
-
 /* Titles quietly below the shelf plank */
 .shelf-captions {
   display: grid;
@@ -1148,10 +1044,12 @@ button:focus-visible {
 
 .book-caption-title {
   margin: 0;
+  font-family: var(--font-sans);
   font-size: 11.5px;
   font-weight: 500;
-  line-height: 1.36;
+  line-height: 1.38;
   line-break: strict;
+  overflow-wrap: anywhere;
   color: var(--text-1);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1166,198 +1064,61 @@ button:focus-visible {
   color: var(--text-3);
 }
 
-/* Cover generation demo strip (shows crossfade from clothbound to real cover) */
-.demo-action-strip {
-  padding: 8px var(--page-px) 0;
-  display: flex;
-  justify-content: flex-end;
-}
-
-.subtle-chip-btn {
-  min-height: 44px;
-  padding: 0 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-2);
-}
-.subtle-chip-btn > span {
-  padding: 6px 11px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  border: 0.5px solid var(--border-subtle);
-}
-
 /* ==========================================================================
-   DIRECTION B: APPLE BOOKS PURE MINIMAL (Library variation)
+   BOTTOM MENU TABBAR (Contains Settings -> Theme & Display Sheet)
    ========================================================================== */
-:root[data-direction="b"] .brand-title {
-  font-family: var(--font-sans);
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  font-feature-settings: normal;
-}
-
-:root[data-direction="b"] .section-title {
-  font-family: var(--font-sans);
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  font-feature-settings: normal;
-}
-
-:root[data-direction="b"] .hero-section {
-  padding-top: 14px;
-  padding-bottom: 4px;
-}
-
-:root[data-direction="b"] .hero-card {
-  grid-template-columns: 64px minmax(0, 1fr);
-  padding: 12px;
-  border-radius: 16px;
+.bottom-tabbar {
+  position: relative;
+  z-index: 20;
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 6px 6px calc(8px + env(safe-area-inset-bottom));
   background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border-top: 0.5px solid var(--border-subtle);
 }
 
-:root[data-direction="b"] .folder-rail {
+.tab-btn {
+  min-height: 46px;
   display: flex;
-  overflow-x: auto;
-  gap: 10px;
-  padding-bottom: 4px;
-  scrollbar-width: none;
-}
-:root[data-direction="b"] .folder-rail::-webkit-scrollbar { display: none; }
-
-:root[data-direction="b"] .slipcase-btn {
-  flex: 0 0 144px;
-}
-
-:root[data-direction="b"] .slipcase-box {
-  height: 86px;
-  padding: 8px 8px 0 10px;
-  border-radius: 12px;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.20);
-}
-:root[data-direction="b"] .slip-hero-cover {
-  width: 58px;
-  height: 76px;
-}
-:root[data-direction="b"] .slip-peek-1 { height: 68px; width: 42px; right: 20px; }
-:root[data-direction="b"] .slip-peek-2 { height: 60px; width: 38px; right: 10px; }
-
-:root[data-direction="b"] .shelf-cavity {
-  background-image: none;
-  padding-top: 4px;
-}
-
-:root[data-direction="b"] .shelf-plank {
-  margin-top: 12px;
-}
-:root[data-direction="b"] .shelf-plank-top,
-:root[data-direction="b"] .shelf-plank-front {
-  display: none;
-}
-:root[data-direction="b"] .shelf-plank-bevel {
-  height: 0.5px;
-  margin: 0 var(--page-px);
-  background: var(--border-subtle);
-}
-
-:root[data-direction="b"] .shelf-row {
-  margin-bottom: 26px;
-}
-
-:root[data-direction="b"] .slipcase-box {
-  border-radius: 14px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
-}
-
-/* ==========================================================================
-   DIRECTION C: GALLERY CURATED EXHIBITION (Library variation)
-   ========================================================================== */
-:root[data-direction="c"] .brand-title {
-  font-family: var(--font-serif);
-  font-size: 24px;
-  font-weight: 500;
-  letter-spacing: 0.06em;
-}
-
-:root[data-direction="c"] .hero-card {
-  grid-template-columns: 1fr;
-  justify-items: center;
-  text-align: center;
-  padding: 24px 20px 20px;
-  gap: 16px;
-  border-radius: 14px;
-  background:
-    radial-gradient(ellipse 80% 55% at 50% 10%, rgba(255, 232, 196, 0.09), transparent 72%),
-    linear-gradient(180deg, var(--bg-elevated) 0%, var(--bg-surface) 100%);
-}
-:root[data-direction="c"] .hero-card .book-obj {
-  width: 118px;
-}
-:root[data-direction="c"] .hero-info {
+  flex-direction: column;
   align-items: center;
-  width: 100%;
-}
-:root[data-direction="c"] .hero-progress-row {
-  width: 78%;
-}
-:root[data-direction="c"] .folder-section {
-  padding-top: 10px;
-}
-:root[data-direction="c"] .folder-rail {
-  display: flex;
-  overflow-x: auto;
-  gap: 14px;
-  scrollbar-width: none;
-}
-:root[data-direction="c"] .folder-rail::-webkit-scrollbar { display: none; }
-:root[data-direction="c"] .slipcase-btn {
-  flex: 0 0 176px;
+  justify-content: center;
+  gap: 3px;
+  border-radius: 10px;
+  color: var(--text-3);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  position: relative;
 }
 
-:root[data-direction="c"] .books-grid,
-:root[data-direction="c"] .shelf-captions {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px;
+.tab-btn svg {
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-:root[data-direction="c"] .shelf-cavity {
-  padding: 22px 26px 0;
-  background-image: radial-gradient(ellipse 75% 65% at 50% 10%, rgba(255, 240, 210, 0.07), transparent 75%);
+.tab-btn[aria-current="page"] {
+  color: var(--text-1);
+  font-weight: 600;
 }
 
-:root[data-direction="c"] .shelf-captions {
-  padding: 12px 26px 0;
-}
-
-:root[data-direction="c"] .shelf-plank {
-  margin-top: 0;
-}
-:root[data-direction="c"] .shelf-plank-top {
-  height: 6px;
-  margin: 0 26px;
-  clip-path: none;
-  opacity: 0.55;
-}
-:root[data-direction="c"] .shelf-plank-front {
+.tab-ind {
+  width: 4px;
   height: 4px;
-  margin: 0 26px;
+  border-radius: 99px;
+  background: transparent;
 }
 
-:root[data-direction="c"] .book-caption-title {
-  font-family: var(--font-serif);
-  font-size: 13px;
-}
-
-:root[data-direction="c"] .shelf-row {
-  margin-bottom: 46px;
+.tab-btn[aria-current="page"] .tab-ind {
+  background: var(--accent);
 }
 
 /* ==========================================================================
@@ -1454,8 +1215,8 @@ button:focus-visible {
   align-items: center;
   justify-content: center;
   background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
   border: 0.5px solid var(--border-med);
   box-shadow: var(--rim-top), var(--shadow-chrome);
   color: var(--text-1);
@@ -1468,8 +1229,8 @@ button:focus-visible {
   padding: 0 14px;
   border-radius: 999px;
   background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
   border: 0.5px solid var(--border-med);
   box-shadow: var(--rim-top), var(--shadow-chrome);
   display: flex;
@@ -1511,7 +1272,7 @@ button:focus-visible {
   100% { transform: scale(1); }
 }
 
-/* More popover menu (quiet anchored pill) */
+/* More popover menu */
 .more-popover {
   position: absolute;
   top: calc(62px + env(safe-area-inset-top));
@@ -1578,14 +1339,14 @@ button:focus-visible {
   pointer-events: none;
 }
 
-/* Return-to-previous-page pill (appears after big scrubber jump) */
+/* Return-to-previous-page pill */
 .jump-return-pill {
   min-height: 34px;
   padding: 0 14px;
   border-radius: 999px;
   background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  backdrop-filter: blur(22px) saturate(160%);
   border: 0.5px solid var(--border-med);
   box-shadow: var(--rim-top), var(--shadow-chrome);
   font-size: 12px;
@@ -1652,8 +1413,8 @@ button:focus-visible {
   padding: 0 5px;
   border-radius: var(--r-capsule);
   background: var(--bg-chrome);
-  -webkit-backdrop-filter: blur(26px) saturate(180%);
-  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  backdrop-filter: blur(26px) saturate(160%);
   border: 0.5px solid var(--border-med);
   box-shadow: var(--rim-top), var(--shadow-chrome);
   display: flex;
@@ -1670,6 +1431,13 @@ button:focus-visible {
   justify-content: center;
   color: var(--text-1);
   flex-shrink: 0;
+}
+
+.capsule-aa {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
 }
 
 .scrubber-zone {
@@ -1711,13 +1479,12 @@ button:focus-visible {
   height: 14px;
   border-radius: 999px;
   background: var(--text-1);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   transform: translate(-50%, -50%);
 }
 
 /* ==========================================================================
    NATIVE <dialog> BOTTOM SHEETS (Concentric Radii 24 -> 12 -> 8 + 1:1 Drag Close)
-   Per modern-web-guidance: dialog:modal + dialog::backdrop scroll containment
    ========================================================================== */
 dialog.sheet-dialog {
   position: fixed;
@@ -1734,7 +1501,7 @@ dialog.sheet-dialog {
 }
 
 dialog.sheet-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.46);
+  background: rgba(0, 0, 0, 0.44);
   -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   overflow: hidden;
@@ -1752,7 +1519,7 @@ dialog.sheet-dialog.is-shown::backdrop {
   border-radius: var(--r-sheet) var(--r-sheet) 0 0;
   background: var(--bg-chrome-solid);
   border-top: 0.5px solid var(--border-med);
-  box-shadow: var(--rim-top), 0 -16px 44px rgba(0, 0, 0, 0.48);
+  box-shadow: var(--rim-top), 0 -16px 44px rgba(0, 0, 0, 0.36);
   padding: 8px 12px calc(16px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
@@ -1796,8 +1563,9 @@ dialog.sheet-dialog.is-shown .sheet-panel {
 
 .sheet-title {
   margin: 0;
+  font-family: var(--font-sans);
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text-1);
 }
 
@@ -1821,7 +1589,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   justify-content: center;
 }
 
-/* --- SHEET A: NAVIGATION (68% / 90% detent, 3-col thumbnails) --- */
+/* --- SHEET A: NAVIGATION (68% / 88% detent, 3-col thumbnails) --- */
 .sheet-panel--nav {
   height: 68dvh;
   max-height: 740px;
@@ -1835,7 +1603,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   padding: 4px;
-  border-radius: var(--r-group); /* 12px concentric inside 24px - 12px */
+  border-radius: var(--r-group);
   background: var(--bg-input);
   border: 0.5px solid var(--border-subtle);
   margin-bottom: 12px;
@@ -1843,7 +1611,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
 
 .nav-seg-btn {
   min-height: 36px;
-  border-radius: var(--r-pill); /* 8px concentric inside 12px - 4px */
+  border-radius: var(--r-pill);
   font-size: 12.5px;
   font-weight: 500;
   color: var(--text-2);
@@ -1853,7 +1621,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   background: var(--bg-elevated-2);
   color: var(--text-1);
   font-weight: 600;
-  box-shadow: var(--rim-top), 0 1px 3px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--rim-top), 0 1px 3px rgba(0, 0, 0, 0.16);
 }
 
 .sheet-scroll {
@@ -1885,13 +1653,13 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   overflow: hidden;
   background: var(--page-paper);
   border: 1.5px solid transparent;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
   position: relative;
 }
 
 .thumb-card.is-current .thumb-frame {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft), 0 4px 12px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 0 0 2px var(--accent-soft), 0 4px 12px rgba(0, 0, 0, 0.28);
 }
 
 .thumb-frame canvas {
@@ -1914,10 +1682,10 @@ dialog.sheet-dialog.is-shown .sheet-panel {
 }
 .thumb-card.is-current .thumb-num {
   color: var(--accent);
-  font-weight: 600;
+  font-weight: 700;
 }
 
-/* Bookmarks & TOC lists */
+/* Bookmarks & TOC & Action lists */
 .list-group {
   border-radius: var(--r-group);
   background: var(--bg-elevated);
@@ -1963,9 +1731,9 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   white-space: nowrap;
 }
 
-/* --- SHEET B: DISPLAY SETTINGS (Half-sheet, Concentric 24 -> 12 -> 8) --- */
+/* --- SHEET B: DISPLAY & THEME SETTINGS (Concentric 24 -> 12 -> 8) --- */
 .sheet-panel--settings {
-  max-height: 76dvh;
+  max-height: 82dvh;
 }
 
 .settings-stack {
@@ -1976,7 +1744,15 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   overscroll-behavior: contain;
 }
 
-/* 3 Theme Visual Tiles */
+.sheet-section-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  padding: 0 4px;
+  margin-bottom: -4px;
+}
+
+/* Theme Visual Tiles: Lead 2 (黒基調 / 白灰基調) + Secondary Matte Wood */
 .theme-tile-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1984,29 +1760,29 @@ dialog.sheet-dialog.is-shown .sheet-panel {
 }
 
 .theme-tile {
-  height: 74px;
-  border-radius: var(--r-group); /* 12px */
-  padding: 10px;
+  height: 76px;
+  border-radius: var(--r-group);
+  padding: 10px 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 5px;
   border: 1.5px solid var(--border-subtle);
   position: relative;
 }
 
 .theme-tile--dark {
-  background: linear-gradient(160deg, #1E1E24 0%, #101014 100%);
-  color: #F4F1EA;
+  background: linear-gradient(160deg, #1A1A1F 0%, #0A0A0C 100%);
+  color: #F4F4F6;
+}
+.theme-tile--gray {
+  background: linear-gradient(160deg, #F6F7F9 0%, #DFE2E8 100%);
+  color: #16181D;
 }
 .theme-tile--wood {
-  background: linear-gradient(160deg, #3D2B1E 0%, #1B120C 100%);
-  color: #F4ECE0;
-}
-.theme-tile--paper {
-  background: linear-gradient(160deg, #FAF7F0 0%, #E7E0D2 100%);
-  color: #1D1A17;
+  background: linear-gradient(160deg, #2C241E 0%, #16110E 100%);
+  color: #F2EBE0;
 }
 
 .theme-tile[aria-pressed="true"] {
@@ -2014,23 +1790,65 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
-.theme-tile-aa {
-  font-family: var(--font-serif);
-  font-size: 20px;
+.theme-tile-swatch {
+  width: 34px;
+  height: 16px;
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+  border: 0.5px solid rgba(128, 128, 128, 0.25);
+}
+
+.theme-tile--dark .theme-tile-swatch {
+  background: #0F0F12;
+}
+.theme-tile--dark .theme-tile-swatch::after {
+  content: "";
+  height: 5px;
+  background: linear-gradient(180deg, #2A2C34 0%, #17181D 100%);
+  border-top: 1px solid rgba(255,255,255,0.22);
+}
+
+.theme-tile--gray .theme-tile-swatch {
+  background: #E8E9EC;
+}
+.theme-tile--gray .theme-tile-swatch::after {
+  content: "";
+  height: 5px;
+  background: linear-gradient(180deg, #F4F5F8 0%, #D9DCE3 100%);
+  border-top: 1px solid #FFFFFF;
+}
+
+.theme-tile--wood .theme-tile-swatch {
+  background: #171310;
+}
+.theme-tile--wood .theme-tile-swatch::after {
+  content: "";
+  height: 5px;
+  background: linear-gradient(180deg, #3A2F27 0%, #241C17 100%);
+  border-top: 1px solid rgba(255, 232, 204, 0.22);
+}
+
+.theme-tile-label {
+  font-family: var(--font-sans);
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.1;
 }
 
-.theme-tile-label {
-  font-size: 11px;
+.theme-tile-sub {
+  font-size: 9.5px;
   font-weight: 500;
-  opacity: 0.78;
+  opacity: 0.62;
+  line-height: 1;
 }
 
 /* Modular 2-column reading controls */
 .settings-group-card {
   padding: 10px;
-  border-radius: var(--r-group); /* 12px */
+  border-radius: var(--r-group);
   background: var(--bg-elevated);
   border: 0.5px solid var(--border-subtle);
   display: flex;
@@ -2055,7 +1873,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
 .mini-seg {
   display: inline-flex;
   padding: 4px;
-  border-radius: var(--r-group); /* 12px -> inner 8px */
+  border-radius: var(--r-group);
   background: var(--bg-input);
   border: 0.5px solid var(--border-subtle);
   gap: 2px;
@@ -2064,7 +1882,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
 .mini-seg-btn {
   min-height: 36px;
   padding: 0 12px;
-  border-radius: var(--r-pill); /* 8px */
+  border-radius: var(--r-pill);
   font-size: 12px;
   font-weight: 500;
   color: var(--text-2);
@@ -2074,7 +1892,15 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   background: var(--bg-elevated-2);
   color: var(--text-1);
   font-weight: 600;
-  box-shadow: var(--rim-top), 0 1px 3px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--rim-top), 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+
+/* Context visibility: reader-only vs shelf-only sections inside settings sheet */
+.sheet-panel--settings[data-context="shelf"] .reader-only-section {
+  display: none;
+}
+.sheet-panel--settings[data-context="reader"] .shelf-only-section {
+  display: none;
 }
 
 /* Offline progress ring */
@@ -2094,7 +1920,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: calc(80px + env(safe-area-inset-bottom));
+  bottom: calc(82px + env(safe-area-inset-bottom));
   z-index: 90;
   padding: 9px 16px;
   border-radius: 999px;
@@ -2129,53 +1955,30 @@ dialog.sheet-dialog.is-shown .sheet-panel {
 <body>
 <div class="app-shell" id="app-shell">
 
-  <!-- ==================== LIBRARY VIEW ==================== -->
+  <!-- ==================== COMPACT HEADER (No switcher strip!) ==================== -->
+  <header class="shelf-header">
+    <div class="header-top">
+      <div class="header-title-wrap">
+        <h1 class="brand-title" id="header-title">書庫</h1>
+        <span class="brand-sub tabular" id="header-sub">4フォルダ · 47冊</span>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="icon-btn pressable" id="btn-reader-switch" aria-label="読み手切替">
+          <span class="reader-avatar" id="reader-avatar">K</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================== LIBRARY SCROLL AREA ==================== -->
   <main class="view-shelf" id="view-shelf">
-    <header class="shelf-header">
-      <div class="header-top">
-        <div class="header-title-wrap">
-          <h1 class="brand-title" id="header-title">書斎の本棚</h1>
-          <span class="brand-sub tabular" id="header-sub">4フォルダ / 蔵書 47冊</span>
-        </div>
-        <div class="header-actions">
-          <button type="button" class="icon-btn pressable" id="btn-search-demo" aria-label="蔵書を検索">
-            <span class="icon-btn-inner">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-            </span>
-          </button>
-          <button type="button" class="icon-btn pressable" id="btn-reader-switch" aria-label="読み手切替">
-            <span class="reader-avatar" id="reader-avatar">K</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Prototype Direction & Theme Switcher (Separate UIs as requested) -->
-      <div class="proto-bar" aria-label="モック切替コントロール">
-        <div class="seg-control" role="group" aria-label="デザイン方向">
-          <button type="button" class="seg-btn pressable" data-dir="a" aria-pressed="true">A 書斎</button>
-          <button type="button" class="seg-btn pressable" data-dir="b" aria-pressed="false">B 純化</button>
-          <button type="button" class="seg-btn pressable" data-dir="c" aria-pressed="false">C 展示</button>
-        </div>
-        <div class="theme-pills" role="group" aria-label="テーマ切替">
-          <button type="button" class="theme-dot-btn pressable" data-theme-pick="dark" aria-pressed="false" aria-label="ダークテーマ">
-            <span class="theme-swatch theme-swatch--dark"></span>
-          </button>
-          <button type="button" class="theme-dot-btn pressable" data-theme-pick="wood" aria-pressed="true" aria-label="ウッドテーマ">
-            <span class="theme-swatch theme-swatch--wood"></span>
-          </button>
-          <button type="button" class="theme-dot-btn pressable" data-theme-pick="paper" aria-pressed="false" aria-label="ペーパーテーマ">
-            <span class="theme-swatch theme-swatch--paper"></span>
-          </button>
-        </div>
-      </div>
-    </header>
-
     <!-- Breadcrumb when viewing inside a folder -->
     <div class="folder-crumb" id="folder-crumb">
       <button type="button" class="crumb-back pressable" id="btn-crumb-back">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
         <span>本棚</span>
       </button>
+      <span class="crumb-sep" aria-hidden="true">/</span>
       <span class="crumb-title" id="crumb-title"></span>
     </div>
 
@@ -2204,29 +2007,53 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       </button>
     </section>
 
-    <!-- Folders (Slipcase Presentation) -->
+    <!-- Folders (Slipcase Presentation: 函) -->
     <section class="folder-section" id="folder-section">
       <div class="section-head">
-        <h2 class="section-title">フォルダ（函）</h2>
+        <h2 class="section-title">フォルダ</h2>
         <span class="section-meta tabular">4件</span>
       </div>
       <div class="folder-rail" id="folder-rail"></div>
     </section>
 
-    <!-- Bookshelves (3-Face Planks + Bottom-aligned Physical Covers) -->
+    <!-- Bookshelves (3-Face Architectural Planks + Grounded Physical Covers) -->
     <section class="shelves-wrap" id="shelves-wrap">
       <div class="section-head">
         <h2 class="section-title" id="shelf-section-title">蔵書棚</h2>
         <span class="section-meta tabular" id="shelf-section-meta">9冊</span>
       </div>
       <div id="shelves-container"></div>
-      <div class="demo-action-strip" id="demo-action-strip">
-        <button type="button" class="subtle-chip-btn pressable" id="btn-toggle-cloth">
-          <span id="cloth-toggle-label">未生成4冊を実表紙へ読込デモ</span>
-        </button>
-      </div>
     </section>
   </main>
+
+  <!-- ==================== BOTTOM MENU (Theme & Settings live here) ==================== -->
+  <nav class="bottom-tabbar" id="bottom-tabbar" aria-label="メインメニュー">
+    <button type="button" class="tab-btn pressable" data-tab="shelf" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5V5.5"/><path d="M8 7h8"/></svg>
+      <span>本棚</span>
+      <span class="tab-ind" aria-hidden="true"></span>
+    </button>
+    <button type="button" class="tab-btn pressable" data-tab="history">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+      <span>履歴</span>
+      <span class="tab-ind" aria-hidden="true"></span>
+    </button>
+    <button type="button" class="tab-btn pressable" data-tab="bookmarks">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h10V21l-5-3.6L7 21z"/></svg>
+      <span>しおり</span>
+      <span class="tab-ind" aria-hidden="true"></span>
+    </button>
+    <button type="button" class="tab-btn pressable" data-tab="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <span>検索</span>
+      <span class="tab-ind" aria-hidden="true"></span>
+    </button>
+    <button type="button" class="tab-btn pressable" data-tab="settings" id="tab-settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3M6 6l2.1 2.1M15.9 15.9L18 18M18 6l-2.1 2.1M8.1 15.9L6 18"/></svg>
+      <span>設定</span>
+      <span class="tab-ind" aria-hidden="true"></span>
+    </button>
+  </nav>
 
   <!-- ==================== READER OVERLAY ==================== -->
   <section class="reader-overlay" id="reader-overlay" aria-label="リーダー" aria-hidden="true">
@@ -2301,7 +2128,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
         </div>
 
         <button type="button" class="capsule-btn pressable" id="btn-open-settings" aria-label="表示設定">
-          <span style="font-family: var(--font-serif); font-size: 16px; font-weight: 600; letter-spacing: -0.02em;">Aa</span>
+          <span class="capsule-aa">Aa</span>
         </button>
       </div>
     </footer>
@@ -2332,14 +2159,14 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     </div>
   </dialog>
 
-  <!-- ==================== SHEET B: DISPLAY SETTINGS (<dialog>) ==================== -->
-  <dialog class="sheet-dialog" id="sheet-settings" aria-label="表示設定">
-    <div class="sheet-panel sheet-panel--settings" id="sheet-settings-panel">
+  <!-- ==================== SHEET B: SETTINGS & THEME (<dialog>) ==================== -->
+  <dialog class="sheet-dialog" id="sheet-settings" aria-label="設定">
+    <div class="sheet-panel sheet-panel--settings" id="sheet-settings-panel" data-context="shelf">
       <div class="sheet-drag-handle" data-drag-sheet="sheet-settings">
         <span class="grabber"></span>
       </div>
       <div class="sheet-header">
-        <h2 class="sheet-title">表示と本の操作</h2>
+        <h2 class="sheet-title" id="settings-sheet-title">設定</h2>
         <button type="button" class="sheet-close-btn pressable" data-close-sheet="sheet-settings" aria-label="閉じる">
           <span class="sheet-close-circle">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -2348,23 +2175,28 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       </div>
 
       <div class="settings-stack">
-        <!-- 1. Theme 3 Visual Tiles -->
-        <div class="theme-tile-grid" role="group" aria-label="リーダーテーマ">
-          <button type="button" class="theme-tile theme-tile--dark pressable" data-theme-pick="dark" aria-pressed="false">
-            <span class="theme-tile-aa">Aa</span>
-            <span class="theme-tile-label">ダーク</span>
+        <!-- 1. Theme Palette Selector (Primary: 黒 / 白灰, Secondary: マットウッド) -->
+        <div class="sheet-section-label">外観テーマ</div>
+        <div class="theme-tile-grid" role="group" aria-label="外観テーマ">
+          <button type="button" class="theme-tile theme-tile--dark pressable" data-theme-pick="dark" aria-pressed="true">
+            <span class="theme-tile-swatch" aria-hidden="true"></span>
+            <span class="theme-tile-label">黒</span>
+            <span class="theme-tile-sub">ダーク</span>
           </button>
-          <button type="button" class="theme-tile theme-tile--wood pressable" data-theme-pick="wood" aria-pressed="true">
-            <span class="theme-tile-aa">Aa</span>
-            <span class="theme-tile-label">ウッド</span>
+          <button type="button" class="theme-tile theme-tile--gray pressable" data-theme-pick="gray" aria-pressed="false">
+            <span class="theme-tile-swatch" aria-hidden="true"></span>
+            <span class="theme-tile-label">白灰</span>
+            <span class="theme-tile-sub">ライト</span>
           </button>
-          <button type="button" class="theme-tile theme-tile--paper pressable" data-theme-pick="paper" aria-pressed="false">
-            <span class="theme-tile-aa">Aa</span>
-            <span class="theme-tile-label">ペーパー</span>
+          <button type="button" class="theme-tile theme-tile--wood pressable" data-theme-pick="wood" aria-pressed="false">
+            <span class="theme-tile-swatch" aria-hidden="true"></span>
+            <span class="theme-tile-label">マット茶</span>
+            <span class="theme-tile-sub">控えめ</span>
           </button>
         </div>
 
-        <!-- 2. Modular Reading Segments (Concentric 12 -> 8) -->
+        <!-- 2. Modular Reading Controls -->
+        <div class="sheet-section-label">読み方</div>
         <div class="settings-group-card">
           <div class="control-row">
             <span class="control-label">綴じ方向</span>
@@ -2389,8 +2221,26 @@ dialog.sheet-dialog.is-shown .sheet-panel {
           </div>
         </div>
 
-        <!-- 3. Grouped Book Actions -->
-        <div class="list-group">
+        <!-- 3a. Shelf-context actions -->
+        <div class="list-group shelf-only-section">
+          <button type="button" class="list-row pressable" id="btn-toggle-cloth">
+            <span class="list-row-left">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h6"/></svg>
+              <span class="list-row-title" id="cloth-toggle-label">未生成4冊を実表紙へ読込デモ</span>
+            </span>
+            <span class="list-row-sub" id="cloth-toggle-state">布装丁</span>
+          </button>
+          <button type="button" class="list-row pressable" id="btn-settings-reader-switch">
+            <span class="list-row-left">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+              <span class="list-row-title">読み手を切り替える</span>
+            </span>
+            <span class="list-row-sub" id="settings-reader-name">Kaneko</span>
+          </button>
+        </div>
+
+        <!-- 3b. Reader-context book actions -->
+        <div class="list-group reader-only-section">
           <button type="button" class="list-row pressable" id="btn-offline-save">
             <span class="list-row-left">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
@@ -2425,82 +2275,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   'use strict';
 
   /* ========================================================================
-     1. PROCEDURAL BLACK WALNUT STRAIGHT-GRAIN GENERATOR (Subtle, Architectural)
-     ======================================================================== */
-  function generateWoodTextures() {
-    // Deterministic pseudo-random helper for fine walnut pores
-    function hash2(x, y) {
-      const s = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
-      return s - Math.floor(s);
-    }
-
-    // Horizontal straight-grain walnut for shelf top & front plank (768x160)
-    const ch = document.createElement('canvas');
-    ch.width = 768;
-    ch.height = 160;
-    const ctx = ch.getContext('2d');
-    const img = ctx.createImageData(ch.width, ch.height);
-    const d = img.data;
-
-    for (let y = 0; y < ch.height; y++) {
-      const ny = y / ch.height;
-      // Subtle straight cathedral-free furniture grain fibers
-      const bandA = Math.sin(ny * Math.PI * 12) * 14;
-      const bandB = Math.sin(ny * Math.PI * 34 + 1.4) * 7;
-      for (let x = 0; x < ch.width; x++) {
-        const nx = x / ch.width;
-        // Very gentle longitudinal undulation (never zebra stripes)
-        const drift = Math.sin(nx * Math.PI * 2) * 2.2 + Math.sin(nx * Math.PI * 4 + ny * 3) * 1.1;
-        const fiber = Math.sin((ny * 28 + drift * 0.25) * Math.PI) * 12;
-        // Micro walnut vessels (fine dark horizontal pores)
-        const pore = (hash2((x / 18) | 0, y) > 0.92) ? -18 : 0;
-        const micro = (hash2(x, y) - 0.5) * 6;
-        const val = 128 + bandA + bandB + fiber + pore + micro;
-        const c = Math.max(82, Math.min(168, val | 0));
-        const idx = (y * ch.width + x) * 4;
-        d[idx] = c;
-        d[idx + 1] = Math.max(0, (c * 0.94) | 0);
-        d[idx + 2] = Math.max(0, (c * 0.86) | 0);
-        d[idx + 3] = 255;
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-
-    // Ultra-quiet vertical veneer grain for the deep bookcase back panel (256x512)
-    // Low amplitude (±10 around neutral 128) so soft-light reads as subtle dark wood, NEVER zebra
-    const cv = document.createElement('canvas');
-    cv.width = 256;
-    cv.height = 512;
-    const vctx = cv.getContext('2d');
-    const vimg = vctx.createImageData(cv.width, cv.height);
-    const vd = vimg.data;
-
-    for (let y = 0; y < cv.height; y++) {
-      const ny = y / cv.height;
-      for (let x = 0; x < cv.width; x++) {
-        const nx = x / cv.width;
-        const seam = (x === 0 || x === 128) ? -14 : 0; // Subtle vertical panel joinery
-        const gentle = Math.sin((nx * 18 + Math.sin(ny * Math.PI * 2) * 0.35) * Math.PI) * 6;
-        const fine = Math.sin(nx * Math.PI * 64) * 3;
-        const pore = (hash2(x, (y / 22) | 0) > 0.94) ? -8 : 0;
-        const val = 128 + seam + gentle + fine + pore;
-        const c = Math.max(108, Math.min(144, val | 0));
-        const idx = (y * cv.width + x) * 4;
-        vd[idx] = c;
-        vd[idx + 1] = (c * 0.97) | 0;
-        vd[idx + 2] = (c * 0.93) | 0;
-        vd[idx + 3] = 255;
-      }
-    }
-    vctx.putImageData(vimg, 0, 0);
-
-    const root = document.documentElement;
-    root.style.setProperty('--wood-grain-h', `url("${ch.toDataURL('image/png')}")`);
-    root.style.setProperty('--wood-grain-v', `url("${cv.toDataURL('image/png')}")`);
-  }
-
-  /* ========================================================================
-     2. REALISTIC BOOK DATA & 8-COLOR CLOTHBOUND PALETTE
+     1. BOOK DATA & 8-COLOR CLOTHBOUND PALETTE
      ======================================================================== */
   const CLOTH_PALETTE = [
     '#471E23', // Deep Bordeaux
@@ -2684,7 +2459,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   ];
 
   /* ========================================================================
-     3. PROCEDURAL BOOK COVER ART RENDERER (Publication-Grade Covers)
+     2. PROCEDURAL BOOK COVER ART RENDERER (Authentic Printed Book Covers)
      ======================================================================== */
   const coverCache = new Map();
 
@@ -2705,7 +2480,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     const style = book.coverStyle;
 
     if (style === 'kyoritsu' || style === 'kyoritsu_alt') {
-      // Kyoritsu academic mathematics book look
       const isAlt = style === 'kyoritsu_alt';
       const grad = g.createLinearGradient(0, 0, w, h);
       grad.addColorStop(0, isAlt ? '#EFECE4' : '#F3EFE6');
@@ -2713,11 +2487,9 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       g.fillStyle = grad;
       g.fillRect(0, 0, w, h);
 
-      // Architectural top band
       g.fillStyle = isAlt ? '#2B3A4A' : '#1E3A5F';
       g.fillRect(0, 0, w, h * 0.25);
 
-      // Subtle geometric parabola/grid motif
       g.strokeStyle = isAlt ? 'rgba(138, 52, 42, 0.24)' : 'rgba(30, 58, 95, 0.20)';
       g.lineWidth = 1.4;
       for (let i = 0; i < 6; i++) {
@@ -2726,7 +2498,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
         g.stroke();
       }
 
-      // Series label
       g.fillStyle = 'rgba(244, 238, 224, 0.90)';
       g.font = '600 11px "Hiragino Sans", sans-serif';
       g.fillText(isAlt ? '現代数学シリーズ' : '数学のかんどころ 04', 18, 34);
@@ -2734,7 +2505,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       g.fillStyle = '#D2A860';
       g.fillRect(18, 44, 34, 2);
 
-      // Main serif title
       g.fillStyle = '#182230';
       g.font = '700 22px "Hiragino Mincho ProN", Georgia, serif';
       if (isAlt) {
@@ -2745,12 +2515,10 @@ dialog.sheet-dialog.is-shown .sheet-panel {
         g.fillText('基礎', 18, h * 0.52);
       }
 
-      // Formula accent
       g.fillStyle = 'rgba(24, 34, 48, 0.48)';
       g.font = 'italic 13px Georgia, serif';
       g.fillText('∀ε > 0, ∃δ > 0', 18, h * 0.62);
 
-      // Author & publisher footer
       g.fillStyle = '#2A3340';
       g.font = '500 12px "Hiragino Sans", sans-serif';
       g.fillText(book.author + ' 著', 18, h - 42);
@@ -2760,38 +2528,31 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       g.fillText('KYORITSU SHUPPAN', 18, h - 10);
 
     } else if (style === 'gtm') {
-      // Iconic Springer GTM yellow monograph cover
       const grad = g.createLinearGradient(0, 0, 0, h);
       grad.addColorStop(0, '#E8C547');
       grad.addColorStop(1, '#D3A929');
       g.fillStyle = grad;
       g.fillRect(0, 0, w, h);
 
-      // White architectural inset block
       g.fillStyle = '#FAF6EA';
       g.fillRect(0, h * 0.16, w, h * 0.46);
 
-      // Top GTM number
       g.fillStyle = '#1B1915';
       g.font = '600 10px -apple-system, sans-serif';
       g.fillText('Graduate Texts in Mathematics  7', 16, 30);
 
-      // Author
       g.fillStyle = '#2E2920';
       g.font = '500 13px Georgia, serif';
       g.fillText('J.-P. Serre', 18, h * 0.26);
 
-      // Title
       g.fillStyle = '#11100E';
       g.font = '700 22px Georgia, serif';
       g.fillText('A Course in', 18, h * 0.37);
       g.fillText('Arithmetic', 18, h * 0.46);
 
-      // Subtle rule
       g.fillStyle = '#11100E';
       g.fillRect(18, h * 0.53, 44, 1.5);
 
-      // Bottom Springer mark
       g.fillStyle = '#1B1915';
       g.font = '600 12px Georgia, serif';
       g.fillText('Springer-Verlag', 18, h - 24);
@@ -2804,7 +2565,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       g.fillStyle = grad;
       g.fillRect(0, 0, w, h);
 
-      // Technical schematic lines
       g.strokeStyle = 'rgba(130, 178, 224, 0.22)';
       g.lineWidth = 1.2;
       for (let i = 0; i < 5; i++) {
@@ -2821,7 +2581,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
         g.fill();
       }
 
-      // Gold accent bar
       g.fillStyle = '#C9A46A';
       g.fillRect(20, 34, 28, 3);
 
@@ -2848,11 +2607,9 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       g.fillStyle = '#F6F5F0';
       g.fillRect(0, 0, w, h);
 
-      // Left spine-side color panel
       g.fillStyle = isAlt ? '#2F5D50' : '#1E6B5C';
       g.fillRect(0, 0, w * 0.24, h);
 
-      // Grid lines on right
       g.strokeStyle = 'rgba(30, 107, 92, 0.12)';
       g.lineWidth = 1;
       for (let gx = w * 0.24; gx < w; gx += 20) {
@@ -2862,7 +2619,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
         g.beginPath(); g.moveTo(w * 0.24, gy); g.lineTo(w, gy); g.stroke();
       }
 
-      // Integral curve
       g.strokeStyle = isAlt ? '#B55239' : '#1E6B5C';
       g.lineWidth = 2.2;
       g.beginPath();
@@ -2892,11 +2648,9 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       g.fillText(book.author, w * 0.30, h - 22);
 
     } else {
-      // A4 University Lecture Handout PDF Page 1
       g.fillStyle = '#FBF9F4';
       g.fillRect(0, 0, w, h);
 
-      // Header rule
       g.fillStyle = '#1E1D1B';
       g.fillRect(18, 22, w - 36, 1.5);
       g.fillRect(18, 26, w - 36, 0.5);
@@ -2915,7 +2669,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       g.fillStyle = 'rgba(30, 29, 27, 0.20)';
       g.fillRect(18, 98, w - 36, 0.7);
 
-      // Simulated dense Japanese lecture text lines
       g.fillStyle = 'rgba(30, 29, 27, 0.62)';
       for (let row = 0; row < 14; row++) {
         const y = 114 + row * 14;
@@ -2929,7 +2682,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
         }
       }
 
-      // Boxed quotation block
       g.strokeStyle = 'rgba(30, 29, 27, 0.35)';
       g.lineWidth = 0.8;
       g.strokeRect(22, h - 62, w - 44, 34);
@@ -2938,7 +2690,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       g.fillRect(30, h - 41, w - 96, 3);
     }
 
-    // Subtle paper lighting vignette over the finished cover
     const sheen = g.createLinearGradient(0, 0, w, h);
     sheen.addColorStop(0, 'rgba(255,255,255,0.08)');
     sheen.addColorStop(0.5, 'rgba(255,255,255,0)');
@@ -2951,11 +2702,10 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   }
 
   /* ========================================================================
-     4. STATE & LIBRARY RENDERING
+     3. STATE & LIBRARY RENDERING
      ======================================================================== */
   const state = {
-    theme: 'wood',
-    direction: 'a',
+    theme: 'dark',
     activeFolder: null,
     revealClothCovers: false,
     readerUser: 'K',
@@ -2967,14 +2717,14 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     spread: 'single',
     turnMode: 'curl',
     chromeVisible: true,
-    offlineState: 'idle', // idle | saving | done
+    offlineState: 'idle',
     navTab: 'pages',
   };
 
   const THEME_META_COLOR = {
-    dark: '#0B0B0D',
-    wood: '#150F0B',
-    paper: '#E6DFD2',
+    dark: '#0A0A0C',
+    gray: '#E8E9EC',
+    wood: '#15110E',
   };
 
   function showToast(msg) {
@@ -2988,22 +2738,15 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   function applyTheme(theme) {
     state.theme = theme;
     document.documentElement.setAttribute('data-theme', theme);
-    document.getElementById('meta-theme-color').setAttribute('content', THEME_META_COLOR[theme]);
+    document.getElementById('meta-theme-color').setAttribute('content', THEME_META_COLOR[theme] || '#0A0A0C');
     document.querySelectorAll('[data-theme-pick]').forEach(btn => {
       btn.setAttribute('aria-pressed', String(btn.dataset.themePick === theme));
     });
+    try { localStorage.setItem('bookshelf.v2.theme', theme); } catch {}
     if (readerOverlay.classList.contains('is-open')) {
+      pageBufferCache.clear();
       renderCurlFrame();
     }
-  }
-
-  function applyDirection(dir) {
-    state.direction = dir;
-    document.documentElement.setAttribute('data-direction', dir);
-    document.querySelectorAll('[data-dir]').forEach(btn => {
-      btn.setAttribute('aria-pressed', String(btn.dataset.dir === dir));
-    });
-    renderShelves();
   }
 
   function buildBookVisual(book) {
@@ -3013,7 +2756,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       cv.style.opacity = '1';
       return cv;
     }
-    // 8-color Clothbound Fallback
     const div = document.createElement('div');
     div.className = 'cloth-cover';
     div.style.setProperty('--cloth-color', hashColor(book.title));
@@ -3075,7 +2817,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     document.getElementById('shelf-section-title').textContent = state.activeFolder ? state.activeFolder : '蔵書棚';
     document.getElementById('shelf-section-meta').textContent = `${list.length}冊`;
 
-    const perRow = state.direction === 'c' ? 2 : 3;
+    const perRow = 3;
 
     for (let i = 0; i < list.length; i += perRow) {
       const chunk = list.slice(i, i + perRow);
@@ -3130,7 +2872,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
         cell.appendChild(hit);
         grid.appendChild(cell);
 
-        // Caption below plank
         const cap = document.createElement('div');
         cap.className = 'book-caption';
         const metaText = pct > 0
@@ -3165,11 +2906,12 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     const crumb = document.getElementById('folder-crumb');
     crumb.classList.toggle('is-visible', inFolder);
     document.getElementById('crumb-title').textContent = state.activeFolder || '';
+    document.getElementById('view-shelf').scrollTop = 0;
     renderShelves();
   }
 
   /* ========================================================================
-     5. READER PAGE CONTENT RENDERER (High-Legibility Book Pages)
+     4. READER PAGE CONTENT RENDERER (High-Legibility Printed Book Pages)
      ======================================================================== */
   const pageBufferCache = new Map();
 
@@ -3183,14 +2925,12 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     const g = c.getContext('2d');
 
     const cs = getComputedStyle(document.documentElement);
-    const paper = cs.getPropertyValue('--page-paper').trim() || '#F4F1EA';
-    const ink = cs.getPropertyValue('--page-ink').trim() || '#1B1917';
+    const paper = cs.getPropertyValue('--page-paper').trim() || '#F5F4F0';
+    const ink = cs.getPropertyValue('--page-ink').trim() || '#191A1C';
 
-    // Paper sheet fill
     g.fillStyle = paper;
     g.fillRect(0, 0, w, h);
 
-    // Subtle gutter shadow along spine edge
     const isRtl = state.binding === 'rtl';
     const gGrad = isRtl
       ? g.createLinearGradient(w - 28, 0, w, 0)
@@ -3203,13 +2943,11 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     const padX = Math.round(w * 0.11);
     const padY = Math.round(h * 0.095);
 
-    // Running header
     g.fillStyle = 'rgba(28, 25, 22, 0.42)';
     g.font = `500 ${Math.round(w * 0.028)}px "Hiragino Sans", sans-serif`;
     g.fillText(book.title, padX, padY);
     g.fillRect(padX, padY + 8, w - padX * 2, 0.7);
 
-    // Chapter heading on certain pages
     let y = padY + Math.round(h * 0.065);
     const chapterIndex = Math.floor((pageNum - 1) / 25) + 1;
     g.fillStyle = ink;
@@ -3224,11 +2962,10 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     g.fillText(headText, padX, y);
     y += Math.round(h * 0.045);
 
-    // Theorem / Definition framed box
     const boxH = Math.round(h * 0.16);
     g.fillStyle = 'rgba(28, 25, 22, 0.045)';
     g.fillRect(padX, y, w - padX * 2, boxH);
-    g.fillStyle = 'rgba(168, 128, 68, 0.65)';
+    g.fillStyle = 'rgba(120, 124, 134, 0.55)';
     g.fillRect(padX, y, 3, boxH);
 
     g.fillStyle = ink;
@@ -3244,7 +2981,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     g.fillText(formulas[pageNum % formulas.length], padX + 14, y + Math.round(boxH * 0.72), w - padX * 2 - 24);
     y += boxH + Math.round(h * 0.045);
 
-    // Body paragraphs (sized cleanly within margins)
     g.font = `400 ${Math.round(w * 0.030)}px "Hiragino Mincho ProN", Georgia, serif`;
     const lines = book.binding === 'ltr' ? [
       'Let K be a field of characteristic different from 2,',
@@ -3272,7 +3008,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     ];
 
     const lh = Math.round(h * 0.036);
-    g.fillStyle = 'rgba(27, 25, 23, 0.86)';
+    g.fillStyle = 'rgba(25, 26, 28, 0.86)';
     lines.forEach(line => {
       if (y < h - padY * 1.4) {
         if (line) g.fillText(line, padX, y, w - padX * 2);
@@ -3280,12 +3016,11 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       }
     });
 
-    // Simple geometric diagram on odd pages
     if (pageNum % 2 === 1 && y < h - padY * 2.2) {
       const cx = w * 0.5;
       const cy = Math.min(h - padY * 1.9, y + h * 0.08);
       const rad = w * 0.13;
-      g.strokeStyle = 'rgba(27, 25, 23, 0.55)';
+      g.strokeStyle = 'rgba(25, 26, 28, 0.55)';
       g.lineWidth = 1.2;
       g.beginPath();
       g.arc(cx, cy, rad, 0, Math.PI * 2);
@@ -3303,8 +3038,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       g.fillText('B(x; ε) ⊂ U', cx + rad * 0.85, cy + 4);
     }
 
-    // Page folio number at bottom center
-    g.fillStyle = 'rgba(27, 25, 23, 0.48)';
+    g.fillStyle = 'rgba(25, 26, 28, 0.48)';
     g.font = `500 ${Math.round(w * 0.03)}px -apple-system, sans-serif`;
     const folio = `— ${pageNum} —`;
     const fw = g.measureText(folio).width;
@@ -3319,8 +3053,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   }
 
   /* ========================================================================
-     6. CYLINDER PAGE CURL ENGINE (Backface bleed-through + 3-layer shadows
-        + Fling velocity prediction + Complete sweep-out + Interruptible)
+     5. CYLINDER PAGE CURL ENGINE (Preserved!)
      ======================================================================== */
   const readerOverlay = document.getElementById('reader-overlay');
   const curlCanvas = document.getElementById('curl-canvas');
@@ -3329,9 +3062,9 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   const curl = {
     active: false,
     animating: false,
-    direction: 1, // +1 next page, -1 prev page
-    progress: 0,  // 0 (flat) -> 1 (fully turned off-screen)
-    tiltY: 0.5,   // 0..1 vertical touch point for diagonal fold angle
+    direction: 1,
+    progress: 0,
+    tiltY: 0.5,
     startX: 0,
     startY: 0,
     lastX: 0,
@@ -3389,7 +3122,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       const pRight = state.binding === 'rtl' ? pageNum : Math.min(state.activeBook.pages, pageNum + 1);
       ctx.drawImage(renderBookPageBuffer(state.activeBook, pLeft, bw, bh), pr.x, pr.y, halfW, pr.h);
       ctx.drawImage(renderBookPageBuffer(state.activeBook, pRight, bw, bh), pr.x + halfW, pr.y, halfW, pr.h);
-      // Center book gutter crease
       const gutter = ctx.createLinearGradient(pr.x + halfW - 14, 0, pr.x + halfW + 14, 0);
       gutter.addColorStop(0, 'rgba(0,0,0,0)');
       gutter.addColorStop(0.5, 'rgba(0,0,0,0.22)');
@@ -3409,11 +3141,11 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     const ctx = curlCtx;
     ctx.clearRect(0, 0, pr.stageW, pr.stageH);
 
-    // Subtle book drop shadow on reading stage
+    // Subtle book drop shadow on reading stage (adapted for light gray vs dark)
     ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
-    ctx.shadowBlur = 24;
-    ctx.shadowOffsetY = 10;
+    ctx.shadowColor = state.theme === 'gray' ? 'rgba(18, 22, 30, 0.22)' : 'rgba(0, 0, 0, 0.44)';
+    ctx.shadowBlur = state.theme === 'gray' ? 20 : 24;
+    ctx.shadowOffsetY = 8;
     ctx.fillStyle = '#000';
     ctx.fillRect(pr.x + 2, pr.y + 2, pr.w - 4, pr.h - 4);
     ctx.restore();
@@ -3428,13 +3160,9 @@ dialog.sheet-dialog.is-shown .sheet-panel {
 
     const nextPage = Math.max(1, Math.min(state.activeBook.pages, state.page + curl.direction));
     const isRtl = state.binding === 'rtl';
-    // Visual curl sweep side:
-    // RTL next (+1): pulls from LEFT edge toward RIGHT (like Japanese manga/books)
-    // LTR next (+1): pulls from RIGHT edge toward LEFT (like English books)
     const sweepRightToLeft = isRtl ? (curl.direction < 0) : (curl.direction > 0);
 
     if (state.turnMode === 'slide') {
-      // Crisp physical slide mode
       const shift = (sweepRightToLeft ? -1 : 1) * p * (pr.w + 20);
       ctx.save();
       ctx.beginPath();
@@ -3449,19 +3177,16 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       return;
     }
 
-    // --- 4-LAYER CYLINDER CURL RENDERING ---
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const bw = Math.max(200, Math.round(pr.w * dpr));
     const bh = Math.max(280, Math.round(pr.h * dpr));
     const curBuf = renderBookPageBuffer(state.activeBook, state.page, bw, bh);
 
-    // Fold position (progress 0 -> 1.15 sweeps completely off the opposite spine edge)
     const t = Math.min(1, p);
     const foldX = sweepRightToLeft
       ? pr.x + pr.w * (1 - p * 1.12)
       : pr.x + pr.w * (p * 1.12);
 
-    // Subtle diagonal tilt driven by vertical touch point (spine-constrained)
     const tiltStrength = (curl.tiltY - 0.5) * 0.24 * Math.sin(Math.min(1, p) * Math.PI);
     const skewPx = tiltStrength * pr.h * 0.45;
     const topFoldX = foldX - skewPx;
@@ -3472,13 +3197,11 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     ctx.rect(pr.x, pr.y, pr.w, pr.h);
     ctx.clip();
 
-    // LAYER 1: Under-page (Next page) + ambient dimming that clears as page lifts
     drawSingleOrSpread(ctx, nextPage, pr);
     const dimAlpha = 0.16 * (1 - t);
     ctx.fillStyle = `rgba(0, 0, 0, ${dimAlpha})`;
     ctx.fillRect(pr.x, pr.y, pr.w, pr.h);
 
-    // LAYER 2: Dynamic Cast Shadow falling onto next page
     const shadowW = 18 + 38 * Math.sin(t * Math.PI);
     const shadowAlpha = 0.36 * Math.sin(t * Math.PI);
     ctx.save();
@@ -3504,7 +3227,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     ctx.fill();
     ctx.restore();
 
-    // Current page visible portion (clipped to the un-turned side of the fold)
     ctx.save();
     ctx.beginPath();
     if (sweepRightToLeft) {
@@ -3522,7 +3244,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     ctx.clip();
     drawSingleOrSpread(ctx, state.page, pr);
 
-    // Subtle inner-crease shading right before the cylinder roll
     const preW = 16;
     const preGrad = sweepRightToLeft
       ? ctx.createLinearGradient(foldX - preW, 0, foldX, 0)
@@ -3533,9 +3254,8 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     ctx.fillRect(sweepRightToLeft ? foldX - preW : foldX, pr.y, preW, pr.h);
     ctx.restore();
 
-    // LAYER 3: Backface of curled page (Mirrored bleed-through ~15% + paper tint)
     const flapW = Math.min(pr.w * 0.44, Math.max(24, p * pr.w * 0.72));
-    const backTint = getComputedStyle(document.documentElement).getPropertyValue('--page-back-tint').trim() || 'rgba(240,235,225,0.85)';
+    const backTint = getComputedStyle(document.documentElement).getPropertyValue('--page-back-tint').trim() || 'rgba(240,238,232,0.86)';
 
     ctx.save();
     ctx.beginPath();
@@ -3553,18 +3273,15 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     ctx.closePath();
     ctx.clip();
 
-    // Mirrored front surface peeking through the paper back
     ctx.save();
     ctx.translate(foldX * 2, 0);
     ctx.scale(-1, 1);
     ctx.drawImage(curBuf, pr.x, pr.y, pr.w, pr.h);
     ctx.restore();
 
-    // Translucent paper backing (lets ~15% mirrored ink bleed through)
     ctx.fillStyle = backTint;
     ctx.fillRect(pr.x - flapW, pr.y, pr.w + flapW * 2, pr.h);
 
-    // LAYER 4: Cylinder Roll Specular Highlight & Self-Shadow
     const rollGrad = sweepRightToLeft
       ? ctx.createLinearGradient(foldX - flapW, 0, foldX, 0)
       : ctx.createLinearGradient(foldX, 0, foldX + flapW, 0);
@@ -3572,13 +3289,13 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     if (sweepRightToLeft) {
       rollGrad.addColorStop(0.00, 'rgba(0, 0, 0, 0.22)');
       rollGrad.addColorStop(0.22, 'rgba(0, 0, 0, 0.04)');
-      rollGrad.addColorStop(0.68, 'rgba(255, 255, 255, 0.34)'); // Cylinder peak highlight
+      rollGrad.addColorStop(0.68, 'rgba(255, 255, 255, 0.34)');
       rollGrad.addColorStop(0.92, 'rgba(0, 0, 0, 0.14)');
       rollGrad.addColorStop(1.00, 'rgba(0, 0, 0, 0.28)');
     } else {
       rollGrad.addColorStop(0.00, 'rgba(0, 0, 0, 0.28)');
       rollGrad.addColorStop(0.08, 'rgba(0, 0, 0, 0.14)');
-      rollGrad.addColorStop(0.32, 'rgba(255, 255, 255, 0.34)'); // Cylinder peak highlight
+      rollGrad.addColorStop(0.32, 'rgba(255, 255, 255, 0.34)');
       rollGrad.addColorStop(0.78, 'rgba(0, 0, 0, 0.04)');
       rollGrad.addColorStop(1.00, 'rgba(0, 0, 0, 0.22)');
     }
@@ -3586,7 +3303,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     ctx.fillRect(pr.x - flapW, pr.y, pr.w + flapW * 2, pr.h);
     ctx.restore();
 
-    // Backface outer edge drop shadow onto current page
     const backEdgeShadow = 14 * Math.sin(t * Math.PI);
     if (backEdgeShadow > 0.5) {
       ctx.save();
@@ -3626,7 +3342,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
 
     function step(now) {
       const raw = Math.min(1, (now - curl.animStart) / curl.animDur);
-      // Smooth critically damped ease-out (no abrupt cutoff)
       const eased = 1 - Math.pow(1 - raw, 3);
       curl.progress = curl.animFrom + (curl.animTo - curl.animFrom) * eased;
       renderCurlFrame();
@@ -3646,7 +3361,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   }
 
   function triggerTapTurn(dir) {
-    // Interruptible: immediately commit any ongoing turn for rapid manga flipping
     if (curl.animating) finishCurlAnimationImmediately();
     const target = state.page + dir;
     if (target < 1 || target > state.activeBook.pages) {
@@ -3660,11 +3374,10 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   }
 
   /* ========================================================================
-     7. POINTER STATE MACHINE + iOS EDGE SWIPE GUARD (0ms Tap, Zero Flash)
+     6. POINTER STATE MACHINE + iOS EDGE SWIPE GUARD
      ======================================================================== */
   const stageEl = document.getElementById('reader-stage');
 
-  // Primary iOS Safari edge-swipe guard at touchstart (passive: false)
   stageEl.addEventListener('touchstart', (e) => {
     if (!readerOverlay.classList.contains('is-open')) return;
     const tx = e.touches[0].clientX;
@@ -3677,10 +3390,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     if (!readerOverlay.classList.contains('is-open')) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
 
-    // Close popover if open
     closeMorePopover();
-
-    // Interrupt ongoing animation seamlessly
     if (curl.animating) finishCurlAnimationImmediately();
 
     curl.pointerId = e.pointerId;
@@ -3708,11 +3418,9 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     if (!curl.isDrag) {
       if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
         curl.isDrag = true;
-        // Hide chrome immediately when reading drag starts
         if (state.chromeVisible) setChromeVisible(false);
 
         const isRtl = state.binding === 'rtl';
-        // RTL: drag right (+dx) = next page; LTR: drag left (-dx) = next page
         const dir = isRtl ? (dx > 0 ? 1 : -1) : (dx < 0 ? 1 : -1);
         const nextP = state.page + dir;
         if (nextP < 1 || nextP > state.activeBook.pages) {
@@ -3752,16 +3460,14 @@ dialog.sheet-dialog.is-shown .sheet-panel {
         ? (curl.direction > 0 ? curl.velocityX : -curl.velocityX)
         : (curl.direction > 0 ? -curl.velocityX : curl.velocityX);
 
-      // Fling prediction: position + velocity projection (never fixed 30% cut)
       const projected = curl.progress + (dirVx * 0.16) / pr.w;
       const shouldCommit = projected > 0.38 || dirVx > 480;
       const speedFactor = Math.min(1, Math.abs(dirVx) / 1400);
-      const dur = Math.round(320 - speedFactor * 130); // 190ms..320ms
+      const dur = Math.round(320 - speedFactor * 130);
       launchCurlAnimation(shouldCommit ? 1 : 0, shouldCommit, dur);
       return;
     }
 
-    // 0ms Instant Tap Classification (Left 30% / Center 40% / Right 30%)
     if (totalDx < 8 && totalDy < 8 && elapsed < 260) {
       const rect = stageEl.getBoundingClientRect();
       const relX = (e.clientX - rect.left) / rect.width;
@@ -3780,7 +3486,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   stageEl.addEventListener('pointercancel', onStagePointerEnd);
 
   /* ========================================================================
-     8. READER CHROME, SCRUBBER & JUMP-RETURN PILL
+     7. READER CHROME, SCRUBBER & JUMP-RETURN PILL
      ======================================================================== */
   function setChromeVisible(v) {
     state.chromeVisible = v;
@@ -3800,7 +3506,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     bmBtn.setAttribute('aria-pressed', String(isBm));
     document.getElementById('bookmark-svg').setAttribute('fill', isBm ? 'currentColor' : 'none');
 
-    // Scrubber position
     const ratio = b.pages > 1 ? (state.page - 1) / (b.pages - 1) : 0;
     const pctStr = `${(ratio * 100).toFixed(2)}%`;
     document.getElementById('scrubber-fill').style.width = pctStr;
@@ -3842,7 +3547,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     renderShelves();
   }
 
-  // Scrubber with Live Mini Preview Bubble + Jump Return Pill
   const scrubberZone = document.getElementById('scrubber-zone');
   const scrubBubble = document.getElementById('scrub-bubble');
   const scrubCanvas = document.getElementById('scrub-preview-canvas');
@@ -3859,7 +3563,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     document.getElementById('scrubber-fill').style.width = pctStr;
     document.getElementById('scrubber-thumb').style.left = pctStr;
 
-    // Position floating preview bubble above finger
     const capsuleRect = document.querySelector('.reader-capsule').getBoundingClientRect();
     const clampedLeft = Math.max(46, Math.min(capsuleRect.width - 46, clientX - capsuleRect.left));
     scrubBubble.style.left = `${clampedLeft}px`;
@@ -3895,7 +3598,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     scrubberZone.classList.remove('is-scrubbing');
     scrubBubble.classList.remove('is-visible');
 
-    // Show Apple Books style return pill if jumped >= 10 pages
     if (Math.abs(state.page - scrubStartPage) >= 10) {
       state.previousJumpPage = scrubStartPage;
       document.getElementById('jump-return-label').textContent = `p.${scrubStartPage} に戻る`;
@@ -3917,7 +3619,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   });
 
   /* ========================================================================
-     9. TWO ROLE-SEPARATED BOTTOM SHEETS (<dialog> + 1:1 Drag-to-Dismiss)
+     8. TWO BOTTOM SHEETS (<dialog> + 1:1 Drag-to-Dismiss)
      ======================================================================== */
   function openSheet(id) {
     const dlg = document.getElementById(id);
@@ -3925,6 +3627,14 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     const panel = dlg.querySelector('.sheet-panel');
     panel.style.transform = '';
     requestAnimationFrame(() => dlg.classList.add('is-shown'));
+  }
+
+  function openSettingsSheet(context) {
+    const panel = document.getElementById('sheet-settings-panel');
+    const title = document.getElementById('settings-sheet-title');
+    panel.dataset.context = context;
+    title.textContent = context === 'reader' ? '表示と本の操作' : '設定';
+    openSheet('sheet-settings');
   }
 
   function closeSheet(id) {
@@ -3938,7 +3648,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     }, 280);
   }
 
-  // Light dismiss on backdrop tap
   document.querySelectorAll('dialog.sheet-dialog').forEach(dlg => {
     dlg.addEventListener('click', (e) => {
       if (e.target === dlg) closeSheet(dlg.id);
@@ -3953,7 +3662,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     btn.addEventListener('click', () => closeSheet(btn.dataset.closeSheet));
   });
 
-  // 1:1 Drag-to-Dismiss & Detent Expansion for Sheets
   document.querySelectorAll('[data-drag-sheet]').forEach(handle => {
     const sheetId = handle.dataset.dragSheet;
     const dlg = document.getElementById(sheetId);
@@ -3986,7 +3694,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       if (dy > 0) {
         panel.style.transform = `translateY(${dy}px)`;
       } else if (sheetId === 'sheet-nav') {
-        // Rubber-band upward pull hint toward full detent
         panel.style.transform = `translateY(${dy * 0.22}px)`;
       }
     });
@@ -3998,7 +3705,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       const dy = e.clientY - dragY0;
 
       if (dy > 90 || vy > 460) {
-        // Dismiss cleanly from current position
         panel.style.transform = 'translateY(105%)';
         dlg.classList.remove('is-shown');
         setTimeout(() => {
@@ -4020,7 +3726,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     handle.addEventListener('pointercancel', onDragEnd);
   });
 
-  // Render Navigation Sheet Tabs (3-col thumbnails / Bookmarks / TOC)
   function renderNavSheetContent() {
     const host = document.getElementById('nav-tab-content');
     const b = state.activeBook;
@@ -4029,7 +3734,6 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     if (state.navTab === 'pages') {
       const grid = document.createElement('div');
       grid.className = 'thumb-grid';
-      // Show 12 surrounding/key pages for crisp instant preview
       const start = Math.max(1, state.page - 4);
       const end = Math.min(b.pages, start + 11);
       for (let p = start; p <= end; p++) {
@@ -4107,7 +3811,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   }
 
   /* ========================================================================
-     10. WIRE CONTROLS & INITIALIZE
+     9. WIRE CONTROLS & INITIALIZE
      ======================================================================== */
   function syncSettingButtons() {
     document.querySelectorAll('[data-setting]').forEach(btn => {
@@ -4121,12 +3825,41 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     document.getElementById('btn-more').setAttribute('aria-expanded', 'false');
   }
 
-  // Direction & Theme switchers
-  document.querySelectorAll('[data-dir]').forEach(btn => {
-    btn.addEventListener('click', () => applyDirection(btn.dataset.dir));
-  });
+  function toggleReaderUser() {
+    state.readerUser = state.readerUser === 'K' ? 'M' : 'K';
+    const label = state.readerUser === 'K' ? 'Kaneko' : 'Partner';
+    document.getElementById('reader-avatar').textContent = state.readerUser;
+    document.getElementById('settings-reader-name').textContent = label;
+    showToast(`読み手を「${label}」に切替`);
+  }
+
+  // Theme selector inside Settings Sheet
   document.querySelectorAll('[data-theme-pick]').forEach(btn => {
-    btn.addEventListener('click', () => applyTheme(btn.dataset.themePick));
+    btn.addEventListener('click', () => {
+      applyTheme(btn.dataset.themePick);
+    });
+  });
+
+  // Bottom Tabbar navigation
+  document.querySelectorAll('.bottom-tabbar [data-tab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.tab;
+      if (tab === 'settings') {
+        openSettingsSheet('shelf');
+        return;
+      }
+      if (tab === 'shelf') {
+        if (state.activeFolder) {
+          state.activeFolder = null;
+          updateFolderView();
+        } else {
+          document.getElementById('view-shelf').scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        return;
+      }
+      const labels = { history: '履歴', bookmarks: 'しおり一覧', search: '検索' };
+      showToast(`${labels[tab]}（モックv2では本棚と設定を確認できます）`);
+    });
   });
 
   // Library actions
@@ -4135,18 +3868,15 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     state.activeFolder = null;
     updateFolderView();
   });
-  document.getElementById('btn-reader-switch').addEventListener('click', () => {
-    state.readerUser = state.readerUser === 'K' ? 'M' : 'K';
-    document.getElementById('reader-avatar').textContent = state.readerUser;
-    showToast(`読み手を「${state.readerUser === 'K' ? 'Kaneko' : 'Partner'}」に切替`);
-  });
-  document.getElementById('btn-search-demo').addEventListener('click', () => {
-    showToast('検索（モック：蔵書47冊が対象）');
-  });
+  document.getElementById('btn-reader-switch').addEventListener('click', toggleReaderUser);
+  document.getElementById('btn-settings-reader-switch').addEventListener('click', toggleReaderUser);
+
   document.getElementById('btn-toggle-cloth').addEventListener('click', () => {
     state.revealClothCovers = !state.revealClothCovers;
     document.getElementById('cloth-toggle-label').textContent =
       state.revealClothCovers ? '未生成の布張り装丁表示に戻す' : '未生成4冊を実表紙へ読込デモ';
+    document.getElementById('cloth-toggle-state').textContent =
+      state.revealClothCovers ? '実表紙' : '布装丁';
     renderShelves();
     showToast(state.revealClothCovers ? '4冊の表紙を生成・キャッシュしました' : '8色クロス装丁フォールバックを表示中');
   });
@@ -4186,7 +3916,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   });
   document.getElementById('more-open-settings').addEventListener('click', () => {
     closeMorePopover();
-    openSheet('sheet-settings');
+    openSettingsSheet('reader');
   });
   document.getElementById('more-consult').addEventListener('click', () => {
     closeMorePopover();
@@ -4201,7 +3931,7 @@ dialog.sheet-dialog.is-shown .sheet-panel {
   });
   document.getElementById('btn-open-settings').addEventListener('click', () => {
     closeMorePopover();
-    openSheet('sheet-settings');
+    openSettingsSheet('reader');
   });
 
   // Navigation sheet tabs
@@ -4222,11 +3952,11 @@ dialog.sheet-dialog.is-shown .sheet-panel {
       state[k] = btn.dataset.val;
       syncSettingButtons();
       pageBufferCache.clear();
-      renderCurlFrame();
+      if (readerOverlay.classList.contains('is-open')) renderCurlFrame();
     });
   });
 
-  // Offline save interaction with inline progress
+  // Offline save interaction
   document.getElementById('btn-offline-save').addEventListener('click', () => {
     const st = document.getElementById('offline-status');
     if (state.offlineState === 'saving') return;
@@ -4268,13 +3998,16 @@ dialog.sheet-dialog.is-shown .sheet-panel {
     if (readerOverlay.classList.contains('is-open')) resizeReaderCanvas();
   });
 
-  // Boot
-  generateWoodTextures();
+  // Boot (restore saved v2 theme if present, default to dark)
   renderHero();
   renderFolders();
   renderShelves();
-  applyTheme('wood');
-  applyDirection('a');
+  let initialTheme = 'dark';
+  try {
+    const saved = localStorage.getItem('bookshelf.v2.theme');
+    if (saved === 'dark' || saved === 'gray' || saved === 'wood') initialTheme = saved;
+  } catch {}
+  applyTheme(initialTheme);
 })();
 </script>
 </body>
