@@ -15,11 +15,11 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261204085348997-262acc40";
-import * as pages from "./pages.js?build=20261204085348997-262acc40";
-import { openSheet, toast } from "./sheet.js?build=20261204085348997-262acc40";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204085348997-262acc40";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261204085348997-262acc40";
+import { api, ApiError, apiUrl } from "./api.js?build=20261204135920397-79bb2a4f";
+import * as pages from "./pages.js?build=20261204135920397-79bb2a4f";
+import { openSheet, toast } from "./sheet.js?build=20261204135920397-79bb2a4f";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261204135920397-79bb2a4f";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261204135920397-79bb2a4f";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -36,8 +36,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204085348997-262acc40").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204085348997-262acc40", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204135920397-79bb2a4f").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204135920397-79bb2a4f", import.meta.url).href;
       return lib;
     });
   }
@@ -97,7 +97,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261204085348997-262acc40");
+  const offline = await import("./offline.js?build=20261204135920397-79bb2a4f");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -137,13 +137,94 @@ async function buildOfflineOpen(meta) {
   return { open, blob, readerId };
 }
 
+
+/* ---------- 読み込み画面（ラウンド8: 光が満ちる進捗表示） ----------
+   表紙は進捗に連れて彩度と明るさを取り戻し、背後の光も強くなる。
+   パーセントは実進捗へ滑らかに寄せ、決して後戻りしない。 */
+function initLoadOverlay(R, root, hooks) {
+  const el = root.querySelector("[data-load]");
+  if (!el) return;
+  R.loadEl = el;
+  R.load = {
+    el,
+    titleEl: el.querySelector(".rl-title"),
+    pctEl: el.querySelector("[data-pct]"),
+    labelEl: el.querySelector("[data-label]"),
+    target: 4, shown: 0, lastT: performance.now(),
+  };
+  const back = el.querySelector("[data-load-back]");
+  if (back) back.addEventListener("click", () => closeReader(R, hooks));
+  const loop = (now) => {
+    const L = R.load;
+    if (!L || R.closed) return;
+    if (!L.el.isConnected && document.getElementById("reader") && !document.getElementById("reader").contains(L.el)) {
+      // buildChrome の差し替え直後など、再接続されるまでは待つ（finishLoad 側で除去される）
+      if (!R.loadEl) return;
+    }
+    const dt = Math.min(80, now - L.lastT);
+    L.lastT = now;
+    const k = 1 - Math.exp(-dt / 110);
+    L.shown += (L.target - L.shown) * k;
+    if (Math.abs(L.target - L.shown) < 0.08) L.shown = L.target;
+    L.el.style.setProperty("--p", (L.shown / 100).toFixed(3));
+    if (L.pctEl) L.pctEl.textContent = String(Math.floor(L.shown));
+    if (L.finishing && L.shown >= 99.6) {
+      L.el.classList.add("rl-done");
+      const elRef = L.el;
+      R.load = null;
+      R.loadEl = null;
+      setTimeout(() => elRef.remove(), 420);
+      return;
+    }
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
+
+function setLoad(R, pct, label) {
+  const L = R.load;
+  if (!L) return;
+  if (pct > L.target) L.target = Math.min(100, pct);
+  if (label && L.labelEl && L.labelEl.textContent !== label) L.labelEl.textContent = label;
+}
+
+function finishLoad(R) {
+  const L = R.load;
+  if (!L) return;
+  L.finishing = true;
+  L.target = 100;
+  if (L.labelEl) L.labelEl.textContent = "開きました";
+}
+
+function loadErrorText(err) {
+  const name = (err && (err.code || err.name)) || "通信エラー";
+  if (name === "InvalidPDFException") return "PDFの構造を読み取れませんでした";
+  if (name === "MissingPDFException") return "ファイルが見つかりませんでした";
+  if (name === "UnexpectedResponseException") return "サーバーから想定外の応答がありました";
+  if (name === "PasswordException") return "パスワード付きのPDFです";
+  return String(name);
+}
+
 /* ---------- リーダー本体 ---------- */
 export async function openReader(fileId, hooks, opts = {}) {
   const root = document.getElementById("reader");
   root.hidden = false;
   root.classList.remove("hud-hidden");
-  root.innerHTML = `<div class="reader-bar"><span class="r-title">読み込み中…</span></div>
-    <div class="reader-stage"><p class="page-error">ページを準備しています</p></div>`;
+  root.innerHTML = `<div class="reader-loading" data-load style="--p:0">
+      <div class="rl-glow" aria-hidden="true"></div>
+      <button type="button" class="rl-back" data-load-back>← 本棚へ戻る</button>
+      <div class="rl-main">
+        <div class="rl-cover">
+          <div class="rl-cloth"><span class="rl-cloth-title"></span></div>
+          <img class="rl-img" alt="" hidden>
+          <div class="rl-shade" aria-hidden="true"></div>
+        </div>
+        <h2 class="rl-title">読み込み中</h2>
+        <div class="rl-pct num"><span data-pct>0</span><small>%</small></div>
+        <div class="rl-bar"><i data-bar></i></div>
+        <p class="rl-label" data-label>書庫に接続しています</p>
+      </div>
+    </div>`;
 
   const R = {
     fileId, book: null, ctx: null, pdf: null, contentVersion: null,
@@ -169,6 +250,7 @@ export async function openReader(fileId, hooks, opts = {}) {
     toast("別タブで読み手が切り替わりました。本を閉じます");
     closeReader(R, hooks);
   };
+  initLoadOverlay(R, root, hooks);
   window.addEventListener("bookshelf:reader-changed", R.onReaderChanged);
   R.onPop = () => { R.closedViaPop = true; if (!R.closed) closeReader(R, hooks); };
   window.addEventListener("popstate", R.onPop);
@@ -188,7 +270,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261204085348997-262acc40").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261204135920397-79bb2a4f").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -198,6 +280,19 @@ export async function openReader(fileId, hooks, opts = {}) {
     if (R.closed) return R;
     if (!R.offline && api.readerId !== R.readerId) { R.onReaderChanged(); return R; }
     R.contentVersion = open.content_version;
+    setLoad(R, 12, "本を開いています");
+    if (R.load) {
+      R.load.titleEl.textContent = pages.displayTitle(open.book);
+      const clothT = R.load.el.querySelector(".rl-cloth-title");
+      if (clothT) clothT.textContent = pages.displayTitle(open.book);
+      import("./covers.js?build=20261204135920397-79bb2a4f").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+        if (!hit || !R.load) return;
+        const img = R.load.el.querySelector(".rl-img");
+        if (img) { img.src = URL.createObjectURL(hit.blob); img.hidden = false; }
+        const cloth = R.load.el.querySelector(".rl-cloth");
+        if (cloth) cloth.style.visibility = "hidden";
+      }).catch(() => {});
+    }
     R.book = { ...open.book, ...(open.resolved_settings || {}) };
     if (open.total_pages != null) R.book.total_pages = open.total_pages;
     const prog = open.my_progress;
@@ -217,11 +312,18 @@ export async function openReader(fileId, hooks, opts = {}) {
         httpHeaders: src.httpHeaders,
         disableStream: true,      // Range 専用（Phase 0 結論）
         disableAutoFetch: true,   // Range 専用（Phase 0 結論）
-        rangeChunkSize: 1048576,
+        rangeChunkSize: 65536,
       });
+    }
+    if (typeof task === "object" && task) {
+      task.onProgress = ({ loaded, total }) => {
+        if (total > 0) setLoad(R, 12 + 76 * Math.min(1, loaded / total), "本を読み込んでいます");
+        else setLoad(R, Math.min(58, (R.load ? R.load.target : 12) + 2), "本を読み込んでいます");
+      };
     }
     R.pdfTask = task;
     R.pdf = await task.promise;
+    setLoad(R, 92, "ページを広げています");
     if (R.closed) { destroyPdfDoc(task, R.pdf); if (R.objectUrl) { URL.revokeObjectURL(R.objectUrl); R.objectUrl = null; } return R; }
 
     // 総ページ数が未登録／版で変わっていたら pdf.js の実測を登録する（オフライン時は送れないので省く）
@@ -251,7 +353,9 @@ export async function openReader(fileId, hooks, opts = {}) {
     R.openedPos = prog ? prog.page : null;
     R.current = start;
     buildChrome(R, root, hooks);
+    if (R.loadEl) root.appendChild(R.loadEl); // buildChrome の innerHTML で消えた読み込み画面を戻す
     await renderPage(R);
+    finishLoad(R);
     const readerName = hooks.readerName || "";
     if (R.offline) toast("端末に保存したコピーから開いています");
     else if (readerName) toast(`${readerName} として開きました`);
@@ -264,7 +368,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         <button type="button" class="rbtn" data-act="close">← 戻る</button>
         <span class="r-title">開けませんでした</span></div>
       <div class="reader-stage"><div class="page-error">
-        ${err && err.code === "VERSION_CHANGED" ? "内容が更新されています。棚に戻って開き直してください。" : "この本を開けませんでした（" + escapeHtml((err && err.code) || "通信エラー") + "）。"}
+        ${err && err.code === "VERSION_CHANGED" ? "内容が更新されています。棚に戻って開き直してください。" : "この本を開けませんでした（" + escapeHtml(loadErrorText(err)) + "）。"}
         <br><button type="button" data-act="close">本棚へ戻る</button>
         <br><button type="button" data-act="consult-err">この本について相談する</button></div></div>`;
     root.querySelectorAll("[data-act=close]").forEach((b) => b.addEventListener("click", () => closeReader(R, hooks)));
@@ -667,11 +771,18 @@ async function reloadPdf(R) {
     const pdfjsLib = await loadPdfjs();
     const task = (R.offline && R.objectUrl)
       ? pdfjsLib.getDocument({ url: R.objectUrl })
-      : (() => { const src = api.fileSource(R.fileId, R.contentVersion); return pdfjsLib.getDocument({ url: src.url, httpHeaders: src.httpHeaders, disableStream: true, disableAutoFetch: true, rangeChunkSize: 1048576 }); })();
+      : (() => { const src = api.fileSource(R.fileId, R.contentVersion); return pdfjsLib.getDocument({ url: src.url, httpHeaders: src.httpHeaders, disableStream: true, disableAutoFetch: true, rangeChunkSize: 65536 }); })();
     const old = R.pdf;
     const oldTask = R.pdfTask;
+    if (typeof task === "object" && task) {
+      task.onProgress = ({ loaded, total }) => {
+        if (total > 0) setLoad(R, 12 + 76 * Math.min(1, loaded / total), "本を読み込んでいます");
+        else setLoad(R, Math.min(58, (R.load ? R.load.target : 12) + 2), "本を読み込んでいます");
+      };
+    }
     R.pdfTask = task;
     R.pdf = await task.promise;
+    setLoad(R, 92, "ページを広げています");
     destroyPdfDoc(oldTask, old);
     await renderPage(R);
     toast("再読み込みしました");
@@ -2547,7 +2658,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261204085348997-262acc40"), import("./offline-core.js?build=20261204085348997-262acc40")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261204135920397-79bb2a4f"), import("./offline-core.js?build=20261204135920397-79bb2a4f")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);

@@ -2586,3 +2586,59 @@ body.bs-docked .reader { right: clamp(276px, 26vw, 320px); }
 .r-title-sub { font-size: 11px; line-height: 1.2; color: var(--text-3); }
 .r-title-sub .pd-label { color: var(--accent); }
 .reader-foot .foot-aa { font-size: 15px; font-weight: 700; letter-spacing: 0.02em; }
+
+/* ---------- 読み込み画面（ラウンド8: 光が満ちる進捗） ---------- */
+.reader-loading {
+  position: absolute; inset: 0; z-index: 80;
+  background: var(--bg-canvas);
+  display: flex; align-items: center; justify-content: center;
+  overflow: hidden;
+  transition: opacity 0.38s ease;
+}
+.reader-loading.rl-done { opacity: 0; pointer-events: none; }
+.rl-glow {
+  position: absolute; left: 50%; top: 44%; width: 340px; height: 340px;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle, var(--accent-soft) 0%, transparent 65%);
+  opacity: calc(0.25 + 0.75 * var(--p, 0));
+  animation: rl-breathe 3.4s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes rl-breathe { 0%, 100% { scale: 1; } 50% { scale: 1.07; } }
+.rl-back {
+  position: absolute; top: calc(12px + env(safe-area-inset-top)); left: 14px; z-index: 2;
+  min-height: 40px; padding: 8px 14px; border-radius: 999px;
+  background: var(--bg-chrome-solid); color: var(--text);
+  border: 1px solid var(--line-strong); font-size: 13.5px; cursor: pointer;
+}
+.rl-main { position: relative; display: flex; flex-direction: column; align-items: center; padding: 24px; max-width: 340px; }
+.rl-cover {
+  position: relative; width: min(44vw, 196px); aspect-ratio: 0.707;
+  border-radius: 3px 8px 8px 3px; overflow: hidden;
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.4);
+  background: #23201c;
+}
+.rl-cloth {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 18px;
+  background:
+    repeating-linear-gradient(0deg, rgba(255,255,255,0.025) 0 2px, transparent 2px 4px),
+    repeating-linear-gradient(90deg, rgba(0,0,0,0.05) 0 2px, transparent 2px 4px),
+    linear-gradient(150deg, #4a4238, #2e2822 70%);
+}
+.rl-cloth::before { content: ""; position: absolute; left: 7px; top: 0; bottom: 0; width: 1px; background: rgba(255, 255, 255, 0.14); }
+.rl-cloth-title { color: #e8e0cf; font-size: 14px; font-weight: 600; line-height: 1.7; text-align: center; }
+.rl-img {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  filter: saturate(calc(0.25 + 0.75 * var(--p, 0))) brightness(calc(0.55 + 0.45 * var(--p, 0)));
+}
+.rl-shade { position: absolute; inset: 0; background: #04040a; opacity: calc(0.45 * (1 - var(--p, 0))); pointer-events: none; }
+.rl-title {
+  margin: 22px 0 0; font-size: 16.5px; font-weight: 600; color: var(--text); text-align: center;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.rl-pct { margin-top: 10px; font-size: 46px; font-weight: 650; letter-spacing: 0.01em; color: var(--text); line-height: 1; }
+.rl-pct small { font-size: 20px; font-weight: 600; color: var(--muted); margin-left: 2px; }
+.rl-bar { margin-top: 16px; width: min(62vw, 280px); height: 3px; border-radius: 999px; background: color-mix(in oklab, var(--text) 12%, transparent); overflow: hidden; }
+.rl-bar i { display: block; height: 100%; width: calc(var(--p, 0) * 100%); background: var(--accent); border-radius: 999px; box-shadow: 0 0 10px var(--accent-soft); }
+.rl-label { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .rl-glow { animation: none; } }

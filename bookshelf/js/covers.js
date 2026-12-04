@@ -11,7 +11,7 @@
      フォールバックする（エラー表示は出さない）。
    - 生成したページの実アスペクト比でセルの aspect-ratio を DESIGN の
      クリップ範囲（縦長 0.60〜0.85、横長は 1.33 まで）に丸めて更新する。 */
-import { api } from "./api.js?build=20261204085348997-262acc40";
+import { api } from "./api.js?build=20261204135920397-79bb2a4f";
 
 const DB_NAME = "bookshelf-covers";
 const STORE = "covers";
@@ -22,8 +22,8 @@ const COVER_WIDTH = 400; // §8: 解像度は幅400px級に制限する
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204085348997-262acc40").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204085348997-262acc40", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261204135920397-79bb2a4f").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261204135920397-79bb2a4f", import.meta.url).href;
       return lib;
     });
   }
@@ -122,7 +122,7 @@ async function generateCover(book) {
     httpHeaders: src.httpHeaders,
     disableStream: true,      // Range 専用（reader.js と同じ流儀）
     disableAutoFetch: true,
-    rangeChunkSize: 1048576,
+    rangeChunkSize: 65536,
   });
   const pdf = await task.promise;
   try {
@@ -195,6 +195,16 @@ async function loadCover(book) {
     job.finally(() => { if (inflight.get(key) === job) inflight.delete(key); });
   }
   return job;
+}
+
+/* キャッシュだけを覗く（生成はしない）。読み込み画面の表紙表示用 */
+export async function peekCover(book) {
+  const key = coverKey(book);
+  if (!key) return null;
+  try {
+    const hit = await idbGet(key);
+    return hit && hit.blob ? { blob: hit.blob, aspect: hit.aspect || null } : null;
+  } catch (_) { return null; }
 }
 
 /* ---------- セルへの適用 ---------- */
