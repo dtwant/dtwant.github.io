@@ -9,7 +9,7 @@
 
   const READERS = [
     { reader_id: "kaneko", display_name: "Kaneko", badge_color: "#d9b26a" },
-    { reader_id: "partner", display_name: "パートナー", badge_color: "#7fb3c8" },
+    { reader_id: "partner", display_name: "🍑", badge_color: "#7fb3c8" },
   ];
 
   const FOLDERS = [
@@ -41,8 +41,8 @@
       "bk-biseki": { page: 30, through_page: 30, prev_page: null, revision: 8, is_finished: true, finished_at: now - 86400 * 3, last_read_at: now - 86400 * 3, device_label: "この端末" },
     },
     partner: {
-      "bk-kando02": { page: 20, through_page: 20, prev_page: null, revision: 2, is_finished: false, finished_at: null, last_read_at: now - 3600 * 10, device_label: "パートナーの端末" },
-      "bk-kando04": { page: 30, through_page: 30, prev_page: null, revision: 4, is_finished: true, finished_at: now - 86400, last_read_at: now - 86400, device_label: "パートナーの端末" },
+      "bk-kando02": { page: 20, through_page: 20, prev_page: null, revision: 2, is_finished: false, finished_at: null, last_read_at: now - 3600 * 10, device_label: "🍑の端末" },
+      "bk-kando04": { page: 30, through_page: 30, prev_page: null, revision: 4, is_finished: true, finished_at: now - 86400, last_read_at: now - 86400, device_label: "🍑の端末" },
     },
   };
 

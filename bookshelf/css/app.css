@@ -204,6 +204,7 @@ textarea:focus-visible,
 
 /* 読み手バッジ（タップで切替シート） */
 .reader-badge {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -224,6 +225,13 @@ textarea:focus-visible,
   border-radius: 50%;
   background: var(--rb-color, var(--accent));
   flex: 0 0 auto;
+}
+
+/* 見た目（36px）は変えず、当たり判定だけ上下に広げて 44px を確保する */
+.reader-badge::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
 }
 
 .reader-badge .rb-initial {
@@ -580,7 +588,9 @@ main {
   z-index: 0;
 }
 
-/* 小口（紙の束 2.5px — 開き方向と反対の辺へ自動配置） */
+/* 小口（紙の束 2.5px — 開き方向と反対の辺へ自動配置）
+   以前は表紙の外側に 2.5px 張り出させていたため、セルの scrollWidth が恒常的に
+   約3px はみ出していた。表紙面積はそのままに、内側の縁へ重ねる形へ変更した */
 .cell-open:has(> .cov[data-dir="rtl"])::before,
 .cell-open:has(> .cov[data-dir="ltr"])::before {
   content: "";
@@ -588,7 +598,7 @@ main {
   top: 2px;
   bottom: 2px;
   width: 2.5px;
-  z-index: 0;
+  z-index: 3;
   pointer-events: none;
   background: repeating-linear-gradient(
     90deg,
@@ -599,14 +609,14 @@ main {
   );
 }
 .cell-open:has(> .cov[data-dir="rtl"])::before {
-  left: -2.5px;
+  left: 0;
   border-radius: 1px 0 0 1px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), -1px 0 2px rgba(0, 0, 0, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), inset -1px 0 2px rgba(0, 0, 0, 0.28);
 }
 .cell-open:has(> .cov[data-dir="ltr"])::before {
-  right: -2.5px;
+  right: 0;
   border-radius: 0 1px 1px 0;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 1px 0 2px rgba(0, 0, 0, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), inset 1px 0 2px rgba(0, 0, 0, 0.28);
 }
 
 /* 表紙本体（クロス装丁フォールバック＋実表紙コンテナ） */
@@ -669,7 +679,9 @@ main {
   pointer-events: none;
 }
 
-/* 実表紙画像（読み込み中・失敗時は下のクロス装丁がフォールバック） */
+/* 実表紙画像（読み込み中・失敗時は下のクロス装丁がフォールバック）
+   実表紙と布表紙が並んだ時にトーンが浮かないよう、同じ光の下に置く程度の
+   軽い減衰だけをかける（背溝とリムのオーバーレイは元から共通） */
 .cov .cov-img {
   position: absolute;
   inset: 0;
@@ -677,6 +689,7 @@ main {
   height: 100%;
   object-fit: cover;
   z-index: 1;
+  filter: saturate(0.88) brightness(0.94) contrast(1.02);
 }
 
 /* クロス装丁のタイポ（UI ルール準拠でサンセリフ） */
@@ -1382,10 +1395,10 @@ button.cov { min-height: 0; }
 
 .reader-bar .rbtn,
 .reader-bar .reader-badge.rb-mini {
-  width: 40px;
-  min-width: 40px;
-  height: 40px;
-  min-height: 40px;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  min-height: 44px;
   padding: 0;
   border-radius: 999px;
   background: var(--bg-chrome-solid);
@@ -1402,7 +1415,7 @@ button.cov { min-height: 0; }
 .reader-bar .r-title {
   flex: 1;
   min-width: 0;
-  height: 40px;
+  height: 44px;
   padding: 0 14px;
   border-radius: 999px;
   background: var(--bg-chrome-solid);
@@ -1877,6 +1890,13 @@ button.cov { min-height: 0; }
   color: var(--text-2);
 }
 
+/* 検索結果の受け皿: 棚行のフルブリード（負マージン）を包む側でも相殺し、
+   フォルダ画面（セクション直下）と同じ見え方・寸法に揃える */
+.search-results {
+  margin: 0 calc(var(--page-px) * -1);
+  padding: 0 var(--page-px);
+}
+
 .search-box {
   display: flex;
   gap: 8px;
@@ -2107,9 +2127,49 @@ button.cov { min-height: 0; }
   font-weight: 500;
   color: var(--text-1);
   box-shadow: var(--rim-top), var(--shadow-chrome);
+  /* left:50% のまま shrink-to-fit だと残り半分の幅で折り返し、短い文でも
+     「切り替えまし/た」のように途中で割れる。内容幅を正とし、上限だけ画面幅で止める */
+  width: max-content;
   max-width: calc(100% - 32px);
   text-align: center;
+  text-wrap: balance;
 }
+
+/* アプリ更新の知らせ: 浮遊ピルはコンテンツに重なるため、ヘッダー直下の
+   帯（レイアウト内）として出す。押すまで/時間切れまで帯が居場所を確保し、
+   履歴行や見出しに被さることはない */
+.update-bar {
+  position: relative;
+  z-index: 29;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px 6px 16px;
+  background: var(--bg-elevated);
+  border-bottom: 0.5px solid var(--border-med);
+  box-shadow: var(--rim-top);
+  font-size: var(--fs-body-sm);
+  font-weight: 500;
+  color: var(--text-1);
+  animation: update-bar-in 220ms ease-out;
+}
+.update-bar-text { flex: 1; min-width: 0; }
+.update-bar-action {
+  flex: none;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform var(--dur-press) var(--ease-press), opacity var(--dur-press) var(--ease-press);
+}
+.update-bar-action:active { transform: scale(0.96); }
+@keyframes update-bar-in { from { opacity: 0; } to { opacity: 1; } }
 
 /* リーダー内通知: 下部スクラバーカプセルの直上に静かなピルで出し、本文冒頭を隠さない */
 .toast.toast-reader {
@@ -2207,6 +2267,7 @@ button.cov { min-height: 0; }
 .seg-btn,
 .rsheet-adjust .seg-btn,
 .rsheet-offline .seg-btn {
+  position: relative;
   flex: 1;
   min-height: 36px;
   padding: 6px 6px;
@@ -2286,6 +2347,7 @@ button.cov { min-height: 0; }
 }
 
 .rtab {
+  position: relative;
   flex: 1;
   min-height: 36px;
   padding: 6px 8px;
@@ -2302,6 +2364,15 @@ button.cov { min-height: 0; }
   color: var(--text-1);
   font-weight: 600;
   box-shadow: var(--rim-top), 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+
+/* セグメントとタブは見た目（36px）を変えず、当たり判定だけ上下 4px ずつ広げて 44px を確保する。
+   拡大部分は親行のパディング（4px）の内側に収まるため、隣の要素の判定とは重ならない */
+.seg-btn::after,
+.rtab::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
 }
 
 .rsheet-body { padding-top: 2px; }
@@ -2469,9 +2540,7 @@ button.cov { min-height: 0; }
 /* ---------- 狭幅レスポンシブ調整 ---------- */
 @media (max-width: 560px) {
   .reader-bar { gap: 6px; padding-left: 10px; padding-right: 10px; }
-  .reader-bar .rbtn,
-  .reader-bar .reader-badge.rb-mini { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
-  .reader-bar .r-title { height: 44px; padding: 0 12px; font-size: 12.5px; }
+  .reader-bar .r-title { padding: 0 12px; font-size: 12.5px; }
 }
 
 /* ---------- 広幅（タブレット・PC ≥600px） ---------- */
@@ -2616,7 +2685,7 @@ body.bs-docked .reader { right: clamp(276px, 26vw, 320px); }
   opacity: 0; will-change: transform, opacity;
 }
 .rl-cone {
-  top: -12px; left: 50%; width: 440px; height: 640px;
+  top: -12px; left: 50%; width: min(440px, 100%); height: 640px;
   transform-origin: 50% 0%;
   transform: translate3d(-50%, 0, 0) scaleY(0.88) scaleX(0.92);
   background: conic-gradient(from 148deg at 50% 0%, transparent 0deg, rgba(250, 246, 238, 0.055) 14deg, rgba(250, 246, 238, 0.155) 32deg, rgba(250, 246, 238, 0.055) 50deg, transparent 64deg);
@@ -2681,7 +2750,8 @@ body.bs-docked .reader { right: clamp(276px, 26vw, 320px); }
 }
 .rl-ringline { border: 1px solid rgba(255, 255, 255, 0.065); will-change: transform, opacity; }
 .rl-ringline-in { width: 81.5%; height: 81.5%; opacity: 0.45; animation: rl-breath-ring 3.8s ease-in-out infinite; }
-.rl-ringline-out { width: 97.7%; height: 97.7%; border-color: rgba(255, 255, 255, 0.04); opacity: 0.35; animation: rl-breath-ring-outer 3.8s ease-in-out infinite; }
+/* 外側のリングは呼吸の最大拡大（scale 1.04）でも舞台内に収まる大きさにする */
+.rl-ringline-out { width: 93.5%; height: 93.5%; border-color: rgba(255, 255, 255, 0.04); opacity: 0.35; animation: rl-breath-ring-outer 3.8s ease-in-out infinite; }
 @keyframes rl-breath-glow { 0%, 100% { transform: scale(0.91); opacity: 0.32; } 50% { transform: scale(1.06); opacity: 0.62; } }
 @keyframes rl-breath-ring { 0%, 100% { transform: scale(0.975); opacity: 0.32; } 50% { transform: scale(1.028); opacity: 0.65; } }
 @keyframes rl-breath-ring-outer { 0%, 100% { transform: scale(0.985); opacity: 0.22; } 50% { transform: scale(1.04); opacity: 0.50; } }
@@ -2702,15 +2772,14 @@ body.bs-docked .reader { right: clamp(276px, 26vw, 320px); }
 .rl-orbit { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; transition: transform 900ms cubic-bezier(0.19, 1, 0.22, 1), opacity 700ms cubic-bezier(0.19, 1, 0.22, 1); }
 .reader-loading.rl-lit .rl-orbit { opacity: 0; transform: scale(1.06); }
 .rl-node { position: absolute; width: 3px; height: 3px; border-radius: 50%; background: var(--rl-warm); opacity: 0.14; will-change: transform, opacity; }
-.rl-beacon-rotor { position: absolute; inset: 0; will-change: transform; }
+/* ローターは全面の箱だと回転時に四隅が舞台の外へはみ出すため、中心の点にする。
+   ビーコンのグローは要素の箱でなく box-shadow で描き、はみ出し計測にも乗せない */
+.rl-beacon-rotor { position: absolute; top: 50%; left: 50%; width: 0; height: 0; will-change: transform; }
 .rl-beacon {
-  position: absolute; top: calc(50% - var(--rl-stage) * 0.471); left: 50%;
+  position: absolute; top: calc(var(--rl-stage) * -0.452); left: 0;
   width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%;
   background: var(--rl-light);
-}
-.rl-beacon::before {
-  content: ""; position: absolute; inset: -9px; border-radius: 50%;
-  background: radial-gradient(circle, rgba(250, 248, 244, 0.72) 0%, rgba(250, 248, 244, 0.18) 45%, transparent 75%);
+  box-shadow: 0 0 10px 3px rgba(250, 248, 244, 0.55), 0 0 24px 9px rgba(250, 248, 244, 0.16);
 }
 
 /* 本の組立（表紙・暗幕・ページ束） */
