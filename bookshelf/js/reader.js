@@ -15,12 +15,12 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261205033755260-d3569b3b";
-import * as pages from "./pages.js?build=20261205033755260-d3569b3b";
-import { openSheet, toast } from "./sheet.js?build=20261205033755260-d3569b3b";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261205033755260-d3569b3b";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261205033755260-d3569b3b";
-import { recordOpenFailure } from "./openlog.js?build=20261205033755260-d3569b3b";
+import { api, ApiError, apiUrl } from "./api.js?build=20261205070235352-0f42411d";
+import * as pages from "./pages.js?build=20261205070235352-0f42411d";
+import { openSheet, toast } from "./sheet.js?build=20261205070235352-0f42411d";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261205070235352-0f42411d";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261205070235352-0f42411d";
+import { recordOpenFailure } from "./openlog.js?build=20261205070235352-0f42411d";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -37,12 +37,25 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205033755260-d3569b3b").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205033755260-d3569b3b", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205070235352-0f42411d").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205070235352-0f42411d", import.meta.url).href;
       return lib;
     });
   }
   return pdfjsLibPromise;
+}
+
+/* TeX 組版（dvipdfmx 系）の本が使う日本語 CID フォントは定義済み CMap を参照するだけで
+   埋め込まれていないため、pdf.js には CMap と標準フォントの場所を必ず渡す。
+   渡さないとフォント読み込みが例外で失敗し、日本語の字だけが空白になる（ラウンド10 追記）。
+   URL はモジュール相対（workerSrc と同じ流儀）なので Pages / Worker どちらの配信元でも
+   同一オリジンに解決される。版パラメータは付けない（pdf.js がファイル名を後ろに足すため）。 */
+function pdfjsFontParams() {
+  return {
+    cMapUrl: new URL("../vendor/pdfjs/cmaps/", import.meta.url).href,
+    cMapPacked: true,
+    standardFontDataUrl: new URL("../vendor/pdfjs/standard_fonts/", import.meta.url).href,
+  };
 }
 
 /* ---------- ローカル退避（読み手×本で分離） ---------- */
@@ -98,7 +111,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261205033755260-d3569b3b");
+  const offline = await import("./offline.js?build=20261205070235352-0f42411d");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -564,7 +577,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261205033755260-d3569b3b").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261205070235352-0f42411d").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -580,7 +593,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261205033755260-d3569b3b").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261205070235352-0f42411d").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -603,7 +616,7 @@ export async function openReader(fileId, hooks, opts = {}) {
     if (offlineBlob) {
       // 端末保存は Blob から直接読む（Range 設定なし＝全件が手元にある）
       R.objectUrl = URL.createObjectURL(offlineBlob);
-      task = pdfjsLib.getDocument({ url: R.objectUrl });
+      task = pdfjsLib.getDocument({ url: R.objectUrl, ...pdfjsFontParams() });
     } else {
       const src = api.fileSource(fileId, R.contentVersion);
       task = pdfjsLib.getDocument({
@@ -612,6 +625,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         disableStream: true,      // Range 専用（Phase 0 結論）
         disableAutoFetch: true,   // Range 専用（Phase 0 結論）
         rangeChunkSize: 65536,
+        ...pdfjsFontParams(),
       });
     }
     if (typeof task === "object" && task) {
@@ -1099,8 +1113,8 @@ async function reloadPdf(R) {
   try {
     const pdfjsLib = await loadPdfjs();
     const task = (R.offline && R.objectUrl)
-      ? pdfjsLib.getDocument({ url: R.objectUrl })
-      : (() => { const src = api.fileSource(R.fileId, R.contentVersion); return pdfjsLib.getDocument({ url: src.url, httpHeaders: src.httpHeaders, disableStream: true, disableAutoFetch: true, rangeChunkSize: 65536 }); })();
+      ? pdfjsLib.getDocument({ url: R.objectUrl, ...pdfjsFontParams() })
+      : (() => { const src = api.fileSource(R.fileId, R.contentVersion); return pdfjsLib.getDocument({ url: src.url, httpHeaders: src.httpHeaders, disableStream: true, disableAutoFetch: true, rangeChunkSize: 65536, ...pdfjsFontParams() }); })();
     const old = R.pdf;
     const oldTask = R.pdfTask;
     if (typeof task === "object" && task) {
@@ -2998,7 +3012,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261205033755260-d3569b3b"), import("./offline-core.js?build=20261205033755260-d3569b3b")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261205070235352-0f42411d"), import("./offline-core.js?build=20261205070235352-0f42411d")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);

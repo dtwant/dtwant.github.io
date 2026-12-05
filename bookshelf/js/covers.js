@@ -19,7 +19,7 @@
      （stale-while-revalidate）。取得失敗時はビュー内で最大2回まで再試行する。
    - 生成したページの実アスペクト比でセルの aspect-ratio を DESIGN の
      クリップ範囲（縦長 0.60〜0.85、横長は 1.33 まで）に丸めて更新する。 */
-import { api } from "./api.js?build=20261205033755260-d3569b3b";
+import { api } from "./api.js?build=20261205070235352-0f42411d";
 
 const DB_NAME = "bookshelf-covers";
 const STORE = "covers";
@@ -30,12 +30,22 @@ const COVER_WIDTH = 400; // §8: 解像度は幅400px級に制限する
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205033755260-d3569b3b").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205033755260-d3569b3b", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205070235352-0f42411d").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205070235352-0f42411d", import.meta.url).href;
       return lib;
     });
   }
   return pdfjsLibPromise;
+}
+
+/* reader.js の pdfjsFontParams と同じ理由（日本語 CID フォントの CMap 必須）。
+   表紙生成でも渡さないと日本語タイトル部分が空白の表紙になる。 */
+function pdfjsFontParams() {
+  return {
+    cMapUrl: new URL("../vendor/pdfjs/cmaps/", import.meta.url).href,
+    cMapPacked: true,
+    standardFontDataUrl: new URL("../vendor/pdfjs/standard_fonts/", import.meta.url).href,
+  };
 }
 
 /* ---------- IndexedDB ---------- */
@@ -141,6 +151,7 @@ async function generateCover(book) {
     disableStream: true,      // Range 専用（reader.js と同じ流儀）
     disableAutoFetch: true,
     rangeChunkSize: 65536,
+    ...pdfjsFontParams(),
   });
   const pdf = await task.promise;
   try {
