@@ -1,12 +1,12 @@
 /* 本棚アプリ Phase 1 フロント骨格 — メインコントローラ。
    作法: 同期状態の表示はヘッダー内バッジのみ。書名は全ての本に常時表示。
    データ取得は API 優先、無ければ fixtures.js へフォールバック（api.js が判定）。 */
-import { api, apiUrl, ApiError } from "./api.js?build=20261205083453038-add5bfa6";
-import * as pages from "./pages.js?build=20261205083453038-add5bfa6";
-import { openSheet, toast } from "./sheet.js?build=20261205083453038-add5bfa6";
-import { openConsultSheet, deviceLabel } from "./consult.js?build=20261205083453038-add5bfa6";
-import { watchCover } from "./covers.js?build=20261205083453038-add5bfa6";
-import { installUpdateUI } from "./update.js?build=20261205083453038-add5bfa6";
+import { api, apiUrl, ApiError } from "./api.js?build=20261205093810075-2c9d76f2";
+import * as pages from "./pages.js?build=20261205093810075-2c9d76f2";
+import { openSheet, toast } from "./sheet.js?build=20261205093810075-2c9d76f2";
+import { openConsultSheet, deviceLabel } from "./consult.js?build=20261205093810075-2c9d76f2";
+import { watchCover } from "./covers.js?build=20261205093810075-2c9d76f2";
+import { installUpdateUI } from "./update.js?build=20261205093810075-2c9d76f2";
 
 const state = {
   readers: [],
@@ -111,11 +111,11 @@ async function boot() {
   // 例外（ラウンド6）：圏外の冷起動などでセッション自体が取れなかった時は、端末保存がある場合に限り
   // 選択シートで塞がずに棚フォールバック（保存した本だけ開ける）へ進む。読み手はスナップショット側を使う。
   if (!state.reader) {
-    const hasOffline = !session && await import("./offline.js?build=20261205083453038-add5bfa6").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
+    const hasOffline = !session && await import("./offline.js?build=20261205093810075-2c9d76f2").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
     if (!hasOffline) await openReaderSwitchSheet(true);
   }
   // 復帰順序: セッション確認 → ローカル退避の再送 → 棚取得
-  const readerMod = await import("./reader.js?build=20261205083453038-add5bfa6");
+  const readerMod = await import("./reader.js?build=20261205093810075-2c9d76f2");
   await readerMod.flushPendingProgress().catch(() => {});
   await loadShelf();
   // 再読み込みで採用した履歴エントリがあれば、画面（タブ・フォルダ・リーダー・スクロール）を復元する（#7）
@@ -291,7 +291,6 @@ function navState() {
   return { bs: 1, gen: navGenSeq, tab: state.tab, folderId: state.folderId || null, reader: readerOpenId };
 }
 function navPush() {
-  exitArmedAt = 0; // 内部遷移が起きたら離脱の武装は解除する（最下層ガード）
   navGenSeq += 1;
   try { history.pushState(navState(), ""); } catch (_) {}
 }
@@ -327,28 +326,18 @@ function closeReaderFromNav() {
   readerOpenId = null; // onClose 側の「自分で閉じた」判定と二重処理を防ぐため先に落とす
   window.dispatchEvent(new CustomEvent("bookshelf:nav-close-reader"));
 }
-/* 最下層ガード（Kaneko 依頼 2026-12-05）: 左端スワイプ（ブラウザの戻る）で本棚の
-   一番手前からサイトのホームへ落ちてしまうのを防ぐ。履歴の底に
-   [ベース（base）][ガード（guard）] の2段を置き、普段はガードの上に居る。
-   ガードを越えてベースへ落ちる popstate が来たら「離脱の試み」とみなし、
-   ガードを積み直してアプリ内に留まり、トーストで知らせる。短時間（約2秒）以内に
-   もう一度ベースへ落ちたら、今度は本当に history.back() でホームへ抜ける。
-   内部遷移（navPush）が起きたら武装は解除する（戻る連打の誤爆防止）。 */
-let exitArmedAt = 0;
-const EXIT_ARM_MS = 2000;
+/* 最下層ガード（Kaneko 依頼 2026-12-05、同日仕様変更）: 左端スワイプ
+   （ブラウザの戻る）で本棚の一番手前からサイトのホームへ落ちてしまうのを防ぐ。
+   履歴の底に [ベース（base）][ガード（guard）] の2段を置き、普段はガードの上に居る。
+   ガードを越えてベースへ落ちる popstate が来たら、ガードを積み直してアプリ内に
+   留まり続ける。当初は「2回目のスワイプでホームへ抜ける＋トースト」だったが、
+   操作感が微妙との Kaneko の指摘で、底では何も起きない仕様に変更した。
+   サイトのホームへ出る手段はヘッダーの家ボタンだけにする。 */
 function navPushGuard() {
   try { history.pushState({ ...navState(), guard: true }, ""); } catch (_) {}
 }
 function handleBaseBack() {
-  const now = Date.now();
-  if (exitArmedAt && now - exitArmedAt <= EXIT_ARM_MS) {
-    exitArmedAt = 0;
-    try { history.back(); } catch (_) {} // 2回目: 本当にサイトのホームへ抜ける
-    return;
-  }
-  exitArmedAt = now;
-  navPushGuard();
-  toast("もう一度スワイプでサイトのホームへ戻ります");
+  navPushGuard(); // 底では受け止めて留まるだけ（トーストも離脱もしない）
 }
 
 function navInit() {
@@ -428,7 +417,7 @@ async function loadShelf() {
 /* 棚が読めない時（圏外起動など）のフォールバック：端末保存の一覧を棚ビューに出す */
 async function renderOfflineShelfFallback(view) {
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js?build=20261205083453038-add5bfa6"), import("./offline-core.js?build=20261205083453038-add5bfa6")]); } catch { return; }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261205093810075-2c9d76f2"), import("./offline-core.js?build=20261205093810075-2c9d76f2")]); } catch { return; }
   const saved = await offline.listSaved().catch(() => []);
   if (!saved.length || !document.body.contains(view)) return;
   const box = document.createElement("div");
@@ -815,7 +804,7 @@ async function openBook(fileId, opts = {}) {
   readerOpenId = fileId;
   if (!opts.fromPop) navPush();
   readerEntryGen = navGenSeq;
-  const readerMod = await import("./reader.js?build=20261205083453038-add5bfa6");
+  const readerMod = await import("./reader.js?build=20261205093810075-2c9d76f2");
   await readerMod.openReader(fileId, {
     readerName: state.reader ? state.reader.display_name : "",
     readerColor: state.reader ? state.reader.badge_color : "#999",
@@ -837,7 +826,7 @@ async function openBook(fileId, opts = {}) {
 /* ---------- 読み手切替シート ---------- */
 async function pendingForCurrentReader() {
   // 退避は読み手×本のキーで分かれている（reader.js）。旧形式の単一キーが残っていれば読み手一致分だけ拾う
-  const readerMod = await import("./reader.js?build=20261205083453038-add5bfa6");
+  const readerMod = await import("./reader.js?build=20261205093810075-2c9d76f2");
   const mine = readerMod.listPending().filter((p) => state.reader && p.reader_id === state.reader.reader_id);
   const legacyRaw = localStorage.getItem("bookshelf.pendingProgress");
   if (legacyRaw) {
@@ -883,7 +872,7 @@ function openReaderSwitchSheet(firstTime = false) {
       // 連打で複数の切替が並行しないよう、処理中は全選択肢を無効化する
       list.querySelectorAll(".reader-option").forEach((x) => { x.disabled = true; });
       if (hasUnsaved && pendingChoice === "save") {
-        const readerMod = await import("./reader.js?build=20261205083453038-add5bfa6");
+        const readerMod = await import("./reader.js?build=20261205093810075-2c9d76f2");
         await readerMod.flushPendingProgress().catch(() => {});
       } else if (hasUnsaved) {
         // 既定は破棄：現在の読み手の退避キーだけを消す（他人の退避には触れない）
@@ -1182,7 +1171,7 @@ function renderSettings() {
 async function renderOfflineSettings(box) {
   if (!box) return;
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js?build=20261205083453038-add5bfa6"), import("./offline-core.js?build=20261205083453038-add5bfa6")]); }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261205093810075-2c9d76f2"), import("./offline-core.js?build=20261205093810075-2c9d76f2")]); }
   catch { box.innerHTML = ""; return; }
   const draw = async () => {
     const saved = await offline.listSaved().catch(() => []);

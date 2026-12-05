@@ -17,9 +17,13 @@
      症状になっていた。対策として、現行版キーが外れたら同一 file_id の
      旧版キャッシュを即時表示し、裏で現行版を取り直して差し替える
      （stale-while-revalidate）。取得失敗時はビュー内で最大2回まで再試行する。
+   - 不正 blob の回復（2026-12-05 追加）: サーバー表紙は復号できた場合のみ
+     IDB へ保存し、表示に失敗した blob はその本のキャッシュを全版削除して
+     再試行する。どちらも「壊れた blob が現行キーで残り続け、表紙が永久に
+     回復しない」事故（実機で第七王子01〜03 が装丁のまま固まった件）への対策。
    - 生成したページの実アスペクト比でセルの aspect-ratio を DESIGN の
      クリップ範囲（縦長 0.60〜0.85、横長は 1.33 まで）に丸めて更新する。 */
-import { api } from "./api.js?build=20261205083453038-add5bfa6";
+import { api } from "./api.js?build=20261205093810075-2c9d76f2";
 
 const DB_NAME = "bookshelf-covers";
 const STORE = "covers";
@@ -30,8 +34,8 @@ const COVER_WIDTH = 400; // §8: 解像度は幅400px級に制限する
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205083453038-add5bfa6").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205083453038-add5bfa6", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205093810075-2c9d76f2").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205093810075-2c9d76f2", import.meta.url).href;
       return lib;
     });
   }
@@ -92,6 +96,20 @@ async function idbGet(key) {
 async function idbPut(rec) {
   await tx("readwrite", (store) => reqToPromise(store.put(rec)));
   await evictIfNeeded();
+}
+async function idbDelete(key) {
+  await tx("readwrite", (store) => reqToPromise(store.delete(key)));
+}
+/* その本のキャッシュを全版まとめて消す（表示できない blob が入った時の回復用）。
+   現行キーだけ消しても、旧版救済（stale-while-revalidate）が同じ不正 blob を
+   返し続けることがあるため、file_id 単位で消す。 */
+async function idbDeleteFileVersions(fileId) {
+  const all = await tx("readonly", (store) => reqToPromise(store.getAll()));
+  const prefix = `${fileId}@`;
+  const keys = (all || []).filter((r) => r && typeof r.key === "string" && r.key.startsWith(prefix)).map((r) => r.key);
+  if (keys.length) {
+    await tx("readwrite", (store) => Promise.all(keys.map((k) => reqToPromise(store.delete(k)))));
+  }
 }
 /* 同一 file_id の旧版キャッシュを探す（版差し替えで現行キーが外れた時の救済用）。
    last_used が最新のものを返す。該当が無ければ null。 */
@@ -184,14 +202,26 @@ async function fetchAndCacheCover(book, key) {
   if (key && (book.cover_page || 1) === 1) {
     const sb = await api.fetchCoverBlob(book.file_id).catch(() => null);
     if (sb) {
+      /* 復号できた場合のみ保存・返却する。復号できない blob を IDB に入れると、
+         loadCover がそれを返し続け、その本の表紙が永久に回復しなくなる
+         （2026-12-05 実機障害: 第七王子01〜03 が装丁のまま固まった件の対策）。
+         復号できないサーバー blob は捨てて、下の端末生成へフォールバックする。 */
       let aspect = null;
-      try {
-        const bmp = await createImageBitmap(sb);
-        aspect = bmp.width / bmp.height;
-        if (bmp.close) bmp.close();
-      } catch (_) { /* 比率が取れなくても表示は続ける */ }
-      idbPut({ key, blob: sb, size: sb.size, aspect, last_used: Date.now() }).catch(() => {});
-      return { blob: sb, aspect };
+      let decodable = false;
+      if (typeof createImageBitmap === "function") {
+        try {
+          const bmp = await createImageBitmap(sb);
+          aspect = bmp.width / bmp.height;
+          if (bmp.close) bmp.close();
+          decodable = true;
+        } catch (_) { decodable = false; }
+      } else {
+        decodable = true; // 検証手段が無い環境では従来どおり受け入れる
+      }
+      if (decodable) {
+        idbPut({ key, blob: sb, size: sb.size, aspect, last_used: Date.now() }).catch(() => {});
+        return { blob: sb, aspect };
+      }
     }
   }
   // 生成（同時2件まで）
@@ -214,6 +244,9 @@ async function loadCover(book) {
   if (key && inflight.has(key)) return inflight.get(key);
   const job = (async () => {
     // 1) IndexedDB キャッシュ（現行版キー）
+    //    ここでは blob の復号検証をしない: 全セルで復号を回すコストを避けるためで、
+    //    不正 blob は表示側（applyCover の img.onerror）が検知してキャッシュを
+    //    消し、再試行で回復する経路に寄せている。
     if (key) {
       try {
         const hit = await idbGet(key);
@@ -291,7 +324,14 @@ async function applyCover(covEl, book, attempt = 0) {
       img.setAttribute("aria-hidden", "true");
       covEl.appendChild(img);
     }
-    img.onerror = () => { try { img.remove(); } catch (_) {} delete covEl.dataset.coverDone; };
+    img.onerror = () => {
+      try { img.remove(); } catch (_) {}
+      /* 表示できない blob はキャッシュ側の不良とみなし、その本のキャッシュ
+         （現行キー＋旧版）を消してから再試行する。消さずに再試行しても
+         loadCover が同じ不正 blob を返し続け、表紙が永久に回復しない。 */
+      idbDeleteFileVersions(book.file_id).catch(() => {});
+      scheduleCoverRetry(covEl, book, attempt);
+    };
     img.src = url;
   } catch (_) {
     // 圏外・版不一致・生成失敗はすべて静かに装丁カバーのままにする（再試行はする）
