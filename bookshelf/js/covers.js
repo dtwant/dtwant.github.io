@@ -19,7 +19,7 @@
      （stale-while-revalidate）。取得失敗時はビュー内で最大2回まで再試行する。
    - 生成したページの実アスペクト比でセルの aspect-ratio を DESIGN の
      クリップ範囲（縦長 0.60〜0.85、横長は 1.33 まで）に丸めて更新する。 */
-import { api } from "./api.js?build=20261205030551161-e5960853";
+import { api } from "./api.js?build=20261205033755260-d3569b3b";
 
 const DB_NAME = "bookshelf-covers";
 const STORE = "covers";
@@ -30,8 +30,8 @@ const COVER_WIDTH = 400; // §8: 解像度は幅400px級に制限する
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205030551161-e5960853").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205030551161-e5960853", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205033755260-d3569b3b").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205033755260-d3569b3b", import.meta.url).href;
       return lib;
     });
   }

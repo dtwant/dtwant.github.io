@@ -15,12 +15,12 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261205030551161-e5960853";
-import * as pages from "./pages.js?build=20261205030551161-e5960853";
-import { openSheet, toast } from "./sheet.js?build=20261205030551161-e5960853";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261205030551161-e5960853";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261205030551161-e5960853";
-import { recordOpenFailure } from "./openlog.js?build=20261205030551161-e5960853";
+import { api, ApiError, apiUrl } from "./api.js?build=20261205033755260-d3569b3b";
+import * as pages from "./pages.js?build=20261205033755260-d3569b3b";
+import { openSheet, toast } from "./sheet.js?build=20261205033755260-d3569b3b";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261205033755260-d3569b3b";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261205033755260-d3569b3b";
+import { recordOpenFailure } from "./openlog.js?build=20261205033755260-d3569b3b";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -37,8 +37,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205030551161-e5960853").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205030551161-e5960853", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205033755260-d3569b3b").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205033755260-d3569b3b", import.meta.url).href;
       return lib;
     });
   }
@@ -98,7 +98,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261205030551161-e5960853");
+  const offline = await import("./offline.js?build=20261205033755260-d3569b3b");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -385,7 +385,7 @@ function teardownAttempt(R) {
   if (R.onPageHide) window.removeEventListener("pagehide", R.onPageHide);
   if (R.onVis) document.removeEventListener("visibilitychange", R.onVis);
   if (R.onKey) document.removeEventListener("keydown", R.onKey);
-  if (R.onPop) window.removeEventListener("popstate", R.onPop);
+  if (R.onNavClose) window.removeEventListener("bookshelf:nav-close-reader", R.onNavClose);
   if (R.onReaderChanged) window.removeEventListener("bookshelf:reader-changed", R.onReaderChanged);
   if (R.resizeObs) R.resizeObs.disconnect();
   R.prefetchToken = (R.prefetchToken || 0) + 1;
@@ -527,7 +527,6 @@ export async function openReader(fileId, hooks, opts = {}) {
     conflict: null, turnsWhilePill: 0, returnJump: null,
     openedPos: null, renderSeq: 0, renderTask: null, closed: false,
     hooksRef: hooks, prevPage: null, pendingPrevToSend: null, lastError: null,
-    historyPushed: false, closedViaPop: false,
     // ラウンド5: Slot／見開き／トリミング／先読み
     slots: [], slotIdx: -1, aspects: new Map(), pageCache: new Map(), cacheBucket: null,
     fracMemo: new Map(), activePairFrac: null,
@@ -545,8 +544,10 @@ export async function openReader(fileId, hooks, opts = {}) {
   };
   initLoadOverlay(R, root, hooks);
   window.addEventListener("bookshelf:reader-changed", R.onReaderChanged);
-  R.onPop = () => { R.closedViaPop = true; if (!R.closed) closeReader(R, hooks); };
-  window.addEventListener("popstate", R.onPop);
+  // 履歴は app.js の nav 層が一元管理する（#7）。リーダーは自前の pushState／popstate を
+  // 持たず、nav 層からの閉鎖依頼に応じるだけにする
+  R.onNavClose = () => { if (!R.closed) closeReader(R, hooks); };
+  window.addEventListener("bookshelf:nav-close-reader", R.onNavClose);
 
   try {
     // 開く経路は3通り（ラウンド6）：保存一覧からの明示起動（スナップショット）／通常の open／
@@ -563,7 +564,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261205030551161-e5960853").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261205033755260-d3569b3b").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -579,7 +580,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261205030551161-e5960853").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261205033755260-d3569b3b").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -658,8 +659,7 @@ export async function openReader(fileId, hooks, opts = {}) {
     const readerName = hooks.readerName || "";
     if (R.offline) toast("端末に保存したコピーから開いています");
     else if (readerName) toast(`${readerName} として開きました`);
-    // ブラウザバックで棚へ戻れるように履歴を積む
-    try { history.pushState({ bookshelfReader: fileId }, ""); R.historyPushed = true; } catch (_) {}
+    // 履歴エントリは app.js の nav 層が開封時に積んでいる（#7。一元化のためここでは触らない）
   } catch (err) {
     R.lastError = err;
     if (R.objectUrl) { URL.revokeObjectURL(R.objectUrl); R.objectUrl = null; } // 失敗時に Blob URL を残さない
@@ -2998,7 +2998,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261205030551161-e5960853"), import("./offline-core.js?build=20261205030551161-e5960853")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261205033755260-d3569b3b"), import("./offline-core.js?build=20261205033755260-d3569b3b")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
@@ -3487,11 +3487,7 @@ function closeReader(R, hooks) {
   }
   R.closed = true;
   disposeLoad(R); // 読み込み中なら rAF・タイマー・表紙 URL を止める
-  // UI から閉じた場合は、積んだ履歴を戻して popstate と対にする（二重処理は R.closed で防ぐ）
-  if (R.historyPushed && !R.closedViaPop) {
-    R.closedViaPop = true;
-    try { history.back(); } catch (_) {}
-  }
+  // 履歴の帳尻は app.js の nav 層が hooks.onClose で行う（#7。リーダーは履歴に触らない）
   if (R.saveTimer) clearTimeout(R.saveTimer);
   if (R.hudTimer) clearTimeout(R.hudTimer);
   // 自分で入った全画面だけを戻す（開く前から全画面だった場合は触らない）
@@ -3499,7 +3495,7 @@ function closeReader(R, hooks) {
   if (R.onPageHide) window.removeEventListener("pagehide", R.onPageHide);
   if (R.onVis) document.removeEventListener("visibilitychange", R.onVis);
   if (R.onKey) document.removeEventListener("keydown", R.onKey);
-  if (R.onPop) window.removeEventListener("popstate", R.onPop);
+  if (R.onNavClose) window.removeEventListener("bookshelf:nav-close-reader", R.onNavClose);
   if (R.onReaderChanged) window.removeEventListener("bookshelf:reader-changed", R.onReaderChanged);
   if (R.resizeObs) R.resizeObs.disconnect();
   R.prefetchToken++;
