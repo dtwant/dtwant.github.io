@@ -24,6 +24,15 @@ export class ApiError extends Error {
 
 const TOKEN_KEY = "bookshelf.sessionToken";
 const DEVICE_KEY = "bookshelf.deviceId";
+/* ゲートトークン（ラウンド11 Phase 3: S-1→S-2 移行、設計メモ impl-phase3-design.md）:
+   ランチャーから渡されるゲート証跡は恒久資格なので端末に保存しない。受け取り次第
+   Worker で短命な署名付きゲートトークン（30分）へ交換し、保存するのはトークンと
+   有効期限のみ。有効期限はサーバー側 exp で強制されるため localStorage に置いても
+   寿命は延びない（PWA 冷起動でも期限内なら再入場なしで発行できるようにする）。 */
+const GATE_TOKEN_KEY = "bookshelf.gateToken";
+const GATE_TOKEN_EXP_KEY = "bookshelf.gateTokenExp";
+const LEGACY_PROOF_KEY = "bookshelf.gateProof"; // 旧方式の保存キー（移行時に一度だけ使い削除する）
+const GATE_TOKEN_MARGIN_SEC = 30; // 期限切れ間際のトークンは使わず再入場扱いにする余裕
 
 /* API の接続先（サイト同一オリジン配信対応）:
    本棚の画面は dtwant.github.io/bookshelf/ からも配信される（サイト PWA の中で
@@ -57,6 +66,14 @@ class Api {
     this.readerId = null;
     this.token = sessionStorage.getItem(TOKEN_KEY) || null;
     this._readerGen = 0; // 読み手切替のたびに進める。応答採用の世代照合に使う
+    this._pendingProof = null; // #gate= で受け取った証跡（メモリ上のみ。保存しない）
+    this.gateReentryNeeded = false; // 入場材料が無く、ランチャー再入場の案内が要る状態
+    this._gateToken = null;
+    this._gateTokenExp = 0;
+    try {
+      this._gateToken = localStorage.getItem(GATE_TOKEN_KEY) || null;
+      this._gateTokenExp = Number(localStorage.getItem(GATE_TOKEN_EXP_KEY) || 0) || 0;
+    } catch (_) { /* 読めない場合は未保持として扱う */ }
   }
 
   fixtureRequested() {
@@ -70,18 +87,65 @@ class Api {
   }
 
   /* 本番ゲート連携: ランチャー（0723 配下の暗号化ページ）から #gate=<proof> フラグメントで
-     渡されたゲート証跡を取り込み、URL から消す（フラグメントはサーバーへ送られない）。 */
+     渡されたゲート証跡を取り込み、URL から消す（フラグメントはサーバーへ送られない）。
+     ラウンド11 Phase 3: 証跡はメモリ上だけに保持し、セッション発行の前にゲートトークンへ
+     交換する（_exchangeGateToken）。localStorage へは保存しない。
+     旧方式で保存済みの証跡が残っていれば、移行用に一度だけメモリへ拾ってから削除する。 */
   _intakeGateFragment() {
     try {
       const hash = (location.hash || "").replace(/^#/, "");
-      if (!hash) return;
-      const params = new URLSearchParams(hash);
-      const gate = params.get("gate");
-      if (gate) {
-        localStorage.setItem("bookshelf.gateProof", gate);
-        history.replaceState(null, "", location.pathname + location.search);
+      if (hash) {
+        const params = new URLSearchParams(hash);
+        const gate = params.get("gate");
+        if (gate) {
+          this._pendingProof = gate;
+          history.replaceState(null, "", location.pathname + location.search);
+        }
       }
-    } catch (_) { /* 取り込み失敗時は通常フロー（保存済み証跡）で続行 */ }
+    } catch (_) { /* 取り込み失敗時は移行用フォールバック（下記）で続行 */ }
+    try {
+      const legacy = localStorage.getItem(LEGACY_PROOF_KEY);
+      if (legacy) {
+        if (!this._pendingProof) this._pendingProof = legacy; // 交換の材料として一度だけ使う
+        localStorage.removeItem(LEGACY_PROOF_KEY); // 恒久保存はここで終わらせる
+      }
+    } catch (_) { /* 保存領域に触れない環境では何もしない */ }
+  }
+
+  /* ゲートトークンの保持まわり（保存するのはトークンと有効期限のみ） */
+  _gateTokenValid() {
+    return !!this._gateToken && this._gateTokenExp - GATE_TOKEN_MARGIN_SEC > Math.floor(Date.now() / 1000);
+  }
+  _storeGateToken(token, exp) {
+    this._gateToken = token || null;
+    this._gateTokenExp = Number(exp) || 0;
+    try {
+      if (token) { localStorage.setItem(GATE_TOKEN_KEY, token); localStorage.setItem(GATE_TOKEN_EXP_KEY, String(this._gateTokenExp)); }
+      else { localStorage.removeItem(GATE_TOKEN_KEY); localStorage.removeItem(GATE_TOKEN_EXP_KEY); }
+    } catch (_) { /* 保存できない環境ではメモリ保持のみ（このページの間は有効） */ }
+  }
+  _clearGateToken() { this._storeGateToken(null, 0); }
+
+  /* 証跡 → ゲートトークン交換。成功で true、交換先が無い旧 Worker（404）の時だけ false
+     （呼び出し側が従来経路へフォールバックする）。証跡が拒否されたら再入場が必要として例外。 */
+  async _exchangeGateToken() {
+    const proof = this._pendingProof;
+    if (!proof) return false;
+    const res = await fetch(apiUrl("/api/session/gate-exchange"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Gate-Proof": proof },
+      body: "{}",
+    });
+    if (res.status === 404) return false; // デプロイ順序対策: 旧 Worker では従来経路を使う
+    if (!res.ok) {
+      this._pendingProof = null;
+      this.gateReentryNeeded = true;
+      throw new ApiError(res.status, "UNAUTHENTICATED");
+    }
+    const data = await res.json();
+    this._storeGateToken(data.gate_token, data.expires_at);
+    this._pendingProof = null; // 交換が済んだ証跡はその場で手放す
+    return true;
   }
 
   async init() {
@@ -118,14 +182,34 @@ class Api {
   }
 
   async _liveIssueSession() {
-    const proof = localStorage.getItem("bookshelf.gateProof") || "local-gate-proof";
+    /* 入場材料の優先順: 有効なゲートトークン → 証跡を交換してゲートトークン →
+       交換先が無い旧 Worker の間だけ従来経路（メモリ上の証跡で直接発行）。
+       材料が何も無い／期限切れの場合は gateReentryNeeded を立て、ランチャー再入場を案内する。 */
+    const headers = { "Content-Type": "application/json" };
+    if (this._gateTokenValid()) {
+      headers["X-Gate-Token"] = this._gateToken;
+    } else if (this._pendingProof) {
+      const exchanged = await this._exchangeGateToken();
+      if (exchanged) headers["X-Gate-Token"] = this._gateToken;
+      else headers["X-Gate-Proof"] = this._pendingProof; // 互換フォールバック（保存はしない）
+    } else if (this.isLocalHost()) {
+      headers["X-Gate-Proof"] = "local-gate-proof"; // ローカル開発の既定証跡
+    } else {
+      if (this._gateToken) this._clearGateToken(); // 期限切れトークンは破棄する
+      this.gateReentryNeeded = true;
+      throw new ApiError(401, "UNAUTHENTICATED");
+    }
     const preferred = localStorage.getItem("bookshelf.preferredReaderId") || null;
     const res = await fetch(apiUrl("/api/session"), {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Gate-Proof": proof },
+      headers,
       body: JSON.stringify({ device_id: deviceId(), ...(preferred ? { preferred_reader_id: preferred } : {}) }),
     });
-    if (!res.ok) throw new ApiError(res.status, "UNAUTHENTICATED");
+    if (!res.ok) {
+      // ゲートトークンがサーバー側で失効していたら破棄し、再入場の案内対象にする
+      if (headers["X-Gate-Token"]) { this._clearGateToken(); this.gateReentryNeeded = true; }
+      throw new ApiError(res.status, "UNAUTHENTICATED");
+    }
     const data = await res.json();
     // サーバーが端末 ID を発行した場合はそれを採用する（形式が合わない時の救済）
     if (data.device_id && data.device_id !== deviceId()) { try { localStorage.setItem(DEVICE_KEY, data.device_id); } catch (_) {} }
