@@ -2111,6 +2111,13 @@ button.cov { min-height: 0; }
   gap: 8px;
 }
 .reader.foot-narrow .foot-zoom { flex: 1 1 auto; }
+/* 縦画面ではズームカプセルが全幅になるため、操作をカプセル全幅へ等間隔に広げ、
+   Aa の右に残っていたデッドスペースを無くす（ラウンド11 追記・Kaneko 実機FB）。
+   zoom-group は display:contents にして5つの操作（フィット切替／−／%／＋／Aa）を
+   カプセルの直接の flex アイテムとして space-between で配置する。
+   foot-sep は縦画面では元々 display:none なので配置に影響しない */
+.reader.foot-narrow .foot-zoom { justify-content: space-between; }
+.reader.foot-narrow .zoom-group { display: contents; }
 .foot-capsule {
   display: flex;
   align-items: center;
@@ -2349,7 +2356,9 @@ button.cov { min-height: 0; }
 .fit-toggle[aria-pressed="true"] { color: var(--accent); }
 .zoom-pct {
   width: auto;
-  min-width: 68px;
+  /* ラベルの最長形（「実寸 100%」「全体 100%」）でも幅が変わらないよう min-width を
+     固定し、フィット切替で隣のボタン位置が跳ねないようにする（ラウンド11 追記） */
+  min-width: 94px;
   height: 44px;
   padding: 0 8px;
   border-radius: 12px;

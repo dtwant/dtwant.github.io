@@ -23,7 +23,7 @@
      回復しない」事故（実機で第七王子01〜03 が装丁のまま固まった件）への対策。
    - 生成したページの実アスペクト比でセルの aspect-ratio を DESIGN の
      クリップ範囲（縦長 0.60〜0.85、横長は 1.33 まで）に丸めて更新する。 */
-import { api } from "./api.js?build=20261205165535507-53cd19dd";
+import { api } from "./api.js?build=20261205173406200-31808980";
 
 const DB_NAME = "bookshelf-covers";
 const STORE = "covers";
@@ -34,8 +34,8 @@ const COVER_WIDTH = 400; // §8: 解像度は幅400px級に制限する
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205165535507-53cd19dd").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205165535507-53cd19dd", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205173406200-31808980").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205173406200-31808980", import.meta.url).href;
       return lib;
     });
   }

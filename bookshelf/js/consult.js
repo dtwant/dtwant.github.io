@@ -12,9 +12,9 @@
    - シートを閉じたら、進行中の非同期処理は監視を再開しない。
    - context には content_version・直近エラー・表示モード要約も含める。
    - 端末ラベル未設定時は "この端末" を送らない（null）。端末識別は device_id（UUID）。 */
-import { api } from "./api.js?build=20261205165535507-53cd19dd";
-import { openSheet } from "./sheet.js?build=20261205165535507-53cd19dd";
-import { latestOpenFailure } from "./openlog.js?build=20261205165535507-53cd19dd";
+import { api } from "./api.js?build=20261205173406200-31808980";
+import { openSheet } from "./sheet.js?build=20261205173406200-31808980";
+import { latestOpenFailure } from "./openlog.js?build=20261205173406200-31808980";
 
 const APP_VERSION = "phase1-0.2.0";
 const draftKey = () => `bookshelf.consultDraft.${api.readerId || "none"}`;
