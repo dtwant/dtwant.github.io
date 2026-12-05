@@ -75,6 +75,48 @@ export function percentOf(book, throughPhys, V, S) {
   return denom > 0 ? Math.min(1, num / denom) : 0;
 }
 
+/* 論理ページの分母（総数）: S 以降の表示ページ数。分子・分母とも論理ページで
+   揃えるのが読書 UI の規約（ラウンド11 U-6。物理総数を分母にすると最終ページが
+   `20 / 22` のように止まって見える） */
+export function logicalDenominator(V, S) {
+  const spos = posInV(S, V);
+  return spos == null ? 0 : V.length - spos + 1;
+}
+
+/* ---------- 進捗表記の単一フォーマッタ（ラウンド11 U-6） ----------
+   読書 UI の全画面（リーダーのバッジ／本棚セル／履歴／しおり／メニュー）は
+   必ずこの関数経由で位置文字列を作る。規約:
+   - 分子・分母とも論理ページ（例 `p.2 / 20`、見開きは `p.2–3 / 20`）
+   - 表紙・前付はその旨を表示し、`p.0` や負数は出さない
+   - 物理ページはここでは出さない（範囲書き出し等の橋渡し表記に限定する）
+   opts.through に見開きの終端（物理ページ）を渡すと範囲表記になる。
+   戻り値: { main, denom, text, short, kind }
+     main: 分子側（"p.2" / "p.2–3" / "表紙" / "前付 1"）
+     denom: 論理総数（数値）。text: "p.2 / 20" 形式の完全表記
+     short: 分母なし（"p.2" 等）。kind: "page" | "cover" | "preface" | "unknown" */
+export function formatReadingPosition(book, phys, V, S, opts = {}) {
+  const denom = logicalDenominator(V, S);
+  const disp = resolveDisplayPage(phys, V);
+  const l = logicalOf(disp, V, S);
+  if (book.cover_page != null && disp === book.cover_page) {
+    return { main: "表紙", denom, text: "表紙", short: "表紙", kind: "cover" };
+  }
+  if (l == null) {
+    const t = String(disp);
+    return { main: t, denom, text: t, short: t, kind: "unknown" };
+  }
+  if (l <= 0) {
+    const label = labelOf(book, disp, V, S);
+    return { main: label, denom, text: label, short: label, kind: "preface" };
+  }
+  let main = "p." + l;
+  if (opts.through != null) {
+    const l2 = logicalOf(resolveDisplayPage(opts.through, V), V, S);
+    if (l2 != null && l2 > l) main = `p.${l}–${l2}`;
+  }
+  return { main, denom, text: denom > 0 ? `${main} / ${denom}` : main, short: main, kind: "page" };
+}
+
 /* 論理ページ → 物理ページ（ページ番号入力・ジャンプ用）。
    受け付けるのは 1 以上の整数のみ（小数・0・負数は null） */
 export function physFromLogical(l, V, S) {

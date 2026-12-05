@@ -237,7 +237,7 @@ textarea:focus-visible,
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 36px;
+  min-height: 44px;
   padding: 3px 10px 3px 4px;
   background: var(--bg-elevated);
   border: 0.5px solid var(--border-med);
@@ -254,13 +254,6 @@ textarea:focus-visible,
   border-radius: 50%;
   background: var(--rb-color, var(--accent));
   flex: 0 0 auto;
-}
-
-/* 見た目（36px）は変えず、当たり判定だけ上下に広げて 44px を確保する */
-.reader-badge::after {
-  content: "";
-  position: absolute;
-  inset: -4px 0;
 }
 
 .reader-badge .rb-initial {
@@ -564,7 +557,7 @@ main {
 .shelf-plank {
   position: relative;
   z-index: 2;
-  margin-top: -10px; /* 本の底辺が棚板上面に乗る */
+  margin-top: 0; /* 棚板の上面は表紙の底面直下に統一する（ラウンド11 U-8） */
   pointer-events: none;
 }
 
@@ -617,22 +610,22 @@ main {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  /* 右端の ⋮ ボタンにタイトルが潜らないよう、タイトル行だけ右を空ける（追記15） */
-  padding-right: 26px;
+  /* ⋮ はメタ行の右端へ移したため、書名行は全幅を使える（ラウンド11 U-8） */
 }
 
 /* 本セルの縦3点メニュー（タイトルブロック右端。視覚スロットは小さく抑えて書名の幅を守り、
    タップ領域は擬似要素で44px級へ拡張する。表紙の大きさは変えない。Neon 提案 2026-12-05） */
 .cell-menu-btn {
+  /* ⋮ はメタ行の右端に置く（書名の幅を圧迫しない。ラウンド11 U-8） */
   position: absolute;
-  top: -3px;
-  right: -4px;
+  bottom: -7px;
+  right: -7px;
   width: 30px;
-  height: 36px;
+  height: 30px;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
-  padding-top: 4px;
+  padding-top: 0;
   border-radius: 999px;
   color: var(--text-3);
 }
@@ -658,6 +651,7 @@ main {
   margin-top: 2px;
   font-size: var(--fs-cell-meta);
   color: var(--text-3);
+  padding-right: 24px; /* 右端の ⋮ とメタ文字列が重ならないための逃げ */
 }
 
 /* ---------- 表紙の物理表現（背溝・小口・3層影）＋ クロス装丁フォールバック ---------- */
@@ -1371,10 +1365,14 @@ button.cov { min-height: 0; }
 }
 
 .sheet-close::before {
+  /* × は全シート共通で円形の薄面に載せる（ラウンド11 U-9） */
   content: "";
   position: absolute;
-  width: 28px;
-  height: 28px;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 32px;
+  height: 32px;
   border-radius: 999px;
   background: var(--bg-elevated-2);
   z-index: -1;
@@ -1594,6 +1592,15 @@ button.cov { min-height: 0; }
   border-radius: 8px;
 }
 
+/* グループ内の行間には区切り線を引く（ラウンド11 U-9） */
+.menu-group .sheet-menu-item + .sheet-menu-item {
+  border-top: 0.5px solid var(--border-subtle);
+  border-radius: 0 0 8px 8px;
+}
+.menu-group .sheet-menu-item:has(+ .sheet-menu-item) {
+  border-radius: 8px 8px 0 0;
+}
+
 /* ---------- PDF 共有フロー（選択→進捗→完了／エラーを1シートで遷移。Neon 提案） ---------- */
 .flow-head {
   display: flex;
@@ -1683,16 +1690,29 @@ button.cov { min-height: 0; }
   font-size: 14px;
 }
 
+/* 即時実行の選択肢は「選択状態」と見分けられるよう、面はニュートラルのまま
+   右端のシェブロンで実行を示す。推奨は小バッジだけで表す（ラウンド11 U-9） */
+.share-opt { position: relative; padding-right: 30px; }
+.share-opt::after {
+  content: "›";
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 18px;
+  color: var(--text-3);
+}
 .share-opt.is-rec {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+  border-color: var(--border-subtle);
+  background: var(--bg-elevated);
 }
 
 .rec-badge {
   font-size: 10px;
   font-weight: 700;
-  color: var(--accent-ink);
-  background: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 0.5px solid var(--accent);
   border-radius: 999px;
   padding: 2px 8px;
 }
@@ -1810,13 +1830,14 @@ button.cov { min-height: 0; }
   display: none;
 }
 
+/* 完了チェックとリングは真鍮ゴールドに統一する（ラウンド11 U-9） */
 .prep.is-done .prep-check {
   display: block;
-  color: var(--status-ok);
+  color: var(--accent);
 }
 
 .prep.is-done .prep-ring-fg {
-  stroke: var(--status-ok);
+  stroke: var(--accent);
 }
 
 .prep-alert {
@@ -2089,11 +2110,12 @@ button.cov { min-height: 0; }
   justify-content: space-between;
   gap: 8px;
 }
+.reader.foot-narrow .foot-zoom { flex: 1 1 auto; }
 .foot-capsule {
   display: flex;
   align-items: center;
   gap: 4px;
-  min-height: 46px;
+  min-height: 48px;
   padding: 1px 6px;
   border-radius: var(--r-capsule);
   background: var(--bg-chrome-solid);
@@ -2101,7 +2123,15 @@ button.cov { min-height: 0; }
   box-shadow: var(--rim-top), var(--shadow-chrome);
 }
 .reader.foot-wide .foot-nav { flex: 1 1 auto; min-width: 0; }
-.reader.foot-narrow .foot-nav { min-height: 52px; }
+/* 横持ちは濃い影をやめ、半透明＋ヘアラインで紙面に馴染ませる（ラウンド11 U-1） */
+.reader.foot-wide .foot-capsule {
+  background: var(--bg-chrome);
+  border: 0.5px solid var(--border-med);
+  box-shadow: var(--rim-top), 0 4px 16px rgba(0, 0, 0, 0.16);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.reader.foot-narrow .foot-nav { min-height: 48px; }
 
 .reader.hud-hidden .reader-bar {
   opacity: 0;
@@ -2333,12 +2363,14 @@ button.cov { min-height: 0; }
 
 /* ページ位置（下部バーへ一本化） */
 .foot-pageno {
-  min-width: 64px;
-  height: 44px;
-  padding: 0 8px;
+  /* ページ番号はカプセル内のバッジに格納し、縦中央に揃える（ラウンド11 U-1。
+     line-height:1＋align-items:center でテキストの縦ズレを 0 にする） */
+  min-width: 80px;
+  height: 36px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 12px;
-  background: transparent;
+  border-radius: 999px;
+  background: var(--bg-elevated-2);
   color: var(--text-1);
   font-size: 12.5px;
   font-weight: 600;
@@ -2346,6 +2378,10 @@ button.cov { min-height: 0; }
   white-space: nowrap;
   cursor: pointer;
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
 }
 .foot-pageno .page-count-total { color: var(--text-3); font-weight: 500; }
 .foot-sep {
@@ -2401,9 +2437,9 @@ button.cov { min-height: 0; }
 .zm-row[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--border-med); font-weight: 700; }
 .zm-row[aria-pressed="true"] .zm-check { visibility: visible; }
 .zm-divider { height: 1px; background: var(--border-med); margin: 5px 4px; }
-.zm-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.zm-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }
 .zm-chip {
-  height: 36px;
+  height: 44px;
   border: 1px solid var(--border-med);
   border-radius: 10px;
   background: transparent;
@@ -2521,6 +2557,13 @@ button.cov { min-height: 0; }
   min-height: 28px;
   padding: 2px 10px;
 }
+/* 下部バーのバッジでは .page-display の baseline 揃えを中央揃えに戻す
+   （この指定が無いとバッジ内テキストが上にずれる。ラウンド11 U-1 完了条件=縦ズレ0） */
+.foot-pageno.page-display {
+  align-items: center;
+  padding: 0 10px;
+  min-height: 36px;
+}
 .page-display .pd-label {
   color: var(--text-2);
   font-size: 11px;
@@ -2532,6 +2575,11 @@ button.cov { min-height: 0; }
   height: var(--scrub-area-height);
   display: flex;
   align-items: center;
+  /* カプセル内の残り幅をすべてスライダーに割り当てる（ラウンド11 U-1。
+     flex が無いと range 入力が既定幅（約129px）に潰れ、モック目標
+     （縦214〜218px／横302〜306px／iPad 480px級）に届かない） */
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .scrub input[type="range"] {
   -webkit-appearance: none;
@@ -2545,7 +2593,7 @@ button.cov { min-height: 0; }
 }
 .scrub input[type="range"]::-webkit-slider-runnable-track {
   height: var(--scrub-track-h);
-  background: var(--border-med);
+  background: var(--slider-track, var(--border-med));
   border-radius: 99px;
 }
 .scrub input[type="range"]::-webkit-slider-thumb {
@@ -2560,7 +2608,7 @@ button.cov { min-height: 0; }
 }
 .scrub input[type="range"]::-moz-range-track {
   height: var(--scrub-track-h);
-  background: var(--border-med);
+  background: var(--slider-track, var(--border-med));
   border-radius: 99px;
 }
 .scrub input[type="range"]::-moz-range-thumb {
@@ -3018,11 +3066,14 @@ button.cov { min-height: 0; }
 
 /* リーダー内通知: 下部スクラバーカプセルの直上に静かなピルで出し、本文冒頭を隠さない */
 .toast.toast-reader {
+  /* リーダーのトーストはタイトルバー直下（上部）に出す。下部バーや紙面の
+     操作系と重ならないための役割別配置（ラウンド11 U-3 / J10 Neon 案）。
+     本棚側のトーストは従来どおり下部ピルのまま */
   position: absolute;
   left: 50%;
   right: auto;
-  top: auto;
-  bottom: calc(104px + env(safe-area-inset-bottom));
+  top: calc(64px + env(safe-area-inset-top));
+  bottom: auto;
   transform: translateX(-50%);
   max-width: calc(100% - 32px);
   z-index: 7;
@@ -3035,7 +3086,7 @@ button.cov { min-height: 0; }
   animation: toast-strip-in 180ms ease-out;
 }
 .reader.hud-hidden .toast.toast-reader {
-  bottom: calc(24px + env(safe-area-inset-bottom));
+  top: calc(14px + env(safe-area-inset-top));
 }
 @keyframes toast-strip-in { from { opacity: 0; } to { opacity: 1; } }
 
@@ -3114,7 +3165,7 @@ button.cov { min-height: 0; }
 .rsheet-offline .seg-btn {
   position: relative;
   flex: 1;
-  min-height: 36px;
+  min-height: 44px;
   padding: 6px 6px;
   font-size: 12px;
   font-weight: 500;
@@ -3125,7 +3176,7 @@ button.cov { min-height: 0; }
 }
 .seg-btn + .seg-btn { border-left: 0; }
 .seg-btn.seg-wide { flex: 1; }
-.rsheet-offline .seg-btn { min-height: 40px; font-size: 12.5px; color: var(--text-1); }
+.rsheet-offline .seg-btn { min-height: 44px; font-size: 12.5px; color: var(--text-1); }
 .rsheet-offline .seg-btn:disabled { color: var(--text-3); }
 
 .seg-btn[aria-pressed="true"],
@@ -3194,7 +3245,7 @@ button.cov { min-height: 0; }
 .rtab {
   position: relative;
   flex: 1;
-  min-height: 36px;
+  min-height: 44px;
   padding: 6px 8px;
   font-size: 12.5px;
   font-weight: 500;
@@ -3211,14 +3262,8 @@ button.cov { min-height: 0; }
   box-shadow: var(--rim-top), 0 1px 3px rgba(0, 0, 0, 0.16);
 }
 
-/* セグメントとタブは見た目（36px）を変えず、当たり判定だけ上下 4px ずつ広げて 44px を確保する。
-   拡大部分は親行のパディング（4px）の内側に収まるため、隣の要素の判定とは重ならない */
-.seg-btn::after,
-.rtab::after {
-  content: "";
-  position: absolute;
-  inset: -4px 0;
-}
+/* セグメントとタブは実体そのものを 44px 化した（ラウンド11 U-7）。
+   以前の ::after による当たり判定の拡張は不要になったため置かない */
 
 .rsheet-body { padding-top: 2px; }
 
@@ -3344,7 +3389,8 @@ button.cov { min-height: 0; }
   background: var(--bg-elevated);
   border: 0.5px solid var(--border-subtle);
 }
-.stat-value { font-size: 17px; font-weight: 700; color: var(--text-1); }
+.stat-value { font-size: 17px; font-weight: 700; color: var(--text-1); white-space: nowrap; }
+.stat-unit { font-size: 11px; font-weight: 600; color: var(--text-2); margin-left: 1px; }
 .stat-label { font-size: var(--fs-caption); color: var(--text-2); }
 .stats-days { display: flex; gap: 4px; padding: 0 2px; }
 .stats-day { flex: 1; display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; }
@@ -3356,6 +3402,23 @@ button.cov { min-height: 0; }
 .stats-note { font-size: var(--fs-caption); color: var(--text-3); padding: 6px 2px 2px; margin: 0; }
 
 .list-row.top-row { display: flex; align-items: center; gap: 10px; }
+.top-cov { width: 36px; height: 52px; flex: 0 0 36px; padding: 4px 3px; }
+.top-cov .k-title { font-size: 5.5px; margin-top: 1px; -webkit-line-clamp: 3; }
+.top-cov .k-series, .top-cov .k-pub, .top-cov .prog, .top-cov .specimen { display: none; }
+.settings-row .sr-chev { margin-left: 2px; color: var(--text-3); font-size: 16px; flex: none; }
+.settings-row .sr-note:has(+ .sr-chev) { margin-left: auto; }
+.empty-icon {
+  width: 44px; height: 44px; margin-bottom: 10px;
+  fill: none; stroke: var(--text-3); stroke-width: 1.4;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.empty-cta p { margin: 0 0 12px; }
+.folder-head-row { display: flex; align-items: center; gap: 10px; }
+.folder-head-row .folder-crumb { margin: 0; flex: none; }
+.folder-head-row .sec-label { flex: 1; min-width: 0; margin-top: 0; margin-bottom: 0; }
+.empty-shelf .empty-cavity { min-height: 56px; }
+.empty-shelf-note { font-size: var(--fs-caption); color: var(--text-2); text-align: center; line-height: 1.7; margin: 14px 0 0; }
+.rec-card .cov { width: 52px; flex: 0 0 52px; }
 .list-row.top-row .lr-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .list-row.top-row .lr-meta { flex: none; }
 
@@ -3400,9 +3463,19 @@ button.cov { min-height: 0; }
   .reader.hud-hidden .reader-foot { transform: translate(-50%, 14px); }
 }
 
+/* 横持ちスマホ（高さが低い横画面）は ≥600px の 580px 収束を外し、
+   モック準拠の幅広ドック（画面幅−118px 級）にする（ラウンド11 U-1） */
+@media (orientation: landscape) and (max-height: 500px) {
+  .reader-foot { max-width: none; width: calc(100% - 118px); }
+  /* 横は1行2カプセルのため、バッジと倍率ボタンを少し詰めて
+     スライダー実効 302〜306px（モック目標）を確保する */
+  .foot-pageno { min-width: 64px; }
+  .zoom-pct { padding: 0 5px; }
+}
+
 /* ---------- iPad 級（≥900px） ---------- */
 @media (min-width: 900px) {
-  .reader-foot { max-width: 760px; }
+  .reader-foot { max-width: 960px; }
   .app { max-width: 1280px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .fcell { height: 132px; }
@@ -3802,4 +3875,63 @@ body.bs-docked .reader { right: clamp(276px, 26vw, 320px); }
 
 @media (prefers-reduced-motion: reduce) {
   .rl-stage, .rl-wait, .rl-error, .rl-shimmer { transition-duration: 1ms; animation-duration: 1ms; }
+}
+
+/* ============================================================
+   ラウンド11 U-5: 読み込み画面の静謐化
+   発光（ランプ／ハロー／光だまり／ブルーム）を廃し、細線リング＋真鍮の弧へ。
+   地色はテーマトークンに完全追随させ、wood の黒フォールバックを無くす。
+   進捗の駆動（JS の stroke-dashoffset 制御）は従来のまま流用する。
+   ============================================================ */
+.reader-loading {
+  background: var(--bg-canvas);
+  color: var(--text-1);
+  --rl-light: var(--accent);
+  --rl-warm: var(--text-2);
+}
+.reader-loading .rl-lamp,
+.reader-loading .rl-halo,
+.reader-loading .rl-sweeps { display: none !important; }
+.reader-loading .rl-arc-bloom { filter: none; opacity: 0.25; stroke: var(--accent); }
+.reader-loading .rl-arc-line { stroke: var(--accent); stroke-width: 1.5; }
+.reader-loading .rl-arc-track { stroke: var(--border-med); }
+.reader-loading .rl-ringline { border-color: var(--border-med); animation: none; }
+.reader-loading .rl-node { background: var(--text-3); }
+.reader-loading .rl-pct { color: var(--text-1); }
+.reader-loading .rl-back { color: var(--text-2); }
+/* 待機・エラー文言もテーマトークンへ寄せる（従来は近白の直書きで、
+   gray テーマでは地色に沈んでいた。ラウンド11 U-5 の追随漏れ解消） */
+.reader-loading .rl-wait-heading { color: var(--text-1); }
+.reader-loading .rl-wait-sub { color: var(--text-2); }
+.reader-loading .rl-err-body { color: var(--text-2); }
+.reader-loading .rl-err-note { color: var(--text-3); }
+.reader-loading .rl-btn-quiet {
+  color: var(--text-2);
+  text-decoration-color: var(--border-med);
+}
+.reader-loading .rl-tick { background: var(--text-3); }
+.reader-loading.rl-lit .rl-arc { transform: none; opacity: 0.5; }
+
+/* 横持ちは2カラム（左=リング／右=進捗と待機案内）にして見切れを無くす */
+@media (orientation: landscape) and (max-height: 500px) {
+  .reader-loading .rl-main {
+    flex-direction: row;
+    align-items: center;
+    gap: 28px;
+    transform: none;
+    max-width: 92vw;
+  }
+  .reader-loading {
+    --rl-stage: min(58dvh, 300px);
+  }
+  .reader-loading .rl-meta { margin-top: 0; }
+  .reader-loading .rl-wait { text-align: left; }
+}
+
+/* ============================================================
+   ラウンド11 U-11: 縦見開きの余黒はテーマ地色で「額装」として扱う
+   （紙面自体は弄らない。J2 案1: 単ページ開始・手動のみは維持）
+   ============================================================ */
+.reader:has(.slot-wrap[data-mode="spread"]) {
+  background: var(--bg-canvas);
 }

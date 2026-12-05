@@ -15,18 +15,22 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261205102556220-9b282ad9";
-import * as pages from "./pages.js?build=20261205102556220-9b282ad9";
-import { openSheet, toast } from "./sheet.js?build=20261205102556220-9b282ad9";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261205102556220-9b282ad9";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261205102556220-9b282ad9";
-import { recordOpenFailure } from "./openlog.js?build=20261205102556220-9b282ad9";
+import { api, ApiError, apiUrl } from "./api.js?build=20261205160341073-818c2dd8";
+import * as pages from "./pages.js?build=20261205160341073-818c2dd8";
+import { openSheet, toast } from "./sheet.js?build=20261205160341073-818c2dd8";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261205160341073-818c2dd8";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261205160341073-818c2dd8";
+import {
+  assembleImagePdf, canvasToBlobChecked, isAbortError, isToBlobNullError,
+  isVersionChangedError, throwIfAborted,
+} from "./export-pdf.js?build=20261205160341073-818c2dd8";
+import { recordOpenFailure } from "./openlog.js?build=20261205160341073-818c2dd8";
 import {
   ACTUAL_SCALE, MIN_PCT, MAX_PCT, pctOfScale, scaleOfPct, fitScale, maxScaleForPages,
   outputDensity, clampManualScale, clampPan, zoomStorageKey, parseZoomPref,
   serializeZoomPref, effectiveMode as effectiveZoomMode, zoomAfterStep, zoomCacheKey, fracSignature,
   FIT_LABELS, FIT_SHORT,
-} from "./zoom.js?build=20261205102556220-9b282ad9";
+} from "./zoom.js?build=20261205160341073-818c2dd8";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -43,8 +47,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205102556220-9b282ad9").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205102556220-9b282ad9", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205160341073-818c2dd8").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205160341073-818c2dd8", import.meta.url).href;
       return lib;
     });
   }
@@ -117,7 +121,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261205102556220-9b282ad9");
+  const offline = await import("./offline.js?build=20261205160341073-818c2dd8");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -348,11 +352,7 @@ function finishLoad(R) {
    種別は status から判定する: ステータス無し=通信、5xx=サーバー側のデータ、
    409 の自動回復も失敗した時だけ=更新、その他=原因不明。
    エラー表示は読み込み画面そのものを凍結して変形させる（別画面に差し替えない）。 */
-function isVersionChangedError(err) {
-  if (!err) return false;
-  if (err.code === "VERSION_CHANGED") return true;
-  return err.status === 409;
-}
+/* isVersionChangedError は export-pdf.js の共通判定を使う（409 の識別を全経路で統一、B-2） */
 
 const OPEN_ERROR_COPY = {
   network: { heading: "通信が途切れました", body: "通信が不安定なため、本を開けませんでした。接続を確かめて、もう一度お試しください。" },
@@ -589,7 +589,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261205102556220-9b282ad9").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261205160341073-818c2dd8").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -605,7 +605,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261205102556220-9b282ad9").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261205160341073-818c2dd8").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -689,14 +689,14 @@ export async function openReader(fileId, hooks, opts = {}) {
   } catch (err) {
     R.lastError = err;
     if (R.objectUrl) { URL.revokeObjectURL(R.objectUrl); R.objectUrl = null; } // 失敗時に Blob URL を残さない
-    // 観測: 例外の要約を端末内に記録する（画面には出さない。相談送信時に自動添付される）
+    // 観測: 失敗を端末内に記録する（画面には出さない。相談送信時に自動添付される）。
+    // S-5: 生の例外 message や file_id は渡さない。openlog 側で許可リスト化した
+    // コード＋処理段階＋ステータスだけが保存される（src/error-log.js が正本）
     recordOpenFailure({
       name: (err && err.name) || "Error",
-      message: (err && err.message) || "",
       status: err && Number.isInteger(err.status) ? err.status : null,
       code: (err && err.code) || null,
-      file_id: fileId,
-      content_version: R.contentVersion || null,
+      stage: "open",
     });
     // 409 VERSION_CHANGED: 版が切り替わっていただけなら、最新の本情報を取り直して
     // 1回だけ自動で開き直す（利用者にエラーを見せない）。オフライン開封では版の概念が無いので対象外。
@@ -812,6 +812,7 @@ function buildChrome(R, root, hooks) {
         <div class="zm-divider"></div>
         <div class="zm-grid">
           <button type="button" class="zm-chip num" data-zpct="50">50%</button>
+          <button type="button" class="zm-chip num" data-zpct="100">100%</button>
           <button type="button" class="zm-chip num" data-zpct="150">150%</button>
           <button type="button" class="zm-chip num" data-zpct="200">200%</button>
           <button type="button" class="zm-chip num" data-zpct="300">300%</button>
@@ -1671,9 +1672,11 @@ function layoutFootBar(R, root) {
     if (zoomC.parentElement !== root.querySelector(".reader-foot")) root.querySelector(".reader-foot").insertBefore(zoomC, root.querySelector(".zoom-menu"));
     if (aa.parentElement !== zoomC) zoomC.appendChild(aa);
   } else {
-    if (pageno.parentElement !== toprow) toprow.appendChild(pageno);
+    // 縦は Neon モック準拠（ラウンド11 U-1）: 上段カプセル＝ズーム系＋Aa、
+    // 下段カプセル＝グリッド＋ページバッジ＋スライダー（実効 214〜218px を狙う）
+    if (pageno.parentElement !== nav) nav.insertBefore(pageno, scrub);
     if (zoomC.parentElement !== toprow) toprow.appendChild(zoomC);
-    if (aa.parentElement !== nav) nav.appendChild(aa);
+    if (aa.parentElement !== zoomC) zoomC.appendChild(aa);
   }
 }
 
@@ -1810,19 +1813,17 @@ function updateDisplay(R, root) {
   if (!disp) return;
   const { V, S } = R.ctx;
   const slot = currentSlot(R);
-  const d = pages.pageDisplay(R.book, R.current, V, S);
-  const denom = V.length - (pages.posInV(S, V) || 1) + 1;
-  let mainText = d.text;
-  if (slot && slot.pages.length === 2) {
-    const d2 = pages.pageDisplay(R.book, slot.through, V, S);
-    mainText = `${d.text}–${d2.text.replace(/^p\./, "")}`; // 範囲表記では p. を重ねない（p.2–3）
-  }
+  // 進捗表記は単一フォーマッタ（pages.formatReadingPosition）に統一する（ラウンド11 U-6）。
+  // 分子・分母とも論理ページ。表紙・前付はその旨を表示する。
+  const fmt = pages.formatReadingPosition(R.book, R.current, V, S,
+    slot && slot.pages.length === 2 ? { through: slot.through } : {});
   // ページ位置は下部バーの1か所だけに出す（上部バーは書名のみ。読了率 % は倍率 % と
   // 紛らわしいためバーには出さない。ラウンド10 ズーム統合）。
   // 物理ページは利用者向け表示に出さない（内部概念）
-  const numText = mainText.replace(/^p\./, "");
-  disp.innerHTML = `<span>${escapeHtml(numText)}</span> <span class="page-count-total">/ ${denom}</span>`;
-  disp.setAttribute("aria-label", `${mainText} / ${denom}、ページ番号で移動`);
+  disp.innerHTML = fmt.kind === "page"
+    ? `<span>${escapeHtml(fmt.main)}</span> <span class="page-count-total">/ ${fmt.denom}</span>`
+    : `<span>${escapeHtml(fmt.main)}</span>`;
+  disp.setAttribute("aria-label", `${fmt.text}、ページ番号で移動`);
   const input = root.querySelector(".scrub-input");
   if (input && document.activeElement !== input) {
     input.value = String(sliderIndexOf(R, R.current));
@@ -2134,6 +2135,11 @@ async function shareOrDownload(blob, filename) {
     try { await navigator.share({ files: [file] }); return "share"; }
     catch (e) { if (e && e.name === "AbortError") return "cancel"; }
   }
+  downloadBlob(blob, filename);
+  return "download";
+}
+
+function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -2142,84 +2148,125 @@ async function shareOrDownload(blob, filename) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
-  return "download";
+}
+
+/* 書き出しの完了画面（B-2: 2段構えに統一）。
+   生成が終わっただけでは共有を呼ばず、完成画面のボタン操作からのみ share() を呼ぶ。
+   生成直後の呼び出しは iOS Safari の transient activation を失って失敗しやすく、
+   本単位共有（app.js）と同じ作法に揃える。 */
+function openExportComplete({ title, blob, filename, summary }) {
+  const { el, close } = openSheet(`
+    <div class="rsheet-head"><h3>${escapeHtml(title)}</h3></div>
+    <p class="search-status">${escapeHtml(summary || "")}</p>
+    <p class="search-status num">${(blob.size / 1024 / 1024).toFixed(1)} MB</p>
+    <button type="button" class="seg-btn seg-wide export-share">共有する</button>
+    <button type="button" class="seg-btn seg-wide export-save">ファイルに保存</button>
+    <button type="button" class="seg-btn seg-wide export-close">閉じる</button>
+    <p class="search-status export-status"></p>
+  `, title);
+  const status = el.querySelector(".export-status");
+  el.querySelector(".export-share").addEventListener("click", async (e) => {
+    // このタップの同期ハンドラから共有を呼ぶ（2段構えの核）
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    const how = await shareOrDownload(blob, filename);
+    if (how === "share") { toast("共有しました"); close(); }
+    else if (how === "download") { toast("PDFを保存しました"); close(); }
+    else { status.textContent = "共有をやめました。"; btn.disabled = false; }
+  });
+  el.querySelector(".export-save").addEventListener("click", () => { downloadBlob(blob, filename); toast("保存しました"); close(); });
+  el.querySelector(".export-close").addEventListener("click", () => close());
 }
 
 function safeFileName(name) { return String(name || "book").replace(/[\\/:*?"<>|]/g, "_").slice(0, 80); }
 
 async function exportCurrentPageImage(R) {
   toast("画像を作っています…");
-  const canvas = await renderPageCanvas(R, R.current, { widthCss: 1240, plain: true });
-  const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
-  if (!blob) { toast("画像を作れませんでした"); return; }
-  const how = await shareOrDownload(blob, `${safeFileName(pages.displayTitle(R.book))}-p${R.current}.png`);
-  toast(how === "download" ? "画像を保存しました" : how === "share" ? "共有しました" : "共有をやめました");
-}
-
-function buildImagesPdf(images) {
-  const enc = new TextEncoder();
-  const chunks = [];
-  let len = 0;
-  const push = (u8) => { chunks.push(u8); len += u8.length; };
-  const offsets = [];
-  const objStr = (n, body) => { offsets[n] = len; push(enc.encode(`${n} 0 obj\n${body}\nendobj\n`)); };
-  push(enc.encode("%PDF-1.4\n"));
-  const pageRefs = images.map((_, i) => 3 + i * 3);
-  objStr(1, "<< /Type /Catalog /Pages 2 0 R >>");
-  objStr(2, `<< /Type /Pages /Kids [${pageRefs.map((r) => r + " 0 R").join(" ")}] /Count ${images.length} >>`);
-  images.forEach((im, i) => {
-    const pRef = 3 + i * 3, cRef = pRef + 1, iRef = pRef + 2;
-    objStr(pRef, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${im.w} ${im.h}] /Resources << /XObject << /Im0 ${iRef} 0 R >> >> /Contents ${cRef} 0 R >>`);
-    const content = `q ${im.w} 0 0 ${im.h} 0 0 cm /Im0 Do Q`;
-    objStr(cRef, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
-    offsets[iRef] = len;
-    push(enc.encode(`${iRef} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${im.bytes.length} >>\nstream\n`));
-    push(im.bytes);
-    push(enc.encode("\nendstream\nendobj\n"));
-  });
-  const xrefAt = len;
-  const total = 3 + images.length * 3;
-  let xref = `xref\n0 ${total}\n0000000000 65535 f \n`;
-  for (let n = 1; n < total; n++) xref += String(offsets[n] || 0).padStart(10, "0") + " 00000 n \n";
-  push(enc.encode(xref + `trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF`));
-  return new Blob(chunks, { type: "application/pdf" });
+  try {
+    const canvas = await renderPageCanvas(R, R.current, { widthCss: 1240, plain: true });
+    // toBlob の null は明示的失敗（共通ラッパ。黙って進めない）
+    const blob = await canvasToBlobChecked(canvas, "image/png");
+    const filename = `${safeFileName(pages.displayTitle(R.book))}-p${R.current}.png`;
+    openExportComplete({ title: "画像の準備ができました", blob, filename, summary: `現在のページ（PDF ${R.current} ページ）の画像です。` });
+  } catch (_) {
+    toast("画像を作れませんでした");
+  }
 }
 
 function openExportPdf(R) {
   const total = R.pdf.numPages;
+  let displayText = "";
+  try { displayText = pages.pageDisplay(R.book, R.current, R.ctx.V, R.ctx.S).text; } catch (_) {}
   const { el, close } = openSheet(`
     <div class="rsheet-head"><h3>ページ範囲をPDFで書き出す</h3></div>
-    <p class="search-status">物理ページ番号で指定します（全 ${total} ページ）。選んだページを画像として新しい PDF にまとめます。</p>
+    <p class="search-status">PDFページ範囲（1〜${total}・非表示ページを含む）で指定します。選んだページを画像として新しい PDF にまとめます。</p>
+    ${displayText ? `<p class="search-status">現在表示中：${escapeHtml(displayText)}（PDF ${R.current} ページ）</p>` : ""}
     <div class="export-range">
       <label>開始 <input type="number" class="export-from" min="1" max="${total}" value="${R.current}"></label>
       <label>終了 <input type="number" class="export-to" min="1" max="${total}" value="${Math.min(total, R.current + 9)}"></label>
     </div>
     <button type="button" class="seg-btn seg-wide export-go">書き出す</button>
+    <button type="button" class="seg-btn seg-wide export-cancel" hidden>キャンセル</button>
     <p class="search-status export-status"></p>
   `, "ページ範囲をPDFで書き出す");
   const status = el.querySelector(".export-status");
-  el.querySelector(".export-go").addEventListener("click", async (e) => {
+  const goBtn = el.querySelector(".export-go");
+  const cancelBtn = el.querySelector(".export-cancel");
+  let controller = null;
+  cancelBtn.addEventListener("click", () => { if (controller) controller.abort(); });
+  goBtn.addEventListener("click", async () => {
     const from = Math.max(1, Math.min(total, Number(el.querySelector(".export-from").value) || R.current));
     const to = Math.max(from, Math.min(total, Number(el.querySelector(".export-to").value) || from));
     if (to - from > 99) { status.textContent = "一度に書き出せるのは100ページまでです。"; return; }
-    e.target.disabled = true;
+    controller = new AbortController();
+    const signal = controller.signal;
+    goBtn.disabled = true;
+    cancelBtn.hidden = false;
+    let images = [];
     try {
-      const images = [];
       for (let p = from; p <= to; p++) {
+        throwIfAborted(signal);
         status.textContent = `ページを作っています… ${p - from + 1} / ${to - from + 1}`;
-        const canvas = await renderPageCanvas(R, p, { widthCss: 1000, plain: true });
-        const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.82));
+        const canvas = await renderPageCanvas(R, p, { widthCss: 1000, plain: true, signal });
+        throwIfAborted(signal);
+        // toBlob の null は明示的失敗として扱う（旧実装は null のまま arrayBuffer を呼び汎用エラー化していた）
+        const blob = await canvasToBlobChecked(canvas, "image/jpeg", 0.82);
+        throwIfAborted(signal);
         const bytes = new Uint8Array(await blob.arrayBuffer());
-        images.push({ bytes, w: canvas.width, h: canvas.height });
+        throwIfAborted(signal);
+        // pt 寸法は renderPageCanvas が記録した原本寸法（scale 1・回転込み）を使う。
+        // canvas の px 寸法は画像寸法としてだけ渡し、MediaBox には使わない（B-2）
+        const pt = (R.pageDims && R.pageDims.get(p)) || { w: canvas.width, h: canvas.height };
+        images.push({ data: bytes, pxW: canvas.width, pxH: canvas.height, ptW: pt.w, ptH: pt.h });
       }
       status.textContent = "PDFを組み立てています…";
-      const pdf = buildImagesPdf(images);
-      const how = await shareOrDownload(pdf, `${safeFileName(pages.displayTitle(R.book))}-p${from}-${to}.pdf`);
-      toast(how === "download" ? "PDFを保存しました" : how === "share" ? "共有しました" : "共有をやめました");
-      close();
-    } catch (_) {
-      status.textContent = "書き出しに失敗しました。";
-      e.target.disabled = false;
+      throwIfAborted(signal);
+      const pdf = assembleImagePdf(images);
+      images = [];
+      const filename = `${safeFileName(pages.displayTitle(R.book))}-p${from}-${to}.pdf`;
+      // 完成後のボタン操作から共有する2段構え（生成直後には share を呼ばない）
+      openExportComplete({
+        title: "選択範囲のPDFができました",
+        blob: pdf,
+        filename,
+        summary: `PDF ${from}〜${to} ページ（${to - from + 1} ページ）を書き出しました。`,
+      });
+    } catch (err) {
+      images = []; // 途中成果物は破棄する（キャンセル・409・失敗共通）
+      if (isAbortError(err) || signal.aborted) {
+        // キャンセル完了状態: 入力した範囲を保持したまま設定画面へ戻し、破棄したことを明示する
+        status.textContent = "作成を中止しました（途中データは破棄されました）";
+      } else if (isVersionChangedError(err)) {
+        status.textContent = "元のファイルが更新されています。Drive上のPDFが新しい版に差し替わったため、作成を中断しました。本を開き直してから再度お試しください。";
+      } else if (isToBlobNullError(err)) {
+        status.textContent = "PDFの作成に失敗しました。画像データの変換を完了できませんでした。ページ範囲を小さくするか、もう一度お試しください。";
+      } else {
+        status.textContent = "書き出しに失敗しました。";
+      }
+    } finally {
+      controller = null;
+      goBtn.disabled = false;
+      cancelBtn.hidden = true;
     }
   });
 }
@@ -2304,7 +2351,17 @@ async function renderPageCanvas(R, phys, opts = {}) {
     })();
     return out;
   }
-  await page.render({ canvasContext: c.getContext("2d"), viewport }).promise;
+  // 書き出し経路（opts.signal あり）では描画タスクもキャンセル対象にする（B-2）
+  const renderTask = page.render({ canvasContext: c.getContext("2d"), viewport });
+  if (opts.signal) {
+    throwIfAborted(opts.signal);
+    const onAbort = () => { try { renderTask.cancel(); } catch (_) {} };
+    opts.signal.addEventListener("abort", onAbort, { once: true });
+    try { await renderTask.promise; } finally { opts.signal.removeEventListener("abort", onAbort); }
+    throwIfAborted(opts.signal);
+  } else {
+    await renderTask.promise;
+  }
   return finish(c);
 }
 
@@ -3633,7 +3690,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261205102556220-9b282ad9"), import("./offline-core.js?build=20261205102556220-9b282ad9")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261205160341073-818c2dd8"), import("./offline-core.js?build=20261205160341073-818c2dd8")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
@@ -3848,6 +3905,15 @@ function openReaderSheet(R, initialTab = "toc", kind = "nav") {
   el.querySelectorAll("[data-spread]").forEach((b) => b.addEventListener("click", () => {
     el.querySelectorAll("[data-spread]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
     try { localStorage.setItem("bookshelf.spread." + R.fileId, b.dataset.spread); } catch (_) {}
+    // 縦持ちで手動見開きにした初回だけ、横向き誘導ヒントを1度限り出す（ラウンド11 U-11。J2 案1: 手動のみ維持）
+    if (b.dataset.spread === "spread" && window.innerHeight > window.innerWidth) {
+      let hinted = false;
+      try { hinted = !!localStorage.getItem("bookshelf.spreadHintShown"); } catch (_) {}
+      if (!hinted) {
+        try { localStorage.setItem("bookshelf.spreadHintShown", "1"); } catch (_) {}
+        setTimeout(() => { if (!R.closed) toast("横向きにすると見開きが大きく表示されます", 4000); }, 450);
+      }
+    }
     const shiftRow = el.querySelector("[data-shift]");
     if (shiftRow) shiftRow.classList.toggle("seg-dim", b.dataset.spread === "single"); // 単ページではずらす意味がないので静かにする
     R.slotsDirty = true;

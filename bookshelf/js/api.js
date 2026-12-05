@@ -172,7 +172,7 @@ class Api {
         body: body != null ? JSON.stringify(body) : undefined,
       });
     } catch (e) {
-      window.__bookshelfLastError = { code: "NETWORK", at: Date.now() };
+      window.__bookshelfLastError = { code: "NETWORK_ERROR", at: Date.now() }; // S-5 許可リスト（src/error-log.js）に揃える
       throw e;
     }
     this._adoptRefreshed(res, genAtSend);
