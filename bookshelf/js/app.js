@@ -1,12 +1,12 @@
 /* 本棚アプリ Phase 1 フロント骨格 — メインコントローラ。
    作法: 同期状態の表示はヘッダー内バッジのみ。書名は全ての本に常時表示。
    データ取得は API 優先、無ければ fixtures.js へフォールバック（api.js が判定）。 */
-import { api, apiUrl, ApiError } from "./api.js?build=20261205070235352-0f42411d";
-import * as pages from "./pages.js?build=20261205070235352-0f42411d";
-import { openSheet, toast } from "./sheet.js?build=20261205070235352-0f42411d";
-import { openConsultSheet, deviceLabel } from "./consult.js?build=20261205070235352-0f42411d";
-import { watchCover } from "./covers.js?build=20261205070235352-0f42411d";
-import { installUpdateUI } from "./update.js?build=20261205070235352-0f42411d";
+import { api, apiUrl, ApiError } from "./api.js?build=20261205083453038-add5bfa6";
+import * as pages from "./pages.js?build=20261205083453038-add5bfa6";
+import { openSheet, toast } from "./sheet.js?build=20261205083453038-add5bfa6";
+import { openConsultSheet, deviceLabel } from "./consult.js?build=20261205083453038-add5bfa6";
+import { watchCover } from "./covers.js?build=20261205083453038-add5bfa6";
+import { installUpdateUI } from "./update.js?build=20261205083453038-add5bfa6";
 
 const state = {
   readers: [],
@@ -111,11 +111,11 @@ async function boot() {
   // 例外（ラウンド6）：圏外の冷起動などでセッション自体が取れなかった時は、端末保存がある場合に限り
   // 選択シートで塞がずに棚フォールバック（保存した本だけ開ける）へ進む。読み手はスナップショット側を使う。
   if (!state.reader) {
-    const hasOffline = !session && await import("./offline.js?build=20261205070235352-0f42411d").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
+    const hasOffline = !session && await import("./offline.js?build=20261205083453038-add5bfa6").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
     if (!hasOffline) await openReaderSwitchSheet(true);
   }
   // 復帰順序: セッション確認 → ローカル退避の再送 → 棚取得
-  const readerMod = await import("./reader.js?build=20261205070235352-0f42411d");
+  const readerMod = await import("./reader.js?build=20261205083453038-add5bfa6");
   await readerMod.flushPendingProgress().catch(() => {});
   await loadShelf();
   // 再読み込みで採用した履歴エントリがあれば、画面（タブ・フォルダ・リーダー・スクロール）を復元する（#7）
@@ -291,6 +291,7 @@ function navState() {
   return { bs: 1, gen: navGenSeq, tab: state.tab, folderId: state.folderId || null, reader: readerOpenId };
 }
 function navPush() {
+  exitArmedAt = 0; // 内部遷移が起きたら離脱の武装は解除する（最下層ガード）
   navGenSeq += 1;
   try { history.pushState(navState(), ""); } catch (_) {}
 }
@@ -326,18 +327,54 @@ function closeReaderFromNav() {
   readerOpenId = null; // onClose 側の「自分で閉じた」判定と二重処理を防ぐため先に落とす
   window.dispatchEvent(new CustomEvent("bookshelf:nav-close-reader"));
 }
+/* 最下層ガード（Kaneko 依頼 2026-12-05）: 左端スワイプ（ブラウザの戻る）で本棚の
+   一番手前からサイトのホームへ落ちてしまうのを防ぐ。履歴の底に
+   [ベース（base）][ガード（guard）] の2段を置き、普段はガードの上に居る。
+   ガードを越えてベースへ落ちる popstate が来たら「離脱の試み」とみなし、
+   ガードを積み直してアプリ内に留まり、トーストで知らせる。短時間（約2秒）以内に
+   もう一度ベースへ落ちたら、今度は本当に history.back() でホームへ抜ける。
+   内部遷移（navPush）が起きたら武装は解除する（戻る連打の誤爆防止）。 */
+let exitArmedAt = 0;
+const EXIT_ARM_MS = 2000;
+function navPushGuard() {
+  try { history.pushState({ ...navState(), guard: true }, ""); } catch (_) {}
+}
+function handleBaseBack() {
+  const now = Date.now();
+  if (exitArmedAt && now - exitArmedAt <= EXIT_ARM_MS) {
+    exitArmedAt = 0;
+    try { history.back(); } catch (_) {} // 2回目: 本当にサイトのホームへ抜ける
+    return;
+  }
+  exitArmedAt = now;
+  navPushGuard();
+  toast("もう一度スワイプでサイトのホームへ戻ります");
+}
+
 function navInit() {
   const s = history.state;
   if (s && s.bs) {
     // 再読み込み: 既存エントリを採用する（gen を引き継ぎ、画面の復元は boot 側で行う）
     navGenSeq = Number.isInteger(s.gen) ? s.gen : 0;
     bootNavState = s;
+    if (s.base) {
+      // ベースの上で再読み込みされた（通常は一瞬しか居ない場所）: ガードを積み直す
+      navPushGuard();
+    } else if (navGenSeq === 0 && !s.guard) {
+      // 旧版で作られた最下層エントリ: ベースとして印を付け、ガードを積んで守る
+      try { history.replaceState({ ...s, base: true }, ""); } catch (_) {}
+      navPushGuard();
+    }
   } else {
     navGenSeq = 0;
-    navReplace();
+    try { history.replaceState({ ...navState(), base: true }, ""); } catch (_) {}
+    navPushGuard();
   }
   window.addEventListener("popstate", (e) => {
     const target = e.state;
+    // ベースへ落ちる popstate はキューの順番待ちをさせず即座に受け止める
+    // （受け止めが遅れると、その間に次のスワイプで素通りしてしまうため）
+    if (target && target.bs && target.base) { handleBaseBack(); return; }
     navQueue = navQueue.then(() => applyNavState(target)).catch(() => {});
   });
 }
@@ -391,7 +428,7 @@ async function loadShelf() {
 /* 棚が読めない時（圏外起動など）のフォールバック：端末保存の一覧を棚ビューに出す */
 async function renderOfflineShelfFallback(view) {
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js?build=20261205070235352-0f42411d"), import("./offline-core.js?build=20261205070235352-0f42411d")]); } catch { return; }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261205083453038-add5bfa6"), import("./offline-core.js?build=20261205083453038-add5bfa6")]); } catch { return; }
   const saved = await offline.listSaved().catch(() => []);
   if (!saved.length || !document.body.contains(view)) return;
   const box = document.createElement("div");
@@ -553,23 +590,34 @@ function descendantBooks(folderId, folders, books) {
   return books.filter((b) => ids.has(b.folder_id));
 }
 
+/* フォルダ内表示と同じ並び順（シリーズ名 → 巻数 → 書名） */
+const byShelfOrder = (a, b) => (a.series_name || "").localeCompare(b.series_name || "") || (a.volume_no ?? 999) - (b.volume_no ?? 999) || a.title.localeCompare(b.title);
+
 function folderCellEl(folder, books) {
   const wrap = document.createElement("div");
   wrap.className = "cell";
   const inFolder = descendantBooks(folder.folder_id, state.shelf ? state.shelf.folders : [], books);
-  // フォールバック: 最近読んだ本 → 先頭の本 → 装丁カバー
   const recent = [...inFolder].filter((b) => b.my_progress).sort((a, b) => (b.my_progress.last_read_at || 0) - (a.my_progress.last_read_at || 0))[0];
-  const rep = recent || inFolder[0];
+  /* 表紙は最大3枚とも実物にする（Kaneko 依頼 2026-12-05、追記13で候補を子孫まで拡張）:
+     候補は「そのフォルダ＋全ての子孫フォルダの本」（inFolder）。前面は配下で最近読んだ本を
+     最優先し、無ければフォルダ内表示と同じ並び順（シリーズ名→巻数→書名）の先頭。
+     2枚目・3枚目は前面を除いた残りを並び順で続ける。候補が足りない分は従来の飾りのまま。
+     冊数表示と「前回」は従来どおり子孫込み・最近読んだ本で出す。 */
+  const pool = [...inFolder].sort(byShelfOrder);
+  const front = recent || pool[0] || null;
+  const rest = front ? pool.filter((b) => b !== front) : pool;
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "fcell";
   const peek2 = document.createElement("span"); peek2.className = "slip-peek slip-peek-2"; peek2.setAttribute("aria-hidden", "true");
   const peek1 = document.createElement("span"); peek1.className = "slip-peek slip-peek-1"; peek1.setAttribute("aria-hidden", "true");
+  if (rest[1]) peek2.appendChild(coverEl(rest[1], { mini: true, inButton: true }));
+  if (rest[0]) peek1.appendChild(coverEl(rest[0], { mini: true, inButton: true }));
   btn.append(peek2, peek1);
-  if (rep) {
+  if (front) {
     const thumb = document.createElement("div");
     thumb.className = "fthumb";
-    thumb.appendChild(coverEl(rep, { mini: true, inButton: true }));
+    thumb.appendChild(coverEl(front, { mini: true, inButton: true }));
     btn.appendChild(thumb);
   }
   const lip = document.createElement("div");
@@ -767,7 +815,7 @@ async function openBook(fileId, opts = {}) {
   readerOpenId = fileId;
   if (!opts.fromPop) navPush();
   readerEntryGen = navGenSeq;
-  const readerMod = await import("./reader.js?build=20261205070235352-0f42411d");
+  const readerMod = await import("./reader.js?build=20261205083453038-add5bfa6");
   await readerMod.openReader(fileId, {
     readerName: state.reader ? state.reader.display_name : "",
     readerColor: state.reader ? state.reader.badge_color : "#999",
@@ -789,7 +837,7 @@ async function openBook(fileId, opts = {}) {
 /* ---------- 読み手切替シート ---------- */
 async function pendingForCurrentReader() {
   // 退避は読み手×本のキーで分かれている（reader.js）。旧形式の単一キーが残っていれば読み手一致分だけ拾う
-  const readerMod = await import("./reader.js?build=20261205070235352-0f42411d");
+  const readerMod = await import("./reader.js?build=20261205083453038-add5bfa6");
   const mine = readerMod.listPending().filter((p) => state.reader && p.reader_id === state.reader.reader_id);
   const legacyRaw = localStorage.getItem("bookshelf.pendingProgress");
   if (legacyRaw) {
@@ -835,7 +883,7 @@ function openReaderSwitchSheet(firstTime = false) {
       // 連打で複数の切替が並行しないよう、処理中は全選択肢を無効化する
       list.querySelectorAll(".reader-option").forEach((x) => { x.disabled = true; });
       if (hasUnsaved && pendingChoice === "save") {
-        const readerMod = await import("./reader.js?build=20261205070235352-0f42411d");
+        const readerMod = await import("./reader.js?build=20261205083453038-add5bfa6");
         await readerMod.flushPendingProgress().catch(() => {});
       } else if (hasUnsaved) {
         // 既定は破棄：現在の読み手の退避キーだけを消す（他人の退避には触れない）
@@ -1134,7 +1182,7 @@ function renderSettings() {
 async function renderOfflineSettings(box) {
   if (!box) return;
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js?build=20261205070235352-0f42411d"), import("./offline-core.js?build=20261205070235352-0f42411d")]); }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261205083453038-add5bfa6"), import("./offline-core.js?build=20261205083453038-add5bfa6")]); }
   catch { box.innerHTML = ""; return; }
   const draw = async () => {
     const saved = await offline.listSaved().catch(() => []);

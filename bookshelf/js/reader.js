@@ -15,12 +15,18 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261205070235352-0f42411d";
-import * as pages from "./pages.js?build=20261205070235352-0f42411d";
-import { openSheet, toast } from "./sheet.js?build=20261205070235352-0f42411d";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261205070235352-0f42411d";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261205070235352-0f42411d";
-import { recordOpenFailure } from "./openlog.js?build=20261205070235352-0f42411d";
+import { api, ApiError, apiUrl } from "./api.js?build=20261205083453038-add5bfa6";
+import * as pages from "./pages.js?build=20261205083453038-add5bfa6";
+import { openSheet, toast } from "./sheet.js?build=20261205083453038-add5bfa6";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261205083453038-add5bfa6";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261205083453038-add5bfa6";
+import { recordOpenFailure } from "./openlog.js?build=20261205083453038-add5bfa6";
+import {
+  ACTUAL_SCALE, MIN_PCT, MAX_PCT, pctOfScale, scaleOfPct, fitScale, maxScaleForPages,
+  outputDensity, clampManualScale, clampPan, zoomStorageKey, parseZoomPref,
+  serializeZoomPref, effectiveMode as effectiveZoomMode, zoomAfterStep, zoomCacheKey, fracSignature,
+  FIT_LABELS, FIT_SHORT,
+} from "./zoom.js?build=20261205083453038-add5bfa6";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -37,8 +43,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205070235352-0f42411d").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205070235352-0f42411d", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205083453038-add5bfa6").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205083453038-add5bfa6", import.meta.url).href;
       return lib;
     });
   }
@@ -111,7 +117,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261205070235352-0f42411d");
+  const offline = await import("./offline.js?build=20261205083453038-add5bfa6");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -393,6 +399,8 @@ function freezeLoad(R) {
 function teardownAttempt(R) {
   R.closed = true;
   disposeLoad(R);
+  if (R.gestCleanup) { try { R.gestCleanup(); } catch (_) {} R.gestCleanup = null; }
+  if (R.zoomPillTimer) { clearTimeout(R.zoomPillTimer); R.zoomPillTimer = null; }
   if (R.saveTimer) { clearTimeout(R.saveTimer); R.saveTimer = null; }
   if (R.hudTimer) { clearTimeout(R.hudTimer); R.hudTimer = null; }
   if (R.onPageHide) window.removeEventListener("pagehide", R.onPageHide);
@@ -546,6 +554,10 @@ export async function openReader(fileId, hooks, opts = {}) {
     prefetchToken: 0, slotsDirty: true,
     // ラウンド5: 没入モード（§38-補足2）
     hudTimer: null, fsTried: false, fsOwned: false,
+    // ラウンド10 追記: ズーム（本ごとの端末ローカル設定・表示面・パン・ジェスチャー）
+    zoom: loadZoomPref(fileId), zoomPlan: null, pan: null,
+    pendingFocal: null, panOverride: null, pageDims: new Map(), surface: null,
+    gestCleanup: null, zoomPillTimer: null, suppressTapUntil: 0, scrollFitWidthS: null,
   };
 
   // 読み手切替の監視は読込開始時点から（読込中の切替を逃さない。Codex front r2 #8）
@@ -577,7 +589,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261205070235352-0f42411d").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261205083453038-add5bfa6").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -593,7 +605,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261205070235352-0f42411d").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261205083453038-add5bfa6").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -744,10 +756,9 @@ function buildChrome(R, root, hooks) {
   root.innerHTML = `
     <div class="reader-bar">
       <button type="button" class="rbtn" data-act="close" aria-label="本棚へ戻る"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>
-      <button type="button" class="r-title" data-act="pageinput" aria-label="ページ番号で移動">
+      <div class="r-title">
         <span class="r-title-main">${escapeHtml(title)}</span>
-        <span class="r-title-sub page-display num"></span>
-      </button>
+      </div>
       <button type="button" class="rbtn bm-toggle" data-act="bookmark" aria-pressed="false" aria-label="このページにしおりを打つ"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h10V21l-5-3.6L7 21z"/></svg></button>
       <button type="button" class="rbtn" data-act="more" aria-label="その他の操作" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
     </div>
@@ -768,16 +779,43 @@ function buildChrome(R, root, hooks) {
       <div class="pill-slot conflict-slot"></div>
       <div class="pill-slot return-slot"></div>
     </div>
+    <div class="zoom-scrim" hidden></div>
+    <div class="zoom-pill num" hidden><span class="zpil-val"></span><span class="zpil-sep" hidden></span><span class="zpil-mode" hidden></span></div>
     <div class="reader-foot">
-      <div style="display:flex;align-items:center;gap:6px">
+      <div class="foot-toprow"></div>
+      <div class="foot-capsule foot-nav">
         <button type="button" class="rbtn" data-act="sheet" aria-label="ページ・しおり・目次を開く"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h7v7H4zM13 5h7v7h-7zM4 14h7v7H4zM13 14h7v7h-7z"/></svg></button>
-        <div class="scrub" style="flex:1">
+        <button type="button" class="foot-pageno page-display num" data-act="pageinput" aria-label="ページ番号で移動"></button>
+        <div class="scrub">
           <div class="ticks"></div>
           <input type="range" class="scrub-input" min="0" step="1" value="0" aria-label="ページ移動">
           <div class="scrub-live num" hidden></div>
           <div class="scrub-preview" hidden><span class="sp-img"></span><span class="sp-label num"></span></div>
         </div>
+      </div>
+      <div class="foot-capsule foot-zoom">
+        <div class="zoom-group">
+          <button type="button" class="zbtn fit-toggle" data-act="fit-toggle" aria-pressed="false" aria-label="ページ幅とページ全体を切り替える"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v14M20 5v14M8 12h8M10 9l-3 3 3 3M14 9l3 3-3 3"/></svg></button>
+          <button type="button" class="zbtn" data-act="zoom-out" aria-label="縮小"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+          <button type="button" class="zbtn zoom-pct num" data-act="zoom-menu" aria-haspopup="true" aria-expanded="false" aria-label="表示倍率のプリセットを開く"><span class="zp-label">100%</span><svg class="zp-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg></button>
+          <button type="button" class="zbtn" data-act="zoom-in" aria-label="拡大"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+        </div>
+        <span class="foot-sep" aria-hidden="true"></span>
         <button type="button" class="rbtn foot-aa" data-act="display" aria-label="表示設定を開く">Aa</button>
+      </div>
+      <div class="zoom-menu" hidden role="group" aria-label="表示倍率のプリセット">
+        <div class="zm-list">
+          <button type="button" class="zm-row" data-zfit="fit-width" aria-pressed="false"><span class="zm-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v14M20 5v14M8 12h8M10 9l-3 3 3 3M14 9l3 3-3 3"/></svg></span><span class="zm-label">ページ幅</span><span class="zm-meta num" data-zmeta="fit-width"></span><svg class="zm-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button>
+          <button type="button" class="zm-row" data-zfit="fit-page" aria-pressed="false"><span class="zm-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg></span><span class="zm-label">ページ全体</span><span class="zm-meta num" data-zmeta="fit-page"></span><svg class="zm-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button>
+          <button type="button" class="zm-row" data-zfit="actual" aria-pressed="false"><span class="zm-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M9 9.5v5M15 9.5v5"/></svg></span><span class="zm-label">実寸</span><span class="zm-meta num">100%</span><svg class="zm-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button>
+        </div>
+        <div class="zm-divider"></div>
+        <div class="zm-grid">
+          <button type="button" class="zm-chip num" data-zpct="50">50%</button>
+          <button type="button" class="zm-chip num" data-zpct="150">150%</button>
+          <button type="button" class="zm-chip num" data-zpct="200">200%</button>
+          <button type="button" class="zm-chip num" data-zpct="300">300%</button>
+        </div>
       </div>
     </div>`;
 
@@ -809,6 +847,8 @@ function buildChrome(R, root, hooks) {
       if (!e.isPrimary) { st = 0; return; }
       if (st && Math.hypot(e.clientX - sx, e.clientY - sy) < 14 && Date.now() - st < 600) {
         if (uiOpen()) { st = 0; return; } // 設定やシートが開いている間はページをめくらない
+        // パン／ピンチ直後のタップは送りにしない。拡大中はタップゾーン自体を無効化する（パン優先）
+        if (performance.now() < (R.suppressTapUntil || 0) || isZoomed(R)) { st = 0; return; }
         handled = true;
         fn(e);
         setTimeout(() => { handled = false; }, 350);
@@ -816,15 +856,41 @@ function buildChrome(R, root, hooks) {
       st = 0;
     });
     el.addEventListener("pointercancel", () => { st = 0; });
-    el.addEventListener("click", (e) => { if (handled || uiOpen()) return; fn(e); });
+    el.addEventListener("click", (e) => { if (handled || uiOpen()) return; if (performance.now() < (R.suppressTapUntil || 0) || isZoomed(R)) return; fn(e); });
   };
   bindTap(root.querySelector(".tapzone.prev"), turnAndHide(goPrev));
   bindTap(root.querySelector(".tapzone.next"), turnAndHide(goNext));
-  // 中央タップ: 没入中なら操作 UI を一時的に呼び出し、表示中なら即座に没入へ戻る（§38-補足2）
-  bindTap(root.querySelector(".tapzone.center"), () => {
-    if (root.classList.contains("hud-hidden")) showHud(R, root);
-    else hideHud(R, root);
-  });
+  // 中央タップ: 没入中なら操作 UI を一時的に呼び出し、表示中なら即座に没入へ戻る（§38-補足2）。
+  // ダブルタップ（ページ全体⇄ページ幅）と競合するため、単タップの確定だけを短時間保留する
+  {
+    const centerZone = root.querySelector(".tapzone.center");
+    let sx = 0, sy = 0, st = 0, handled = false, pendingTimer = null;
+    const toggleHud = () => {
+      if (root.classList.contains("hud-hidden")) showHud(R, root);
+      else hideHud(R, root);
+    };
+    centerZone.addEventListener("pointerdown", (e) => {
+      if (!e.isPrimary || e.button !== 0) { st = 0; return; }
+      sx = e.clientX; sy = e.clientY; st = Date.now();
+    });
+    centerZone.addEventListener("pointerup", (e) => {
+      if (!e.isPrimary) { st = 0; return; }
+      if (st && Math.hypot(e.clientX - sx, e.clientY - sy) < 14 && Date.now() - st < 600) {
+        if (uiOpen()) { st = 0; return; }
+        handled = true;
+        setTimeout(() => { handled = false; }, 350);
+        if (pendingTimer) {
+          clearTimeout(pendingTimer); pendingTimer = null;
+          toggleFitByDoubleTap(R);
+        } else {
+          pendingTimer = setTimeout(() => { pendingTimer = null; toggleHud(); }, 260);
+        }
+      }
+      st = 0;
+    });
+    centerZone.addEventListener("pointercancel", () => { st = 0; });
+    centerZone.addEventListener("click", () => { if (handled || uiOpen()) return; toggleHud(); });
+  }
   // 操作 UI への接触は自動非表示のタイマーを仕切り直す
   root.querySelector(".reader-bar").addEventListener("pointerdown", () => pokeHud(R, root));
   root.querySelector(".reader-foot").addEventListener("pointerdown", () => pokeHud(R, root));
@@ -876,9 +942,33 @@ function buildChrome(R, root, hooks) {
   });
   // タップ範囲のプリセット（端末ローカル）をステージへ反映する
   applyTapZonePreset(root);
-  // ドラッグ追従カール（単ページ×カールの時のみ。指に紙が付いてくる送り）
-  bindDragCurl(R, root);
+  // ジェスチャー一元管理（ドラッグカール／パン／ピンチ／ダブルタップ。pointerId を照合する）
+  bindGestures(R, root);
   root.querySelector("[data-act=pageinput]").addEventListener("click", () => openPageInput(R));
+
+  // ズーム操作（統合下部バー）: フィット切替／−／＋／%メニュー
+  const fitToggleBtn = root.querySelector("[data-act=fit-toggle]");
+  if (fitToggleBtn) fitToggleBtn.addEventListener("click", () => {
+    const mode = R.zoomPlan ? R.zoomPlan.mode : effectiveZoomMode(R.zoom, window.innerWidth > window.innerHeight);
+    applyZoomIntent(R, { mode: mode === "fit-width" ? "fit-page" : "fit-width", scale: null });
+  });
+  const zoomOutBtn = root.querySelector("[data-act=zoom-out]");
+  if (zoomOutBtn) zoomOutBtn.addEventListener("click", () => zoomStep(R, -1));
+  const zoomInBtn = root.querySelector("[data-act=zoom-in]");
+  if (zoomInBtn) zoomInBtn.addEventListener("click", () => zoomStep(R, +1));
+  const zoomPctBtn = root.querySelector("[data-act=zoom-menu]");
+  if (zoomPctBtn) zoomPctBtn.addEventListener("click", () => toggleZoomMenu(R, root));
+  root.querySelectorAll("[data-zfit]").forEach((b) => b.addEventListener("click", () => {
+    applyZoomIntent(R, { mode: b.dataset.zfit, scale: null });
+  }));
+  root.querySelectorAll("[data-zpct]").forEach((b) => b.addEventListener("click", () => {
+    const plan = R.zoomPlan;
+    applyZoomIntent(R, { mode: "manual", scale: clampManualScale(scaleOfPct(Number(b.dataset.zpct)), plan ? plan.budgetMax : undefined) }, { keepCenter: true });
+  }));
+  const zoomScrim = root.querySelector(".zoom-scrim");
+  if (zoomScrim) zoomScrim.addEventListener("click", () => closeZoomMenu(R));
+  // バーの向き別配置（横=1段ツインカプセル常駐／縦=2段ドック）
+  layoutFootBar(R, root);
 
   // スクラブバー（開き方向で座標を反転する）
   const input = root.querySelector(".scrub-input");
@@ -913,6 +1003,24 @@ function buildChrome(R, root, hooks) {
   // キーボード操作（PC・開き方向連動。方向は切替に追従するよう毎回 R.book から読む: D4）
   R.onKey = (e) => {
     if (R.closed || /INPUT|TEXTAREA/.test(document.activeElement?.tagName || "")) return;
+    if (e.key === "Escape") {
+      const zm = root.querySelector(".zoom-menu");
+      if (zm && !zm.hidden) { closeZoomMenu(R); return; }
+    }
+    // 拡大中は矢印キーをパンに使う（ページ送りはしない）
+    if (isZoomed(R) && R.zoomPlan && R.pan) {
+      const stepPx = 90;
+      let dx = 0, dy = 0;
+      if (e.key === "ArrowLeft") dx = stepPx;
+      else if (e.key === "ArrowRight") dx = -stepPx;
+      else if (e.key === "ArrowUp") dy = stepPx;
+      else if (e.key === "ArrowDown") dy = -stepPx;
+      if (dx || dy) {
+        R.pan = clampPan(R.zoomPlan.vp, { w: R.zoomPlan.contentW, h: R.zoomPlan.contentH }, R.pan.x + dx, R.pan.y + dy);
+        applySurfaceTransform(R);
+        return;
+      }
+    }
     const d = R.book.direction || "ltr";
     const hideAfter = () => { if (hudAutoHideEnabled() && !root.classList.contains("hud-hidden")) hideHud(R, root); };
     if (e.key === "ArrowLeft") { (d === "rtl" ? goNext : goPrev)(); hideAfter(); }
@@ -925,7 +1033,13 @@ function buildChrome(R, root, hooks) {
   let resizeTimer = null;
   R.resizeObs = new ResizeObserver(() => {
     if (resizeTimer) clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { if (!R.closed && R.pdf) { if (R.scrollMode) buildScrollPages(R, root); else renderPage(R); } }, 200);
+    resizeTimer = setTimeout(() => {
+      if (!R.closed && R.pdf) {
+        layoutFootBar(R, root);
+        if (R.scrollMode) buildScrollPages(R, root);
+        else { preserveCenter(R); renderPage(R, { keepPan: true }); }
+      }
+    }, 200);
   });
   R.resizeObs.observe(stage);
 
@@ -978,11 +1092,13 @@ function pokeHud(R, root) {
   R.hudTimer = setTimeout(() => {
     R.hudTimer = null;
     if (R.closed) return;
-    // メニュー（シート）表示中・スクラブのプレビュー表示中は消さず、間隔を置いて再確認する
+    // メニュー（シート）表示中・スクラブのプレビュー表示中・ズームメニュー表示中は消さず、間隔を置いて再確認する
     const sheetOpen = (document.getElementById("sheetRoot")?.childElementCount || 0) > 0;
     const pv = root.querySelector(".scrub-preview");
     const scrubbing = !!pv && !pv.hidden;
-    if (sheetOpen || scrubbing) { pokeHud(R, root); return; }
+    const zm = root.querySelector(".zoom-menu");
+    const zoomMenuOpen = !!zm && !zm.hidden;
+    if (sheetOpen || scrubbing || zoomMenuOpen) { pokeHud(R, root); return; }
     hideHud(R, root, true);
   }, HUD_AUTOHIDE_MS);
 }
@@ -1185,6 +1301,9 @@ function rebuildSlots(R) {
   });
   R.slotIdx = pages.slotIndexOf(R.slots, R.current, R.ctx.V);
   R.slotsDirty = false;
+  // Slot 構成が変わったら計画キャッシュの対応がずれるため破棄する
+  const sig = mode + "|" + R.slots.length + "|" + (R.slots[0]?.page ?? 0);
+  if (R.slotPlanSig !== sig) { R.slotPlanSig = sig; if (R.slotPlans) R.slotPlans.clear(); }
   return mode;
 }
 
@@ -1214,63 +1333,186 @@ function renderCap(R) {
   return R.mode === "spread" ? Math.min(dpr, 3) : Math.min(dpr, 2);
 }
 
-function fracSig(R, phys) {
-  const f = R.activePairFrac;
-  if (f) return "P" + [f.l, f.t, f.r, f.b].map((v) => v.toFixed(3)).join(",");
-  const m = R.fracMemo ? R.fracMemo.get(phys + "|" + trimSetting()) : undefined;
-  if (m) return "F" + [m.l, m.t, m.r, m.b].map((v) => v.toFixed(3)).join(",");
-  if (m === null) return "N";
-  return "A";
-}
-
-function cacheKey(R, phys) {
-  const c = cellDims(R);
-  return `${phys}|${c.w}x${c.h}|${trimSetting()}|${renderCap(R)}|${fracSig(R, phys)}`;
-}
-
-/* 見開きペア共有の切り取り範囲（和集合）: 両ページを同じ箱で切り、寸法と天地を一致させる。
+/* トリミング範囲は倍率計算より先に確定させる（Codex の罠: 現行 renderPageCanvas は
+   ステージ全体フィット→トリミングの順で、トリミング後領域が指定寸法にフィットしなかった）。
    検出は小さなプローブ描画で行い、ページごとにメモ化する（ラウンド8: サイズ差・精細化不一致の解消） */
-async function pairFracFor(R, pages2) {
+async function ensureFrac(R, phys) {
   const trim = trimSetting();
-  if (trim === "off" || !pages2 || pages2.length !== 2) return null;
-  const fs = [];
-  for (const p of pages2) {
-    const mk = p + "|" + trim;
-    if (!R.fracMemo.has(mk)) {
-      let f = null;
-      try {
-        const probe = await renderPageCanvas(R, p, { widthCss: 200, plain: true });
-        if (probe) f = detectFrac(probe, trim);
-      } catch (_) { /* 検出できないページは切らない */ }
-      R.fracMemo.set(mk, f);
-    }
-    fs.push(R.fracMemo.get(mk));
-  }
-  const [a, b] = fs;
+  if (trim === "off") return null;
+  const mk = phys + "|" + trim;
+  if (R.fracMemo.has(mk)) return R.fracMemo.get(mk);
+  let f = null;
+  try {
+    const probe = await renderPageCanvas(R, phys, { widthCss: 200, plain: true });
+    if (probe) f = detectFrac(probe, trim);
+  } catch (_) { /* 検出できないページは切らない */ }
+  R.fracMemo.set(mk, f);
+  return f;
+}
+
+/* 見開きペア共有の切り取り範囲（和集合）: 両ページを同じ箱で切り、寸法と天地を一致させる */
+async function pairFracFor(R, pages2) {
+  if (trimSetting() === "off" || !pages2 || pages2.length !== 2) return null;
+  const a = await ensureFrac(R, pages2[0]);
+  const b = await ensureFrac(R, pages2[1]);
   if (a && b) return { l: Math.min(a.l, b.l), t: Math.min(a.t, b.t), r: Math.min(a.r, b.r), b: Math.min(a.b, b.b) };
   return a || b || null;
 }
 
-/* 描画済みページ canvas のキャッシュ（ピクセル予算＋枚数で管理。§6-4） */
-function cacheGet(R, phys) { return R.pageCache.get(cacheKey(R, phys)) || null; }
-function cachePut(R, phys, canvas) {
-  const key = cacheKey(R, phys);
+/* ページの素寸法（scale:1。回転反映済み）をメモ化して返す */
+async function pageBaseDims(R, phys) {
+  if (R.pageDims && R.pageDims.has(phys)) return R.pageDims.get(phys);
+  const page = await R.pdf.getPage(phys);
+  const vp = page.getViewport({ scale: 1 });
+  const d = { w: vp.width, h: vp.height };
+  if (!R.pageDims) R.pageDims = new Map();
+  R.pageDims.set(phys, d);
+  const aspect = d.w / d.h;
+  if (R.aspects.get(phys) !== aspect) { R.aspects.set(phys, aspect); R.slotsDirty = true; }
+  return d;
+}
+
+/* ズームのビューポート（フィット計算とパンの基準矩形）。
+   バーが重なる通常時はステージ全面、没入オフ（常時表示）ではバーの内側、
+   横画面の常駐モードでは下部バーの分だけ下を空ける。 */
+function zoomViewport(R) {
+  const root = document.getElementById("reader");
+  const stage = root.querySelector(".reader-stage");
+  const sw = stage?.clientWidth || window.innerWidth || 393;
+  const sh = stage?.clientHeight || window.innerHeight || 600;
+  let top = 0, bottom = 0;
+  if (!hudAutoHideEnabled()) {
+    top = root.querySelector(".reader-bar")?.offsetHeight || 0;
+    bottom = root.querySelector(".reader-foot")?.offsetHeight || 0;
+  } else if (root.classList.contains("bar-resident")) {
+    bottom = (root.querySelector(".reader-foot")?.offsetHeight || 46) + 20;
+  }
+  return { x: 0, y: top, w: sw, h: Math.max(200, sh - top - bottom) };
+}
+
+/* Slot に対するズーム計画: トリミング後領域→フィット倍率 S→出力密度 D を一括で決める。
+   見開きはペアを1つの表示面として扱い（ページ幅は結合幅基準）、D はペアで揃える。 */
+async function computeZoomPlan(R, slot) {
+  const vp = zoomViewport(R);
+  const pairFrac = slot.pages.length === 2 ? await pairFracFor(R, slot.pages) : null;
+  const pages = [];
+  for (const phys of slot.pages) {
+    const base = await pageBaseDims(R, phys);
+    const frac = slot.pages.length === 2 ? pairFrac : await ensureFrac(R, phys);
+    const rw = base.w * (frac ? 1 - frac.l - frac.r : 1);
+    const rh = base.h * (frac ? 1 - frac.t - frac.b : 1);
+    pages.push({ phys, base, frac, rw, rh, fullW: 0, fullH: 0 });
+  }
+  const regionW0 = pages.reduce((s, p) => s + p.rw, 0);
+  const regionH0 = Math.max(...pages.map((p) => p.rh));
+  const mode = effectiveZoomMode(R.zoom, vp.w > vp.h);
+  let S;
+  if (mode === "manual") S = R.zoom.scale ?? fitScale("fit-page", { w: regionW0, h: regionH0 }, vp);
+  else S = fitScale(mode, { w: regionW0, h: regionH0 }, vp);
+  const budgetMax = maxScaleForPages(pages.map((p) => p.base));
+  let atMax = false;
+  if (S > budgetMax) { S = budgetMax; atMax = true; }
+  let D = renderCap(R);
+  for (const p of pages) D = Math.min(D, outputDensity(S, p.base, renderCap(R)));
+  for (const p of pages) {
+    p.fullW = Math.max(1, Math.floor(p.base.w * S * D));
+    p.fullH = Math.max(1, Math.floor(p.base.h * S * D));
+  }
+  const plan = {
+    S, D, mode, vp, pages, regionW0, regionH0,
+    contentW: regionW0 * S, contentH: regionH0 * S, budgetMax, atMax,
+  };
+  // Slot 位置に対する計画を覚える（キャッシュ破棄時に隣接 Slot を守るため）
+  const ix = R.slots ? R.slots.indexOf(slot) : -1;
+  if (ix >= 0) {
+    if (!R.slotPlans) R.slotPlans = new Map();
+    R.slotPlans.set(ix, plan);
+  }
+  return plan;
+}
+
+function planKey(R, plan, pp) {
+  return zoomCacheKey(pp.phys, plan, { w: pp.fullW, h: pp.fullH }, trimSetting(), fracSignature(pp.frac));
+}
+
+/* 描画済みページ canvas のキャッシュ（ピクセル予算＋枚数で管理。§6-4）。
+   キーには倍率と出力寸法を含める（別倍率の画像を誤用しない。Codex の罠） */
+function cacheGet(R, phys, plan) {
+  if (!plan) return null;
+  const pp = plan.pages.find((p) => p.phys === phys);
+  if (!pp) return null;
+  return R.pageCache.get(planKey(R, plan, pp)) || null;
+}
+function cachePut(R, phys, canvas, plan) {
+  if (!plan) return;
+  const pp = plan.pages.find((p) => p.phys === phys);
+  if (!pp) return;
+  const key = planKey(R, plan, pp);
   R.pageCache.set(key, canvas);
   let pixels = 0;
   for (const c of R.pageCache.values()) pixels += c.width * c.height;
-  const keep = new Set((currentSlot(R)?.pages || []).map((p) => cacheKey(R, p)));
+  const keep = new Set();
+  for (const pl of [plan, R.zoomPlan]) {
+    if (pl) for (const p of pl.pages) keep.add(planKey(R, pl, p));
+  }
+  // 隣接 Slot（前後1つ）の計画も守る: ページ幅フィットの大判 canvas は予算が
+  // 厳しく、遠方 Slot の投入で「次のページ」が破棄されると送りが毎回再描画になる
+  if (R.slotPlans) {
+    for (const ix of [R.slotIdx - 1, R.slotIdx, R.slotIdx + 1]) {
+      const pl = R.slotPlans.get(ix);
+      if (pl) for (const p of pl.pages) keep.add(planKey(R, pl, p));
+    }
+  }
   for (const [k, c] of R.pageCache) {
     if (R.pageCache.size <= 10 && pixels <= 26_000_000) break;
     if (keep.has(k)) continue;
+    if (c._inUse) continue; // 送りアニメーションが使用中（ゼロ化すると drawImage が例外になり送りが壊れる）
     R.pageCache.delete(k);
     pixels -= c.width * c.height;
     try { c.width = 0; } catch (_) {} // 明示破棄（§6-4）
   }
 }
 
-async function renderPage(R) { return renderSlot(R); }
+async function renderPage(R, opts = {}) { return renderSlot(R, opts); }
 
-async function renderSlot(R) {
+/* ページの読み始め位置（パン初期値）: 横は開き方向の開始側、縦は上端。
+   内容がビューポートより小さい軸は clampPan が中央寄せにする */
+function startPan(R, plan) {
+  const vp = plan.vp;
+  let tx = vp.x;
+  if ((R.book.direction || "ltr") === "rtl") tx = vp.x + vp.w - plan.contentW;
+  return clampPan(vp, { w: plan.contentW, h: plan.contentH }, tx, vp.y);
+}
+
+function applySurfaceTransform(R) {
+  const s = R.surface;
+  if (!s || !R.pan) return;
+  s.style.transformOrigin = "0 0";
+  s.style.transform = `translate(${R.pan.x}px, ${R.pan.y}px)`;
+}
+
+/* 拡大状態かどうか。手動倍率（ピンチ／−＋／プリセットで利用者が選んだ倍率）で
+   内容がビューポートをはみ出す時だけを「拡大中」とする。拡大中はカールと
+   タップゾーンを止めてパンを優先し、ページ移動はバーの操作に寄せる（Codex 仕様）。
+   フィット（ページ幅／ページ全体）は通常倍率として扱う: 横画面のページ幅は
+   構造的に縦へはみ出すが、そこでもタップ送りとカールが生きていないと
+   横画面の通常読書が成立しない（I4 の実挙動とも整合させる） */
+function isZoomed(R) {
+  const p = R.zoomPlan;
+  if (!p || R.scrollMode) return false;
+  if (p.mode !== "manual") return false;
+  return p.contentW > p.vp.w + 1 || p.contentH > p.vp.h + 1;
+}
+
+/* 現在の中心にある PDF 点を保ったまま再描画させるための焦点指定 */
+function preserveCenter(R) {
+  const plan = R.zoomPlan;
+  if (!plan || !R.pan) return;
+  const cx = plan.vp.x + plan.vp.w / 2, cy = plan.vp.y + plan.vp.h / 2;
+  R.pendingFocal = { x: (cx - R.pan.x) / plan.S, y: (cy - R.pan.y) / plan.S, atX: cx, atY: cy };
+}
+
+async function renderSlot(R, opts = {}) {
   if (R.scrollMode) return; // 縦スクロール中はスロット描画をしない
   const root = document.getElementById("reader");
   const stage = root.querySelector(".reader-stage");
@@ -1283,36 +1525,55 @@ async function renderSlot(R) {
   const slot = R.slots[R.slotIdx];
   if (!slot) return;
   R.current = slot.page;
-  // ステージ寸法が変わったらキャッシュの前提が崩れるため破棄する
-  const bucket = cacheKey(R, slot.pages[0]).split("|")[1];
-  if (R.cacheBucket !== bucket) { R.pageCache.clear(); R.cacheBucket = bucket; }
+  // ズーム計画（トリミング確定→倍率→密度）。非同期の結果は世代で破棄する
+  const plan = await computeZoomPlan(R, slot);
+  if (seq !== R.renderSeq || R.closed) return;
+  R.zoomPlan = plan;
+  // パンの決定: 明示の上書き > 焦点保持 > 前回パンの維持 > 読み始め位置
+  const content = { w: plan.contentW, h: plan.contentH };
+  if (R.panOverride) { R.pan = clampPan(plan.vp, content, R.panOverride.x, R.panOverride.y); R.panOverride = null; }
+  else if (R.pendingFocal) {
+    const f = R.pendingFocal;
+    R.pan = clampPan(plan.vp, content, f.atX - f.x * plan.S, f.atY - f.y * plan.S);
+    R.pendingFocal = null;
+  } else if (opts.keepPan && R.pan) R.pan = clampPan(plan.vp, content, R.pan.x, R.pan.y);
+  else R.pan = startPan(R, plan);
 
   const dir = R.book.direction || "ltr";
   wrap.dataset.mode = R.mode;
   wrap.innerHTML = "";
-  // 見開きは左右で切り取り範囲を共有する（先に両ページ分を検出しておく）
-  R.activePairFrac = slot.pages.length === 2 ? await pairFracFor(R, slot.pages) : null;
-  if (seq !== R.renderSeq) { R.activePairFrac = null; return; }
+  wrap.style.transform = "";
+  // 表示面（surface）: 内容の CSS 寸法を持ち、パンとピンチの transform はここへ集約する
+  const surface = document.createElement("div");
+  surface.className = "zoom-surface";
+  surface.style.width = plan.contentW + "px";
+  surface.style.height = plan.contentH + "px";
+  wrap.appendChild(surface);
+  R.surface = surface;
+  applySurfaceTransform(R);
   // 表示順: 左開きは若いページが左、右開きは若いページが右（物理ページ自体は反転しない）
   const displayPages = dir === "rtl" ? [...slot.pages].reverse() : [...slot.pages];
   let firstCanvas = null;
   for (const phys of displayPages) {
+    const pp = plan.pages.find((p) => p.phys === phys);
     const cell = document.createElement("div");
     cell.className = "slot-page";
     cell.dataset.phys = String(phys);
-    wrap.appendChild(cell);
+    cell.style.width = (pp.rw * plan.S) + "px";
+    cell.style.height = (pp.rh * plan.S) + "px";
+    surface.appendChild(cell);
     let canvas = null;
     if (R.preCanvas && R.preCanvas.page === phys && slot.pages.length === 1) {
       canvas = R.preCanvas.canvas; R.preCanvas = null;
-      cachePut(R, phys, canvas);
+      cachePut(R, phys, canvas, plan);
     } else {
-      canvas = cacheGet(R, phys);
+      canvas = cacheGet(R, phys, plan);
     }
     if (!canvas) {
       try {
-        canvas = await renderPageCanvas(R, phys);
+        canvas = await renderPageCanvas(R, phys, { fitScale: plan.S, density: plan.D, frac: pp.frac });
       } catch (err) {
-        if (seq !== R.renderSeq) { R.activePairFrac = null; return; }
+        if (seq !== R.renderSeq) return;
         R.lastError = err;
         const errBox = document.createElement("div");
         errBox.className = "page-error";
@@ -1321,13 +1582,13 @@ async function renderSlot(R) {
         stage.appendChild(errBox);
         continue;
       }
-      if (canvas) cachePut(R, phys, canvas); // 精細化の再描画に割り込まれても成果を残す（先にキャッシュへ）
-      if (seq !== R.renderSeq) { R.activePairFrac = null; return; }
+      if (canvas) cachePut(R, phys, canvas, plan); // 精細化の再描画に割り込まれても成果を残す（先にキャッシュへ）
+      if (seq !== R.renderSeq) return;
     }
     if (!canvas) continue;
     const shown = document.createElement("canvas");
     shown.width = canvas.width; shown.height = canvas.height;
-    const dpr = canvas._cap || Math.min(window.devicePixelRatio || 1, 2); // 描画時の上限と一致させる
+    const dpr = canvas._cap || plan.D; // 描画時の密度と一致させる
     shown.style.width = Math.floor(canvas.width / dpr) + "px";
     shown.style.height = Math.floor(canvas.height / dpr) + "px";
     if (slot.pages.length === 1) shown.id = "pageCanvas";
@@ -1335,38 +1596,28 @@ async function renderSlot(R) {
     cell.appendChild(shown);
     if (!firstCanvas) firstCanvas = shown;
   }
-  R.activePairFrac = null;
-  // 背の陰影は紙面の実寸に合わせて置く（ステージ全体へ伸ばさない。Neon r5 指摘 #1/#2）
+  // 背の陰影は表示面の中に置き、パンに追従させる（Neon r5 指摘 #1/#2 の実寸合わせも維持）
   if (R.mode === "spread" && slot.pages.length === 2) {
-    const shown2 = wrap.querySelectorAll(".slot-page canvas");
-    if (shown2.length === 2) {
-      const wr = wrap.getBoundingClientRect();
-      const r0 = shown2[0].getBoundingClientRect();
-      const r1 = shown2[1].getBoundingClientRect();
+    const cells = surface.querySelectorAll(".slot-page");
+    if (cells.length === 2) {
       const spine = document.createElement("div");
       spine.className = "slot-spine";
       spine.setAttribute("aria-hidden", "true");
-      spine.style.left = ((r0.right + r1.left) / 2 - wr.left) + "px";
-      spine.style.top = (Math.min(r0.top, r1.top) - wr.top) + "px";
-      spine.style.height = Math.max(r0.height, r1.height) + "px";
-      wrap.appendChild(spine);
+      spine.style.left = ((cells[0].offsetLeft + cells[0].offsetWidth + cells[1].offsetLeft) / 2) + "px";
+      spine.style.top = Math.min(cells[0].offsetTop, cells[1].offsetTop) + "px";
+      spine.style.height = Math.max(cells[0].offsetHeight, cells[1].offsetHeight) + "px";
+      surface.appendChild(spine);
     }
-  }
-  // 「表示したまま」では、バーとフットの高さの非対称分だけ紙面をずらして天地の被りを避ける
-  if (!hudAutoHideEnabled()) {
-    const barH = root.querySelector(".reader-bar")?.offsetHeight || 0;
-    const footH = root.querySelector(".reader-foot")?.offsetHeight || 0;
-    wrap.style.transform = `translateY(${Math.round((barH - footH) / 2)}px)`;
-  } else {
-    wrap.style.transform = "";
   }
   if (firstCanvas) samplePaperColor(firstCanvas, stage);
   updateDisplay(R, root);
+  updateZoomUi(R, root);
   schedulePrefetch(R);
 }
 
 /* 先読みの常時化: 進み +3 Slot / 戻し -1 Slot をアイドル時に描画してキャッシュへ入れる。
-   送り時の待ち時間をゼロに寄せるためのもの（ベンチマーク「当たり前の水準」） */
+   送り時の待ち時間をゼロに寄せるためのもの（ベンチマーク「当たり前の水準」）。
+   ズーム時は各 Slot の計画（倍率・寸法）で描く（キーに倍率を含むため計画単位で揃える） */
 function schedulePrefetch(R) {
   const token = ++R.prefetchToken;
   const run = async () => {
@@ -1376,20 +1627,182 @@ function schedulePrefetch(R) {
       if (R.closed || token !== R.prefetchToken) return;
       const slot = R.slots[ix];
       if (!slot) continue;
-      if (slot.pages.length === 2) R.activePairFrac = await pairFracFor(R, slot.pages);
-      for (const phys of slot.pages) {
-        if (cacheGet(R, phys)) continue;
+      const plan = await computeZoomPlan(R, slot);
+      if (R.closed || token !== R.prefetchToken) return;
+      for (const pp of plan.pages) {
+        if (cacheGet(R, pp.phys, plan)) continue;
         try {
-          const c = await renderPageCanvas(R, phys);
-          if (R.closed || token !== R.prefetchToken) { R.activePairFrac = null; return; }
-          if (c) cachePut(R, phys, c);
+          const c = await renderPageCanvas(R, pp.phys, { fitScale: plan.S, density: plan.D, frac: pp.frac });
+          if (R.closed || token !== R.prefetchToken) return;
+          if (c) cachePut(R, pp.phys, c, plan);
         } catch (_) { /* 先読みの失敗は静かに諦める */ }
       }
-      R.activePairFrac = null;
     }
   };
   if (typeof requestIdleCallback === "function") requestIdleCallback(() => run(), { timeout: 1200 });
   else setTimeout(run, 350);
+}
+
+/* ---------- ズーム UI（ラウンド10: 統合下部バー／プリセットメニュー／倍率ピル） ---------- */
+function loadZoomPref(fileId) {
+  try { return parseZoomPref(localStorage.getItem(zoomStorageKey(fileId))); } catch (_) { return { mode: null, scale: null }; }
+}
+function saveZoomPref(R) {
+  try { localStorage.setItem(zoomStorageKey(R.fileId), serializeZoomPref(R.zoom)); } catch (_) {}
+}
+
+/* バーの向き別配置: 横（600px以上）は1段ツインカプセル＋下部バー常駐、
+   縦は上段（ページ位置＋ズーム）／下段（グリッド＋スライダー＋Aa）の2段ドック。
+   要素の実物をカプセル間で移動させる（リスナーは要素と一緒に移る） */
+function layoutFootBar(R, root) {
+  const wide = window.matchMedia("(min-width: 600px)").matches;
+  root.classList.toggle("foot-wide", wide);
+  root.classList.toggle("foot-narrow", !wide);
+  root.classList.toggle("bar-resident", wide);
+  const nav = root.querySelector(".foot-nav");
+  const zoomC = root.querySelector(".foot-zoom");
+  const toprow = root.querySelector(".foot-toprow");
+  const pageno = root.querySelector(".foot-pageno");
+  const aa = root.querySelector(".foot-aa");
+  const scrub = root.querySelector(".scrub");
+  if (!nav || !zoomC || !toprow || !pageno || !aa) return;
+  if (wide) {
+    if (pageno.parentElement !== nav) nav.insertBefore(pageno, scrub);
+    if (zoomC.parentElement !== root.querySelector(".reader-foot")) root.querySelector(".reader-foot").insertBefore(zoomC, root.querySelector(".zoom-menu"));
+    if (aa.parentElement !== zoomC) zoomC.appendChild(aa);
+  } else {
+    if (pageno.parentElement !== toprow) toprow.appendChild(pageno);
+    if (zoomC.parentElement !== toprow) toprow.appendChild(zoomC);
+    if (aa.parentElement !== nav) nav.appendChild(aa);
+  }
+}
+
+function updateZoomUi(R, root) {
+  root = root || document.getElementById("reader");
+  const plan = R.zoomPlan;
+  const pctBtn = root.querySelector(".zoom-pct");
+  if (!pctBtn || !plan) return;
+  const pct = Math.round(pctOfScale(plan.S));
+  const label = pctBtn.querySelector(".zp-label");
+  if (label) label.textContent = plan.mode === "manual" ? `${pct}%` : `${FIT_SHORT[plan.mode]} ${pct}%`;
+  pctBtn.classList.toggle("is-zoomed", plan.mode === "manual");
+  const fitBtn = root.querySelector(".fit-toggle");
+  if (fitBtn) fitBtn.setAttribute("aria-pressed", String(plan.mode === "fit-width"));
+  const maxPct = Math.min(MAX_PCT, Math.floor(pctOfScale(plan.budgetMax)));
+  const outBtn = root.querySelector("[data-act=zoom-out]");
+  const inBtn = root.querySelector("[data-act=zoom-in]");
+  if (outBtn) outBtn.disabled = pct <= MIN_PCT;
+  if (inBtn) inBtn.disabled = pct >= maxPct;
+  // プリセットメニューの実効倍率と現在値ハイライト
+  const region = { w: plan.regionW0, h: plan.regionH0 };
+  const metaW = root.querySelector('[data-zmeta="fit-width"]');
+  const metaP = root.querySelector('[data-zmeta="fit-page"]');
+  if (metaW) metaW.textContent = `${Math.round(pctOfScale(fitScale("fit-width", region, plan.vp)))}%`;
+  if (metaP) metaP.textContent = `${Math.round(pctOfScale(fitScale("fit-page", region, plan.vp)))}%`;
+  root.querySelectorAll("[data-zfit]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.zfit === plan.mode)));
+  root.querySelectorAll("[data-zpct]").forEach((b) => b.setAttribute("aria-pressed", String(plan.mode === "manual" && pct === Number(b.dataset.zpct))));
+}
+
+/* ズーム意図の適用: 状態を保存し、モードに応じて再描画する。
+   フィット選択は読み始め位置へ戻し、手動倍率は中心（または指定焦点）を保つ */
+function applyZoomIntent(R, next, opts = {}) {
+  R.zoom = next;
+  saveZoomPref(R);
+  closeZoomMenu(R);
+  if (R.scrollMode) {
+    refreshScrollZoomPlan(R).then(() => {
+      if (R.closed || !R.scrollMode) return;
+      const root = document.getElementById("reader");
+      buildScrollPages(R, root);
+      updateZoomUi(R, root);
+      showZoomPill(R);
+    });
+    return;
+  }
+  if (opts.focal) R.pendingFocal = opts.focal;
+  else if (opts.keepCenter) preserveCenter(R);
+  renderSlot(R, { keepPan: true });
+  showZoomPill(R);
+}
+
+function zoomStep(R, dir) {
+  const plan = R.zoomPlan;
+  if (!plan) return;
+  const next = zoomAfterStep(R.zoom, dir, { pct: pctOfScale(plan.S), budgetMax: plan.budgetMax });
+  applyZoomIntent(R, next, { keepCenter: true });
+}
+
+function toggleFitByDoubleTap(R) {
+  const plan = R.zoomPlan;
+  if (!plan || R.scrollMode) return;
+  applyZoomIntent(R, { mode: plan.mode === "fit-width" ? "fit-page" : "fit-width", scale: null });
+}
+
+function openZoomMenu(R, root) {
+  const m = root.querySelector(".zoom-menu");
+  if (!m) return;
+  updateZoomUi(R, root);
+  m.hidden = false;
+  const s = root.querySelector(".zoom-scrim");
+  if (s) s.hidden = false;
+  const b = root.querySelector(".zoom-pct");
+  if (b) b.setAttribute("aria-expanded", "true");
+  pokeHud(R, root); // メニュー表示中はバーを消さない
+}
+function closeZoomMenu(R) {
+  const root = document.getElementById("reader");
+  if (!root) return;
+  const m = root.querySelector(".zoom-menu");
+  if (m) m.hidden = true;
+  const s = root.querySelector(".zoom-scrim");
+  if (s) s.hidden = true;
+  const b = root.querySelector(".zoom-pct");
+  if (b) b.setAttribute("aria-expanded", "false");
+}
+function toggleZoomMenu(R, root) {
+  const m = root.querySelector(".zoom-menu");
+  if (m && !m.hidden) closeZoomMenu(R);
+  else openZoomMenu(R, root);
+}
+
+/* バーが見えない時だけ出す一時的な倍率ピル（上端中央。バーが見える時はバーの % が担う） */
+function showZoomPill(R, holdMs = 1200, live = null) {
+  const root = document.getElementById("reader");
+  const pill = root?.querySelector(".zoom-pill");
+  if (!pill) return;
+  if (R.zoomPillTimer) { clearTimeout(R.zoomPillTimer); R.zoomPillTimer = null; }
+  const plan = R.zoomPlan;
+  if (!plan && !live) return;
+  const barVisible = !root.classList.contains("hud-hidden") || root.classList.contains("bar-resident");
+  if (barVisible) { pill.hidden = true; pill.classList.remove("is-visible"); return; }
+  const pct = live ? live.pct : Math.round(pctOfScale(plan.S));
+  const mode = live ? live.mode : plan.mode;
+  pill.querySelector(".zpil-val").textContent = `${pct}%`;
+  const modeEl = pill.querySelector(".zpil-mode");
+  const sep = pill.querySelector(".zpil-sep");
+  let modeText = "";
+  if (mode && mode !== "manual") modeText = FIT_LABELS[mode];
+  else if (!live && plan.atMax) modeText = "最大";
+  modeEl.textContent = modeText;
+  sep.hidden = !modeText;
+  modeEl.hidden = !modeText;
+  pill.hidden = false;
+  pill.classList.add("is-visible");
+  R.zoomPillTimer = setTimeout(() => {
+    R.zoomPillTimer = null;
+    pill.classList.remove("is-visible");
+    pill.hidden = true;
+  }, holdMs);
+}
+
+/* ピンチ中のライブ表示: バーの % をその場で更新し、バーが隠れている時だけピルも出す */
+function zoomLiveLabel(R, S, mode) {
+  const root = document.getElementById("reader");
+  if (!root) return;
+  const pct = Math.round(pctOfScale(S));
+  const label = root.querySelector(".zp-label");
+  if (label) label.textContent = mode === "manual" ? `${pct}%` : `${FIT_SHORT[mode]} ${pct}%`;
+  showZoomPill(R, 1200, { pct, mode });
 }
 
 function updateDisplay(R, root) {
@@ -1397,23 +1810,19 @@ function updateDisplay(R, root) {
   if (!disp) return;
   const { V, S } = R.ctx;
   const slot = currentSlot(R);
-  const through = slot ? slot.through : R.current;
   const d = pages.pageDisplay(R.book, R.current, V, S);
-  const logical = pages.logicalOf(R.current, V, S);
   const denom = V.length - (pages.posInV(S, V) || 1) + 1;
-  const pct = Math.round(pages.percentOf(R.book, through, V, S) * 100);
   let mainText = d.text;
   if (slot && slot.pages.length === 2) {
     const d2 = pages.pageDisplay(R.book, slot.through, V, S);
     mainText = `${d.text}–${d2.text.replace(/^p\./, "")}`; // 範囲表記では p. を重ねない（p.2–3）
   }
+  // ページ位置は下部バーの1か所だけに出す（上部バーは書名のみ。読了率 % は倍率 % と
+  // 紛らわしいためバーには出さない。ラウンド10 ズーム統合）。
   // 物理ページは利用者向け表示に出さない（内部概念）
-  // 可視テキストと aria-label の並びを一致させる（axe label-content-name-mismatch 対策、ラウンド6）。
-  // span 間の空白は flex では描画されず、テキストとしての連結だけを整える。
-  disp.innerHTML = logical != null && logical > 0
-    ? `<span>${escapeHtml(mainText)} / ${denom}</span> <span class="pd-label">${pct}%</span>`
-    : `<span>${escapeHtml(mainText)}</span> <span class="pd-label">${pct}%</span>`;
-  disp.setAttribute("aria-label", `${mainText}${logical != null && logical > 0 ? ` / ${denom}` : ""} ${pct}%、ページ番号で移動`);
+  const numText = mainText.replace(/^p\./, "");
+  disp.innerHTML = `<span>${escapeHtml(numText)}</span> <span class="page-count-total">/ ${denom}</span>`;
+  disp.setAttribute("aria-label", `${mainText} / ${denom}、ページ番号で移動`);
   const input = root.querySelector(".scrub-input");
   if (input && document.activeElement !== input) {
     input.value = String(sliderIndexOf(R, R.current));
@@ -1500,12 +1909,29 @@ function readMode() {
 /* ---------- 縦スクロール読み（ラウンド7 追加機能） ----------
    ページを縦に連ね、スクロールで読み進める。現在ページはスクロール位置から
    同期し、進捗保存・表示更新は横めくりと同じ経路（R.dirty → 通常保存）に乗せる。 */
+/* 縦スクロール用のズーム計画: 現在ページ基準で計画を作り直し、
+   「ページ幅フィット時の倍率」を 1.0 として保持する（行幅の拡縮率の基準） */
+async function refreshScrollZoomPlan(R) {
+  const slot = currentSlot(R);
+  if (!slot || !R.pdf) return;
+  const plan = await computeZoomPlan(R, slot);
+  R.zoomPlan = plan;
+  const base = await pageBaseDims(R, slot.page);
+  const frac = await ensureFrac(R, slot.page);
+  const rw = base.w * (frac ? 1 - frac.l - frac.r : 1);
+  R.scrollFitWidthS = plan.vp.w / rw;
+}
+
 function enterScrollMode(R, root) {
   R.scrollMode = true;
   root.classList.add("mode-scroll");
   const view = root.querySelector(".scroll-view");
   if (view) view.hidden = false;
-  buildScrollPages(R, root);
+  refreshScrollZoomPlan(R).then(() => {
+    if (R.closed || !R.scrollMode) return;
+    buildScrollPages(R, root);
+    updateZoomUi(R, root);
+  });
 }
 
 function exitScrollMode(R, root) {
@@ -1522,7 +1948,11 @@ function buildScrollPages(R, root) {
   if (!view || !R.pdf) return;
   view.innerHTML = "";
   if (R.scrollObs) R.scrollObs.disconnect();
-  const W = view.clientWidth || 360;
+  // ズーム: ページ幅フィットを 1.0 とした拡縮率で行幅を広げる（拡大時は横スクロール可）
+  const plan = R.zoomPlan;
+  const factor = plan && R.scrollFitWidthS ? plan.S / R.scrollFitWidthS : 1;
+  view.classList.toggle("scroll-zoomed", factor > 1.01);
+  const W = Math.round(((view.clientWidth || 360) - 20) * factor); // 左右 padding 10px×2 を引いた内容幅が基準
   // 見開き設定の本は、見開き（2ページ1行）のまま縦に流す（Kaneko 指示 2026-12-04）
   const spread = effectiveMode(R) === "spread";
   if (spread) rebuildSlots(R);
@@ -1554,6 +1984,7 @@ function buildScrollPages(R, root) {
     holder.dataset.phys = String(phys);
     if (slotPages) holder.dataset.pages = slotPages.join(",");
     const aspect = R.aspects.get(phys) || 0.7071;
+    holder.style.width = wCss + "px";
     holder.style.minHeight = Math.round(wCss / aspect) + "px";
     R.scrollObs.observe(holder);
     return holder;
@@ -1794,6 +2225,8 @@ function openExportPdf(R) {
 }
 
 /* ページを描画して表示用 canvas を返す。
+   opts.fitScale: ズーム計画の倍率 S（CSS px / PDF 単位）。opts.density: 出力密度 D。
+   opts.frac: 適用するトリミング範囲（計画側で先に確定したもの。null は切らない）。
    opts.widthCss: その幅に合わせる（サムネイル用）。opts.plain: トリミングを適用しない。
    通常経路では余白トリミング（表示レイヤ）を適用し、失敗時は無加工に倒れる。 */
 async function renderPageCanvas(R, phys, opts = {}) {
@@ -1802,13 +2235,19 @@ async function renderPageCanvas(R, phys, opts = {}) {
   // 比率の遅延学習（§6-7）: 横長ページが判明したら次回描画で Slot を引き直す
   const aspect = base.width / base.height;
   if (R.aspects.get(phys) !== aspect) { R.aspects.set(phys, aspect); R.slotsDirty = true; }
-  const dprFinal = renderCap(R); // 見開きは上限3・単ページは2（ラウンド8: 見開きの粗さ対策）
-  let scale;
-  if (opts.widthCss) {
-    scale = (opts.widthCss * dprFinal) / base.width;
+  if (!R.pageDims) R.pageDims = new Map();
+  R.pageDims.set(phys, { w: base.width, h: base.height });
+  let scale, density;
+  if (opts.fitScale) {
+    density = opts.density ?? renderCap(R); // ズーム計画の密度（画素予算込み）
+    scale = opts.fitScale * density;
+  } else if (opts.widthCss) {
+    density = renderCap(R);
+    scale = (opts.widthCss * density) / base.width;
   } else {
     const cell = cellDims(R);
-    scale = Math.min(cell.w / base.width, cell.h / base.height) * dprFinal;
+    density = renderCap(R);
+    scale = Math.min(cell.w / base.width, cell.h / base.height) * density;
   }
   const viewport = page.getViewport({ scale });
   const c = document.createElement("canvas");
@@ -1816,31 +2255,32 @@ async function renderPageCanvas(R, phys, opts = {}) {
   c.height = Math.floor(viewport.height);
   const trim = trimSetting();
   const finish = (raw) => {
-    if (opts.plain) {
+    if (opts.plain && opts.frac === undefined) {
       // 縦スクロール見開き用: plain でもペア共有トリミング（opts.cropFrac）が
       // 指定されていれば適用する。めくり見開きと同じ箱で切り、左右の溝を消す。
       if (opts.cropFrac) { const t = cropToFrac(raw, opts.cropFrac); if (t) return t; }
       return raw;
     }
     let out = raw;
-    if (trim !== "off") {
-      // 切り取り範囲はページごとに一度だけ検出してメモ化する（プレビューと精細化で同じ箱を使い、
-      // 寸法不一致による精細化の静かな失敗をなくす）。見開き表示中はペア共有の箱が優先。
-      let frac = R.activePairFrac || null;
+    // 切り取り範囲: 計画側で確定した frac を最優先し、旧経路の呼び出しだけ従来どおり
+    // ペア共有／メモ化／その場検出へ倒す（プレビューと精細化で同じ箱を使う）
+    let frac = opts.frac !== undefined ? opts.frac : null;
+    if (opts.frac === undefined && trim !== "off") {
+      frac = R.activePairFrac || null;
       if (!frac) {
         const mk = phys + "|" + trim;
         if (R.fracMemo.has(mk)) frac = R.fracMemo.get(mk);
         else { frac = detectFrac(raw, trim); R.fracMemo.set(mk, frac); }
       }
-      if (frac) { const t = cropToFrac(raw, frac); if (t) out = t; }
     }
-    out._cap = dprFinal;
+    if (frac) { const t = cropToFrac(raw, frac); if (t) out = t; }
+    out._cap = density;
     return out;
   };
   // 段階的精細化（ラウンド7 性能）: 表示中ページだけ、まず低解像で即返し、後から最終解像を同じ canvas へ流し込む。
   const inCurrent = (() => { try { const s = currentSlot(R); return s && s.pages.includes(phys); } catch (_) { return false; } })();
-  if (!opts.plain && !opts.widthCss && inCurrent && dprFinal > 1.5) {
-    const pvScale = scale * (1.5 / dprFinal);
+  if (opts.fitScale && inCurrent && density > 1.5) {
+    const pvScale = opts.fitScale * 1.5;
     const pvViewport = page.getViewport({ scale: pvScale });
     const pv = document.createElement("canvas");
     pv.width = Math.floor(pvViewport.width); pv.height = Math.floor(pvViewport.height);
@@ -1859,7 +2299,7 @@ async function renderPageCanvas(R, phys, opts = {}) {
         if (hiOut.width !== out.width || hiOut.height !== out.height) return;
         out.getContext("2d").drawImage(hiOut, 0, 0);
         const s = currentSlot(R);
-        if (s && s.pages.includes(phys)) renderSlot(R);
+        if (s && s.pages.includes(phys)) renderSlot(R, { keepPan: true });
       } catch (_) { /* 精細化の失敗はプレビューのまま読めるので無視 */ }
     })();
     return out;
@@ -2006,17 +2446,15 @@ async function createSpreadTurn(R, delta) {
   const tgtDisp = dir === "rtl" ? [...targetSlot.pages].reverse() : [...targetSlot.pages];
   const backPhys = tgtDisp[statIdx];
   const underPhys = tgtDisp[leafIdx];
-  // 裏・下敷きは遷移先スロットのペア箱で描く（確定後の静止画と寸法を一致させ、着地で跳ねさせない）
-  const prevPair = R.activePairFrac;
-  R.activePairFrac = await pairFracFor(R, targetSlot.pages);
+  // 裏・下敷きは遷移先スロットのズーム計画で描く（確定後の静止画と寸法を一致させ、着地で跳ねさせない）
+  const plan = await computeZoomPlan(R, targetSlot);
+  const planOf = (phys) => plan.pages.find((p) => p.phys === phys);
   let back = null, under = null;
-  try {
-    back = cacheGet(R, backPhys) || await renderPageCanvas(R, backPhys).catch(() => null);
-    under = cacheGet(R, underPhys) || await renderPageCanvas(R, underPhys).catch(() => null);
-    if (back) cachePut(R, backPhys, back);
-    if (under) cachePut(R, underPhys, under);
-  } finally { R.activePairFrac = prevPair; }
-  if (!back || !under || R.closed) return null;
+  back = cacheGet(R, backPhys, plan) || await renderPageCanvas(R, backPhys, { fitScale: plan.S, density: plan.D, frac: planOf(backPhys)?.frac ?? null }).catch(() => null);
+  under = cacheGet(R, underPhys, plan) || await renderPageCanvas(R, underPhys, { fitScale: plan.S, density: plan.D, frac: planOf(underPhys)?.frac ?? null }).catch(() => null);
+  if (back) { back._inUse = true; cachePut(R, backPhys, back, plan); }
+  if (under) { under._inUse = true; cachePut(R, underPhys, under, plan); }
+  if (!back || !under || R.closed) { if (back) back._inUse = false; if (under) under._inUse = false; return null; }
   const overlay = document.createElement("canvas");
   overlay.id = "curlCanvas";
   overlay.className = "turn-canvas";
@@ -2040,7 +2478,7 @@ async function createSpreadTurn(R, delta) {
     endFor(C, top) { return { x: 2 * spineX - C.x + (leafIdx === 1 ? -1 : 1) * leaf.w * 0.12, y: top ? leaf.y + leaf.h * 0.42 : leaf.y + leaf.h * 0.58 }; },
     prog(P, C) { return curlClamp(Math.abs(P.x - C.x) / (2 * leaf.w), 0, 1); },
     draw(P, C) { drawSpreadFrame(overlay.getContext("2d"), S, P, C, turn.prog(P, C)); },
-    dispose() { overlay.remove(); },
+    dispose() { overlay.remove(); back._inUse = false; under._inUse = false; },
   };
   return turn;
 }
@@ -2104,6 +2542,21 @@ function animateSpreadTurn(R, targetIdx, delta, rapid = false) {
   }).catch(() => { if (!settled) { settled = true; R.turnAnim = null; animateSlotSlide(R, targetIdx, delta, rapid); } });
 }
 
+/* 送りアニメーション用の対象ページ描画: 対象 Slot のズーム計画で描き、
+   確定後の静止画（renderSlot の計画）と寸法・倍率を一致させる */
+async function renderTargetForTurn(R, phys) {
+  const idx = pages.slotIndexOf(R.slots, phys, R.ctx.V);
+  const slot = idx >= 0 ? R.slots[idx] : null;
+  if (!slot) return renderPageCanvas(R, phys);
+  const plan = await computeZoomPlan(R, slot);
+  const pp = plan.pages.find((p) => p.phys === phys);
+  const hit = cacheGet(R, phys, plan);
+  if (hit) return hit;
+  const c = await renderPageCanvas(R, phys, { fitScale: plan.S, density: plan.D, frac: pp ? pp.frac : null });
+  if (c) cachePut(R, phys, c, plan);
+  return c;
+}
+
 function animateTurn(R, target, delta, tap, mode, rapid = false) {
   return new Promise((resolve) => {
     const root = document.getElementById("reader");
@@ -2123,12 +2576,28 @@ function animateTurn(R, target, delta, tap, mode, rapid = false) {
       goTo(R, target, { explicit: true, fromTurn: true });
       resolve(true);
     } };
-    renderPageCanvas(R, target).then((nxt) => {
+    renderTargetForTurn(R, target).then((nxt) => {
       if (settled) return; // finish() で確定済み
       if (gen !== R.turnGen || R.closed) { settled = true; return resolve(null); } // 古い世代は破棄
       // 寸法が大きく違う時だけ諦める（トリミングで数%ずれる程度なら描画時に合わせて続行する）
       if (!nxt || Math.abs(nxt.width - canvas.width) > Math.max(3, canvas.width * 0.03) || Math.abs(nxt.height - canvas.height) > Math.max(3, canvas.height * 0.03)) { settled = true; R.turnAnim = null; return resolve(false); }
-      const W = canvas.width, H = canvas.height;
+      nxt._inUse = true; // アニメーション中はキャッシュ破棄から守る（finalCommit で解除）
+      // アニメーション専用の縮小コピー: ページ幅フィットでは原寸 canvas が数倍に膨らみ、
+      // 毎フレームの drawImage が送り全体を律速する。動きの間だけ解像度を落とし、
+      // 確定後の静止画は原寸のままにする（鮮明さの条件は静止画側で守る）
+      let curImg = canvas, nxtImg = nxt;
+      let W = canvas.width, H = canvas.height;
+      if (W > 1200) {
+        const f = 1200 / W;
+        const mkCopy = (src) => {
+          const cc = document.createElement("canvas");
+          cc.width = Math.round(canvas.width * f); cc.height = Math.round(canvas.height * f);
+          cc.getContext("2d").drawImage(src, 0, 0, cc.width, cc.height);
+          return cc;
+        };
+        curImg = mkCopy(canvas); nxtImg = mkCopy(nxt);
+        W = curImg.width; H = curImg.height;
+      }
       const overlay = document.createElement("canvas");
       overlay.id = "curlCanvas";
       overlay.width = W; overlay.height = H;
@@ -2151,6 +2620,8 @@ function animateTurn(R, target, delta, tap, mode, rapid = false) {
       // 応答感を優先して短めに。連続タップの2回目は高速送りとして更に縮める（Neon r4 3-2）
       let duration = tap ? (edge ? 220 : 330) : 300;
       if (rapid) duration = Math.max(140, Math.round(duration * 0.55));
+      // 大判 canvas ではフレーム単価が高いため、送りアニメーションを短めにする（動作優先）
+      if (canvas.width * canvas.height > 4_000_000) duration = Math.min(duration, 220);
       const C = { x: side === "right" ? W : 0, y: top ? 0 : H };
       const end = { x: side === "right" ? -W * 0.12 : W * 1.12, y: top ? H * 0.42 : H * 0.58 };
       let raf = 0;
@@ -2162,6 +2633,7 @@ function animateTurn(R, target, delta, tap, mode, rapid = false) {
         cancelAnimationFrame(raf);
         overlay.remove();
         R.turnAnim = null;
+        nxt._inUse = false;
         goTo(R, target, { explicit: true, preCanvas: nxt, fromTurn: true });
         resolve(true);
       };
@@ -2173,8 +2645,8 @@ function animateTurn(R, target, delta, tap, mode, rapid = false) {
         const tw = leafTween({ from: fromP, to: end, v0: { x: 0, y: 0 }, dur: 0.11,
           onFrame: (P2, tt) => {
             const prog = fromProg + (1 - fromProg) * tt;
-            if (mode === "slide") drawSlideFrame(ctx, canvas, nxt, prog, side, W, H);
-            else drawCurlFrame(ctx, canvas, nxt, P2, C, W, H, prog);
+            if (mode === "slide") drawSlideFrame(ctx, curImg, nxtImg, prog, side, W, H);
+            else drawCurlFrame(ctx, curImg, nxtImg, P2, C, W, H, prog);
           },
           onDone: () => finalCommit() });
         R.turnAnim = { finish: () => { tw.cancel(); finalCommit(); } };
@@ -2184,13 +2656,13 @@ function animateTurn(R, target, delta, tap, mode, rapid = false) {
         const t = Math.min(1, (now - t0) / duration);
         const e = curlEase(t);
         lastProg = e;
-        if (mode === "slide") drawSlideFrame(ctx, canvas, nxt, e, side, W, H);
+        if (mode === "slide") drawSlideFrame(ctx, curImg, nxtImg, e, side, W, H);
         else {
           lastP = {
             x: C.x + (end.x - C.x) * e,
             y: C.y + (end.y - C.y) * e + Math.sin(e * Math.PI) * (top ? H * 0.04 : -H * 0.04),
           };
-          drawCurlFrame(ctx, canvas, nxt, lastP, C, W, H, e);
+          drawCurlFrame(ctx, curImg, nxtImg, lastP, C, W, H, e);
         }
         if (t < 1) raf = requestAnimationFrame(frame);
         else finalCommit();
@@ -2416,10 +2888,21 @@ function animateSlotSlide(R, targetIdx, delta, rapid = false) {
     settled = true; R.turnAnim = null;
     goToSlot(R, targetIdx, { explicit: true, fromTurn: true });
   } };
-  Promise.all(targetSlot.pages.map(async (phys) => cacheGet(R, phys) || renderPageCanvas(R, phys).catch(() => null))).then((canvases) => {
-    if (settled) return;
-    if (gen !== R.turnGen || R.closed) { settled = true; return; }
-    if (canvases.some((c) => !c)) { settled = true; R.turnAnim = null; goToSlot(R, targetIdx, { explicit: true, fromTurn: true }); return; }
+  (async () => {
+    const plan = await computeZoomPlan(R, targetSlot);
+    return Promise.all(targetSlot.pages.map(async (phys) => {
+      const pp = plan.pages.find((p) => p.phys === phys);
+      const hit = cacheGet(R, phys, plan);
+      if (hit) { hit._inUse = true; return hit; }
+      const c = await renderPageCanvas(R, phys, { fitScale: plan.S, density: plan.D, frac: pp ? pp.frac : null }).catch(() => null);
+      if (c) { c._inUse = true; cachePut(R, phys, c, plan); }
+      return c;
+    }));
+  })().then((canvases) => {
+    const release = () => { for (const c of canvases) if (c) c._inUse = false; };
+    if (settled) { release(); return; }
+    if (gen !== R.turnGen || R.closed) { settled = true; release(); return; }
+    if (canvases.some((c) => !c)) { settled = true; R.turnAnim = null; release(); goToSlot(R, targetIdx, { explicit: true, fromTurn: true }); return; }
     const dir = R.book.direction || "ltr";
     const stageW = stage.clientWidth;
     const moveLeft = (dir === "ltr") === (delta > 0); // 次へ: LTR は左へ流れ、RTL は右へ流れる
@@ -2453,6 +2936,7 @@ function animateSlotSlide(R, targetIdx, delta, rapid = false) {
     const tgtPairs = tgtDisplay.map((phys) => [phys, canvases[targetSlot.pages.indexOf(phys)]]);
     const curGroup = mkGroup(curPairs);
     const tgtGroup = mkGroup(tgtPairs);
+    release(); // ここからは複写した canvas だけを使うので、元の保護を解く
     if (moveLeft) anim.append(curGroup, tgtGroup); else anim.append(tgtGroup, curGroup);
     stage.appendChild(anim);
     const from = moveLeft ? "translateX(0px)" : `translateX(${-stageW}px)`;
@@ -2472,25 +2956,119 @@ function animateSlotSlide(R, targetIdx, delta, rapid = false) {
   });
 }
 
-/* ---------- ドラッグ追従カール（単ページ×カールのみ） ----------
-   指の横移動に折り目が追従する。離した位置で確定／復帰を決める。
-   タップゾーンの click は pointerup の後に発火するため、終了時に step を短時間抑止する。 */
-function bindDragCurl(R, root) {
+/* ---------- ジェスチャー一元管理（ラウンド10 ズーム） ----------
+   アクティブな pointerId の集合と操作状態（カール／パン／ピンチ）を一元管理する。
+   終了対象の pointerId は必ず照合する（旧 bindDragCurl は照合せず end() しており、
+   別指が離れただけでカールが確定し得た。Codex の罠）。
+   - 1本指: 通常時はドラッグカール、拡大中はパン（カール無効化・タップゾーン無効化）
+   - 2本指: 2本目が触れたらカールは確定せず取り消してピンチへ遷移
+   - 操作中は transform で追従し、確定後に目標倍率で再レンダリングする（ハイブリッド方式）
+   - 背景のダブルタップ: ページ全体⇄ページ幅 */
+function bindGestures(R, root) {
   const stage = root.querySelector(".reader-stage");
   if (!stage) return;
+  const pointers = new Map();
   let drag = null;
+  let pinch = null;
+  let lastTap = null;
+
+  const stagePoint = (clientX, clientY) => {
+    const r = stage.getBoundingClientRect();
+    return { x: clientX - r.left, y: clientY - r.top };
+  };
+  const cancelDragSession = () => {
+    if (drag && drag.started && drag.session) {
+      R.suppressStepUntil = performance.now() + 150;
+      drag.session.end(false, { x: 0, y: 0 }); // 確定せず取り消し（ページを元に戻す）
+    }
+    drag = null;
+  };
+  const startPinch = () => {
+    cancelDragSession();
+    const plan = R.zoomPlan;
+    if (!plan || !R.pan || pointers.size !== 2) return;
+    const [p1, p2] = [...pointers.values()];
+    const c = stagePoint((p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
+    pinch = {
+      d0: Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+      S0: plan.S,
+      focalPdf: { x: (c.x - R.pan.x) / plan.S, y: (c.y - R.pan.y) / plan.S },
+      center: c, S: plan.S,
+    };
+    R.suppressTapUntil = performance.now() + 400;
+    zoomLiveLabel(R, plan.S, plan.mode);
+  };
+  const movePinch = () => {
+    if (!pinch || pointers.size !== 2) return;
+    const plan = R.zoomPlan;
+    if (!plan) return;
+    const [p1, p2] = [...pointers.values()];
+    const d = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+    let S = pinch.S0 * (d / pinch.d0);
+    // マグネット: ページ幅と実寸の近く（±4%）では軽く吸着させる（Neon 仕様）
+    for (const target of [fitScale("fit-width", { w: plan.regionW0, h: plan.regionH0 }, plan.vp), ACTUAL_SCALE]) {
+      if (Math.abs(S - target) / target < 0.04) { S = target; break; }
+    }
+    S = Math.min(S, plan.budgetMax * 1.1);
+    S = Math.max(S, scaleOfPct(10));
+    pinch.S = S;
+    const c = stagePoint((p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
+    pinch.center = c;
+    const surface = R.surface;
+    if (surface) {
+      // 焦点の PDF 点が指の中心に留まるよう、origin=焦点で translate+scale する
+      const fx = pinch.focalPdf.x * pinch.S0, fy = pinch.focalPdf.y * pinch.S0;
+      surface.style.transformOrigin = `${fx}px ${fy}px`;
+      surface.style.transform = `translate(${c.x - fx}px, ${c.y - fy}px) scale(${S / pinch.S0})`;
+    }
+    zoomLiveLabel(R, S, "manual");
+  };
+  const endPinch = (commit) => {
+    if (!pinch) return;
+    const p = pinch; pinch = null;
+    const plan = R.zoomPlan;
+    if (R.surface) applySurfaceTransform(R); // プレビューを通常表示へ戻す（確定時は再描画で置き換わる）
+    if (!commit || !plan) return;
+    const S = clampManualScale(p.S, plan.budgetMax);
+    R.zoom = { mode: "manual", scale: S };
+    saveZoomPref(R);
+    // 焦点の PDF 点が、指を離した位置に留まるようパンを指定して再描画する
+    R.panOverride = { x: p.center.x - p.focalPdf.x * S, y: p.center.y - p.focalPdf.y * S };
+    renderSlot(R, { keepPan: true });
+    showZoomPill(R);
+  };
+
   stage.addEventListener("pointerdown", (e) => {
-    if (R.closed || !R.pdf) return;
-    if (e.target.closest("button")) { /* タップゾーン上でも開始する（click は抑止で制御） */ }
-    drag = { x0: e.clientX, y0: e.clientY, pointerId: e.pointerId, session: null, started: false, lastX: e.clientX, lastY: e.clientY, samples: [{ x: e.clientX, y: e.clientY, t: performance.now() }] };
+    if (R.closed || !R.pdf || R.scrollMode) return; // 縦スクロール中はネイティブスクロールに任せる
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) { startPinch(); return; }
+    if (pointers.size > 2) { cancelDragSession(); return; }
+    drag = { x0: e.clientX, y0: e.clientY, pointerId: e.pointerId, session: null, started: false, panning: false, lastX: e.clientX, lastY: e.clientY, samples: [{ x: e.clientX, y: e.clientY, t: performance.now() }], panStart: R.pan ? { ...R.pan } : null };
   });
-  window.addEventListener("pointermove", (e) => {
+  const onMove = (e) => {
+    if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch) { movePinch(); return; }
     if (!drag || e.pointerId !== drag.pointerId) return;
     drag.lastX = e.clientX; drag.lastY = e.clientY;
     drag.samples.push({ x: e.clientX, y: e.clientY, t: performance.now() });
     if (drag.samples.length > 14) drag.samples.shift();
+    const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
+    if (drag.panning) {
+      const plan = R.zoomPlan;
+      if (plan && drag.panStart) {
+        R.pan = clampPan(plan.vp, { w: plan.contentW, h: plan.contentH }, drag.panStart.x + dx, drag.panStart.y + dy);
+        applySurfaceTransform(R);
+      }
+      return;
+    }
     if (!drag.started) {
-      const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
+      if (isZoomed(R)) {
+        if (Math.hypot(dx, dy) < 10) return;
+        // 拡大中はカールを無効化してパンを優先する
+        drag.panning = true;
+        R.suppressTapUntil = performance.now() + 350;
+        return;
+      }
       if (Math.abs(dx) < 14 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
       if (pageTurnMode() !== "curl" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) { drag = null; return; }
       drag.started = true;
@@ -2498,10 +3076,24 @@ function bindDragCurl(R, root) {
       if (!drag.session) { drag = null; return; }
     }
     drag.session.move(e.clientX, e.clientY);
-  });
-  const end = (commit) => {
-    if (!drag) return;
+  };
+  const onUp = (e) => {
+    const wasPinch = !!pinch;
+    pointers.delete(e.pointerId);
+    if (wasPinch) {
+      if (pointers.size < 2) {
+        endPinch(true);
+        // 残った指はパンの新しい起点にする（座標が跳ねないように作り直す）
+        if (pointers.size === 1 && !drag) {
+          const [id, pos] = [...pointers.entries()][0];
+          drag = { x0: pos.x, y0: pos.y, pointerId: id, session: null, started: false, panning: isZoomed(R), lastX: pos.x, lastY: pos.y, samples: [], panStart: R.pan ? { ...R.pan } : null };
+        }
+      }
+      return;
+    }
+    if (!drag || e.pointerId !== drag.pointerId) return;
     const d = drag; drag = null;
+    if (d.panning) { R.suppressTapUntil = performance.now() + 350; return; }
     if (d.started && d.session) {
       R.suppressStepUntil = performance.now() + 150;
       // 直近100msの速度ベクトル（CSS px/s）。確定判定と終了アニメの初速はセッション側が持つ。
@@ -2512,12 +3104,40 @@ function bindDragCurl(R, root) {
         const a = recent[0], b = recent[recent.length - 1];
         if (b.t > a.t) { v.x = (b.x - a.x) / (b.t - a.t) * 1000; v.y = (b.y - a.y) / (b.t - a.t) * 1000; }
       }
-      if (commit && Math.abs(d.lastX - d.x0) > stage.clientWidth * 0.2 && !root.classList.contains("hud-hidden")) hideHud(R, root); // めくれたら UI も引っ込める
-      d.session.end(commit, v);
+      if (Math.abs(d.lastX - d.x0) > stage.clientWidth * 0.2 && !root.classList.contains("hud-hidden")) hideHud(R, root); // めくれたら UI も引っ込める
+      d.session.end(true, v);
+      return;
+    }
+    // 背景（ゾーン・ボタン以外）のタップ: ダブルタップでフィット切替
+    if (typeof e.target?.closest === "function" && !e.target.closest(".tapzone, button, input, .reader-foot, .reader-bar, .zoom-menu")) {
+      const now = performance.now();
+      if (lastTap && now - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 48) {
+        lastTap = null;
+        toggleFitByDoubleTap(R);
+      } else {
+        lastTap = { t: now, x: e.clientX, y: e.clientY };
+      }
     }
   };
-  window.addEventListener("pointerup", () => end(true));
-  window.addEventListener("pointercancel", () => end(false));
+  const onCancel = (e) => {
+    pointers.delete(e.pointerId);
+    if (pinch && pointers.size < 2) endPinch(false);
+    if (drag && e.pointerId === drag.pointerId) {
+      const d = drag; drag = null;
+      if (d.started && d.session) {
+        R.suppressStepUntil = performance.now() + 150;
+        d.session.end(false, { x: 0, y: 0 });
+      }
+    }
+  };
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onCancel);
+  R.gestCleanup = () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onCancel);
+  };
 }
 
 function startDragCurl(R, drag, dx) {
@@ -2543,11 +3163,12 @@ function startDragCurl(R, drag, dx) {
       y: (drag.y0 - cr.top) * (H / Math.max(cr.height, 1)),
     };
   }
-  renderPageCanvas(R, target).then((nxt) => {
+  renderTargetForTurn(R, target).then((nxt) => {
     if (session.done || R.closed) return;
     // トリミング量はページごとに数%ずれるのが普通なので、描画時に伸縮して続行する。
     // 大きく違う時（2割超）だけカール表現を諦めるが、ページ送り自体は end() で必ず行う。
     if (!nxt || Math.abs(nxt.width - W) > W * 0.2 || Math.abs(nxt.height - H) > H * 0.2) { session.unavailable = true; return; }
+    nxt._inUse = true; // ドラッグ中はキャッシュ破棄から守る（runEnd の cleanup で解除）
     session.nxt = nxt;
     if (session.pendingEnd) { const pe = session.pendingEnd; session.pendingEnd = null; session.runEnd(pe.commit, pe.v); return; }
     const overlay = document.createElement("canvas");
@@ -2619,7 +3240,7 @@ function startDragCurl(R, drag, dx) {
   session.runEnd = (commit, v = { x: 0, y: 0 }) => {
     if (session.done) return;
     session.done = true;
-    const cleanup = () => { if (session.overlay) session.overlay.remove(); };
+    const cleanup = () => { if (session.overlay) session.overlay.remove(); if (session.nxt) session.nxt._inUse = false; };
     if (!session.overlay || !session.nxt) {
       if (commit) goTo(R, target, { explicit: true });
       cleanup();
@@ -3012,7 +3633,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261205070235352-0f42411d"), import("./offline-core.js?build=20261205070235352-0f42411d")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261205083453038-add5bfa6"), import("./offline-core.js?build=20261205083453038-add5bfa6")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
@@ -3501,6 +4122,8 @@ function closeReader(R, hooks) {
   }
   R.closed = true;
   disposeLoad(R); // 読み込み中なら rAF・タイマー・表紙 URL を止める
+  if (R.gestCleanup) { try { R.gestCleanup(); } catch (_) {} R.gestCleanup = null; }
+  if (R.zoomPillTimer) { clearTimeout(R.zoomPillTimer); R.zoomPillTimer = null; }
   // 履歴の帳尻は app.js の nav 層が hooks.onClose で行う（#7。リーダーは履歴に触らない）
   if (R.saveTimer) clearTimeout(R.saveTimer);
   if (R.hudTimer) clearTimeout(R.hudTimer);

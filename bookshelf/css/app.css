@@ -168,6 +168,35 @@ textarea:focus-visible,
   white-space: nowrap;
 }
 
+/* 書庫から出るボタン（Kaneko 依頼 2026-12-05）: ヘッダー左端の静かなアイコンボタン。
+   行き先はサイトのトップ（Worker オリジンで開いていても正しく行けるよう絶対 URL を
+   index.html 側に持つ）。タップ領域は 44px を確保する */
+.head-exit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-left: -12px;
+  border-radius: 999px;
+  color: var(--text-2);
+  flex: 0 0 auto;
+  -webkit-tap-highlight-color: transparent;
+}
+.head-exit svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.head-exit:active {
+  background: var(--bg-elevated);
+  color: var(--text-1);
+}
+
 .head-spacer {
   flex: 1;
 }
@@ -1018,6 +1047,28 @@ button.cov { min-height: 0; }
   border-top: 1px solid oklch(1 0 0 / 0.16);
   border-right: 2px solid rgba(235, 232, 224, 0.45);
 }
+/* 覗き位置にも実表紙を置く（Kaneko 依頼 2026-12-05）: 覗き枠いっぱいに広げ、
+   装丁フォールバック時の文字は函サムネと同じ縮小ルールにする。
+   aspect-ratio は coverEl／実表紙適用が inline で付けるため、枠優先で打ち消す */
+.slip-peek .cov {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto !important;
+  border-radius: 2px 2px 0 0;
+  box-shadow: none;
+  padding: 5px 4px;
+}
+.slip-peek .cov::before { width: 2px; left: 3px; }
+.slip-peek .cov[data-dir="rtl"]::before { left: auto; right: 3px; }
+.slip-peek .k-title { font-size: 7px; line-height: 1.3; margin-top: 2px; -webkit-line-clamp: 3; }
+.slip-peek .k-no { font-size: 8px; }
+.slip-peek .k-series,
+.slip-peek .k-sub,
+.slip-peek .k-pub,
+.slip-peek .prog,
+.slip-peek .specimen { display: none; }
 .slipcase-lip {
   position: absolute;
   left: 0;
@@ -1152,8 +1203,9 @@ button.cov { min-height: 0; }
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.44);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
+  /* blur は使わない（ラウンド8の「blur を使わず境界と影で段差を作る」原則に合わせる。
+     実機でシートを閉じた後に上部へ blur が残って見える報告（2026-12-05）を受け、
+     シェル側で唯一だった backdrop-filter を除去した。暗幕だけでモーダル性は保てる） */
   z-index: 50;
 }
 
@@ -1446,17 +1498,40 @@ button.cov { min-height: 0; }
   color: var(--accent-ink) !important;
 }
 
-/* 下部フローティングスクラバーカプセル */
+/* 下部統合バー（ラウンド10 ズーム）: 透明コンテナ＋ツインカプセル。
+   横画面は1段（左=ページ位置／右=ズーム）、縦画面は2段ドックになる */
 .reader-foot {
   left: 14px;
   right: 14px;
   bottom: calc(12px + env(safe-area-inset-bottom));
+  display: flex;
+  gap: 8px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+.reader.foot-narrow .reader-foot { flex-direction: column; }
+.foot-toprow { display: none; }
+.reader.foot-narrow .foot-toprow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.foot-capsule {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 46px;
+  padding: 1px 6px;
   border-radius: var(--r-capsule);
   background: var(--bg-chrome-solid);
   border: 0.5px solid var(--border-med);
   box-shadow: var(--rim-top), var(--shadow-chrome);
-  padding: 4px 10px 6px;
 }
+.reader.foot-wide .foot-nav { flex: 1 1 auto; min-width: 0; }
+.reader.foot-narrow .foot-nav { min-height: 52px; }
 
 .reader.hud-hidden .reader-bar {
   opacity: 0;
@@ -1470,10 +1545,19 @@ button.cov { min-height: 0; }
   transform: translateY(14px);
 }
 
+
 .reader[data-hud-anim="auto"].hud-hidden .reader-bar,
 .reader[data-hud-anim="auto"].hud-hidden .reader-foot {
   transform: none;
   transition: opacity 0.28s ease-in-out;
+}
+
+/* 横画面・iPad は下部バーを常駐させる（上部バーだけ自動収納する）。
+   hud-anim=auto の transform:none より後ろに置き、中央寄せを保つ */
+.reader.bar-resident.hud-hidden .reader-foot {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
 }
 
 .reader.hud-hidden .pill-layer {
@@ -1616,6 +1700,197 @@ button.cov { min-height: 0; }
 .reader.hud-hidden .slot-page canvas { box-shadow: none; }
 .slot-anim { position: absolute; inset: 0; display: flex; z-index: 4; pointer-events: none; overflow: hidden; }
 .slot-anim .slot-group { flex: 0 0 100%; height: 100%; }
+
+/* ---------- ズーム（ラウンド10） ---------- */
+/* 表示面: 内容の CSS 寸法を持ち、パンとピンチの transform はここへ集約する */
+.zoom-surface {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  will-change: transform;
+}
+.zoom-surface .slot-page {
+  flex: none;
+  height: auto;
+  max-width: none;
+}
+.zoom-surface .slot-page canvas { max-width: none; max-height: none; }
+
+/* ズーム操作ボタン */
+.zbtn {
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+.zbtn svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.zbtn:disabled { opacity: 0.32; }
+.zbtn:active { background: var(--accent-soft); }
+.fit-toggle[aria-pressed="true"] { color: var(--accent); }
+.zoom-pct {
+  width: auto;
+  min-width: 68px;
+  height: 44px;
+  padding: 0 8px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  gap: 2px;
+}
+.zoom-pct .zp-chev { width: 11px; height: 11px; stroke-width: 2.25; }
+.zoom-pct.is-zoomed { color: var(--accent); font-weight: 700; }
+
+/* ページ位置（下部バーへ一本化） */
+.foot-pageno {
+  min-width: 64px;
+  height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-1);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.foot-pageno .page-count-total { color: var(--text-3); font-weight: 500; }
+.foot-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border-med);
+  margin: 0 2px;
+  flex: 0 0 auto;
+}
+.reader.foot-narrow .foot-sep { display: none; }
+.zoom-group { display: flex; align-items: center; gap: 2px; }
+
+/* プリセットメニュー（%ボタンの真上） */
+.zoom-menu {
+  position: absolute;
+  right: 10px;
+  bottom: calc(100% + 8px);
+  width: 244px;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--bg-chrome-solid);
+  border: 0.5px solid var(--border-med);
+  box-shadow: var(--rim-top), var(--shadow-chrome);
+  z-index: 7;
+}
+.zm-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 44px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-1);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+.zm-row .zm-icon { display: inline-flex; flex: 0 0 auto; color: var(--text-2); }
+.zm-row .zm-icon svg {
+  width: 20px; height: 20px; fill: none; stroke: currentColor;
+  stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round;
+}
+.zm-row .zm-label { flex: 1; }
+.zm-row .zm-meta { font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.zm-row .zm-check {
+  width: 16px; height: 16px; flex: 0 0 auto; visibility: hidden;
+  fill: none; stroke: var(--accent); stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round;
+}
+.zm-row[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--border-med); font-weight: 700; }
+.zm-row[aria-pressed="true"] .zm-check { visibility: visible; }
+.zm-divider { height: 1px; background: var(--border-med); margin: 5px 4px; }
+.zm-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.zm-chip {
+  height: 36px;
+  border: 1px solid var(--border-med);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-1);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.zm-chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 700; }
+
+/* メニュー外タップを受ける透明な受け皿（フッターより下、ステージより上） */
+.zoom-scrim { position: absolute; inset: 0; z-index: 5; }
+
+/* 倍率ピル（バー非表示時のみ・上端中央） */
+.zoom-pill {
+  position: absolute;
+  top: calc(14px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--bg-chrome-solid);
+  border: 0.5px solid var(--border-med);
+  box-shadow: var(--rim-top), var(--shadow-chrome);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.28s ease;
+}
+.zoom-pill.is-visible { opacity: 1; transition: opacity 0.12s ease; }
+.zoom-pill .zpil-sep { width: 1px; height: 14px; background: var(--border-med); }
+.zoom-pill .zpil-mode { color: var(--text-2); font-size: 12px; font-weight: 500; }
+@media (prefers-reduced-motion: reduce) {
+  .zoom-pill { transition: opacity 0.01s linear; }
+}
+
+/* 縦画面2段ドック時は読了 CTA をドックの上へ逃がす */
+.reader.foot-narrow .finish-cta { bottom: calc(132px + env(safe-area-inset-bottom)); }
+
+/* 極狭幅ではフィット切替を畳む（%/−/+ とページ位置を守る） */
+@media (max-width: 349px) {
+  .fit-toggle { display: none; }
+}
+
+/* 縦スクロールのズーム（拡大時は横スクロール可） */
+.scroll-view.scroll-zoomed { overflow-x: auto; }
+.scroll-view.scroll-zoomed .scroll-page,
+.scroll-view.scroll-zoomed .scroll-row { max-width: none; }
 
 /* 読了 CTA ピル */
 .finish-cta {
@@ -2557,6 +2832,7 @@ button.cov { min-height: 0; }
 
 /* ---------- iPad 級（≥900px） ---------- */
 @media (min-width: 900px) {
+  .reader-foot { max-width: 760px; }
   .app { max-width: 1280px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .fcell { height: 132px; }

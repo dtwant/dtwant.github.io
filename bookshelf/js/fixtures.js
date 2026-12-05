@@ -16,6 +16,15 @@
     { folder_id: "fld-kosen", name: "高専", book_count: 3 },
     { folder_id: "fld-kando", name: "数学のかんどころ", book_count: 5 },
     { folder_id: "fld-manga", name: "漫画", book_count: 2 },
+    // 追記13 検証用: 直下0冊・サブフォルダ内にのみ本があるフォルダ（本番の 02_漫画 と同じ構造）
+    { folder_id: "fld-bunko", name: "文庫", book_count: 4 },
+    { folder_id: "fld-bunko-a", name: "文庫A", parent_id: "fld-bunko", book_count: 2 },
+    { folder_id: "fld-bunko-b", name: "文庫B", parent_id: "fld-bunko", book_count: 2 },
+    // 追記13 検証用: 直下の本とサブフォルダの本が混在するフォルダ
+    { folder_id: "fld-mixed", name: "混在棚", book_count: 3 },
+    { folder_id: "fld-mixed-sub", name: "混在棚サブ", parent_id: "fld-mixed", book_count: 2 },
+    // 追記13 検証用: 本が1冊も無いフォルダ
+    { folder_id: "fld-empty", name: "空の棚", book_count: 0 },
   ];
 
   // direction: "rtl" = 右開き（漫画）, "ltr" = 左開き
@@ -30,6 +39,13 @@
     { file_id: "bk-suuchi", folder_id: "fld-kosen", title: "数値計算", series_name: null, volume_no: null, total_pages: 30, cover_aspect: 0.794, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 36, publisher: "" },
     { file_id: "bk-manga01", folder_id: "fld-manga", title: "サンプル漫画01 はじまりの巻", series_name: "サンプル漫画", volume_no: 1, total_pages: 24, pdf: "fixtures/manga.pdf", cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "rtl", cover_hue: 348, publisher: "" },
     { file_id: "bk-manga02", folder_id: "fld-manga", title: "サンプル漫画02 つづきの巻", series_name: "サンプル漫画", volume_no: 2, total_pages: 24, pdf: "fixtures/manga.pdf", cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "rtl", cover_hue: 318, publisher: "" },
+    { file_id: "bk-bunko01", folder_id: "fld-bunko-a", title: "文庫シリーズ01 はじまり", series_name: "文庫シリーズ", volume_no: 1, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 200, publisher: "" },
+    { file_id: "bk-bunko02", folder_id: "fld-bunko-a", title: "文庫シリーズ02 ひろがり", series_name: "文庫シリーズ", volume_no: 2, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 230, publisher: "" },
+    { file_id: "bk-bunko03", folder_id: "fld-bunko-b", title: "文庫シリーズ03 たかまり", series_name: "文庫シリーズ", volume_no: 3, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 260, publisher: "" },
+    { file_id: "bk-bunko04", folder_id: "fld-bunko-b", title: "文庫シリーズ04 むすび", series_name: "文庫シリーズ", volume_no: 4, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 290, publisher: "" },
+    { file_id: "bk-mixed01", folder_id: "fld-mixed", title: "混在シリーズ01 ちょくか", series_name: "混在シリーズ", volume_no: 1, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 120, publisher: "" },
+    { file_id: "bk-mixed02", folder_id: "fld-mixed-sub", title: "混在シリーズ02 さぶいち", series_name: "混在シリーズ", volume_no: 2, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 150, publisher: "" },
+    { file_id: "bk-mixed03", folder_id: "fld-mixed-sub", title: "混在シリーズ03 さぶに", series_name: "混在シリーズ", volume_no: 3, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 180, publisher: "" },
   ];
 
   // 読み手ごとの進捗（物理ページ保存）
@@ -39,6 +55,10 @@
       "bk-kando04": { page: 6, through_page: 6, prev_page: null, revision: 1, is_finished: false, finished_at: null, last_read_at: now - 3600 * 50, device_label: "この端末" },
       "bk-manga01": { page: 4, through_page: 5, prev_page: 12, revision: 5, is_finished: false, finished_at: null, last_read_at: now - 3600 * 5, device_label: "この端末" },
       "bk-biseki": { page: 30, through_page: 30, prev_page: null, revision: 8, is_finished: true, finished_at: now - 86400 * 3, last_read_at: now - 86400 * 3, device_label: "この端末" },
+      // 追記13 検証用: サブフォルダ内の本への進捗（前面=最近読んだ本 の優先を子孫でも確認するため。
+      // last_read_at は全体の最新（bk-manga01 の5時間前）より古くし、ヒーローレーン先頭を変えない）
+      "bk-bunko03": { page: 10, through_page: 10, prev_page: null, revision: 1, is_finished: false, finished_at: null, last_read_at: now - 3600 * 30, device_label: "この端末" },
+      "bk-mixed03": { page: 8, through_page: 8, prev_page: null, revision: 1, is_finished: false, finished_at: null, last_read_at: now - 3600 * 40, device_label: "この端末" },
     },
     partner: {
       "bk-kando02": { page: 20, through_page: 20, prev_page: null, revision: 2, is_finished: false, finished_at: null, last_read_at: now - 3600 * 10, device_label: "🍑の端末" },
