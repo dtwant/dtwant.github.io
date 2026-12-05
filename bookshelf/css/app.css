@@ -2669,7 +2669,11 @@ body.bs-docked .reader { right: clamp(276px, 26vw, 320px); }
     #09090B;
   color: var(--rl-light);
   display: flex; align-items: center; justify-content: center;
-  overflow: hidden;
+  /* 基本はビューポート内に収めるが、背の低い端末では中身が溢れるため、
+     オーバーレイ内をスクロールできるようにしておく（保険）。
+     上端が切れて届かなくなる問題は .rl-main の margin: auto 側で防ぐ */
+  overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   transition: opacity 0.38s ease;
 }
 .reader-loading.rl-done { opacity: 0; pointer-events: none; }
@@ -2736,7 +2740,9 @@ body.bs-docked .reader { right: clamp(276px, 26vw, 320px); }
 .rl-back svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 1.4; fill: none; }
 .rl-back:active { transform: scale(0.96); }
 
-.rl-main { position: relative; z-index: 5; display: flex; flex-direction: column; align-items: center; transform: translateY(-12px); }
+/* margin: auto は「収まる時は中央、溢れる時は上端揃えでスクロール可能」を両立させる
+   （align-items: center のままだと溢れた上端にスクロールが届かない） */
+.rl-main { position: relative; z-index: 5; display: flex; flex-direction: column; align-items: center; transform: translateY(-12px); margin: auto; }
 .rl-stage { position: relative; width: var(--rl-stage); height: var(--rl-stage); display: grid; place-items: center; }
 
 /* 25. Breath Orb — 呼吸するハローと同心の細線 */
@@ -2908,6 +2914,8 @@ body.bs-docked .reader { right: clamp(276px, 26vw, 320px); }
 .reader-loading.rl-error-state .rl-ringline-out { animation-play-state: paused; }
 .reader-loading.rl-error-state .rl-sweeps { opacity: 0; }
 .reader-loading.rl-static { display: flex; align-items: center; justify-content: center; }
+/* 静的エラー表示でも、背の低い画面ではパネル全体へスクロールで届くようにする */
+.reader-loading.rl-static > .rl-error { margin: auto; }
 
 .rl-error {
   margin-top: 20px; max-width: 324px; width: 100%;
