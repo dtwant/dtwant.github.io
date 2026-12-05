@@ -322,6 +322,44 @@ main {
   color: var(--text-3);
 }
 
+/* 見出し行の右側グループ（冊数＋並び替えボタン。追記15） */
+.sec-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sort-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 0.5px solid var(--border-subtle);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* 見た目30pxのピルのまま、タップ実効高だけ44pxへ広げる（Neon 提案） */
+.sort-btn::after {
+  content: "";
+  position: absolute;
+  inset: -7px 0;
+}
+
+.sort-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.sort-btn:active {
+  color: var(--text-1);
+}
+
 /* フォルダ内パンくず（v2 構造改修用フック＋現行 clear-btn 浄化） */
 .folder-crumb {
   display: flex;
@@ -563,6 +601,7 @@ main {
   min-width: 0;
   text-align: left;
   padding: 0 1px;
+  position: relative;
 }
 
 .book-caption-title {
@@ -578,6 +617,41 @@ main {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  /* 右端の ⋮ ボタンにタイトルが潜らないよう、タイトル行だけ右を空ける（追記15） */
+  padding-right: 26px;
+}
+
+/* 本セルの縦3点メニュー（タイトルブロック右端。視覚スロットは小さく抑えて書名の幅を守り、
+   タップ領域は擬似要素で44px級へ拡張する。表紙の大きさは変えない。Neon 提案 2026-12-05） */
+.cell-menu-btn {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  width: 30px;
+  height: 36px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 4px;
+  border-radius: 999px;
+  color: var(--text-3);
+}
+
+.cell-menu-btn::after {
+  content: "";
+  position: absolute;
+  inset: -4px -7px;
+}
+
+.cell-menu-btn svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+}
+
+.cell-menu-btn:active {
+  color: var(--text-1);
+  background: var(--bg-elevated);
 }
 
 .book-caption-meta {
@@ -1382,6 +1456,502 @@ button.cov { min-height: 0; }
 }
 .reader-options:has(.ro-name) .ro-now {
   margin-left: auto;
+}
+
+/* シート内の選択肢リスト（並び替え／本メニュー／共有の選択。追記15） */
+.sheet-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sheet-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 10px 14px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-group);
+  text-align: left;
+  color: var(--text-1);
+}
+
+.sheet-menu-item .sm-label {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.sheet-menu-item .sm-sub {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-3);
+  text-align: right;
+}
+
+.sheet-menu-item .sm-check {
+  margin-left: auto;
+  width: 20px;
+  height: 20px;
+  color: var(--accent);
+  display: inline-flex;
+}
+
+.sheet-menu-item .sm-check svg {
+  width: 100%;
+  height: 100%;
+}
+
+/* 現在値は色だけに頼らず、淡い面＋枠＋太字＋チェックの複合表現にする（Neon 提案） */
+.sheet-menu-item[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.sheet-menu-item[aria-checked="true"] .sm-label {
+  font-weight: 700;
+}
+
+.sheet-scope {
+  margin: 2px 0 10px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+/* ---------- 本メニューのヘッダーと役割別グループ（Neon 提案。追記15） ---------- */
+.menu-book {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.menu-book-thumb {
+  width: 38px;
+  height: 54px;
+  flex: none;
+  border-radius: 4px;
+  overflow: hidden;
+  display: block;
+  background: var(--bg-elevated);
+}
+
+.menu-book-thumb .cover,
+.flow-book-thumb .cover {
+  width: 100%;
+  height: 100%;
+}
+
+.menu-book-thumb img,
+.flow-book-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.menu-book-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.menu-book-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--text-1);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.menu-book-meta {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.menu-group {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-group);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 10px;
+}
+
+.menu-group .sheet-menu-item {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: 8px;
+}
+
+/* ---------- PDF 共有フロー（選択→進捗→完了／エラーを1シートで遷移。Neon 提案） ---------- */
+.flow-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.flow-x {
+  width: 44px;
+  height: 44px;
+  margin: -10px -10px 0 0;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--text-2);
+  background: transparent;
+  border-radius: 999px;
+  flex: none;
+}
+
+.flow-book {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 8px 0 14px;
+}
+
+.flow-book-thumb {
+  width: 26px;
+  height: 36px;
+  flex: none;
+  border-radius: 3px;
+  overflow: hidden;
+  display: block;
+  background: var(--bg-elevated);
+}
+
+.flow-book-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.flow-book-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flow-book-meta {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.share-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.share-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  min-height: 64px;
+  padding: 12px 14px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-group);
+  text-align: left;
+  color: var(--text-1);
+}
+
+.share-opt-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.share-opt .sm-label {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.share-opt.is-rec {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.rec-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.size-pill {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.size-pill s {
+  color: var(--text-3);
+}
+
+.flow-note {
+  margin: 12px 0 0;
+  font-size: 11px;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.flow-result-title {
+  margin-top: 12px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-1);
+  text-align: center;
+}
+
+.flow-result-sub {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  text-align: center;
+}
+
+.flow-err {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--status-err);
+  text-align: center;
+}
+
+/* ---------- PDF 共有の進捗（リング＋ステップ＋完了チェック。追記15） ---------- */
+.prep {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 4px 2px;
+}
+
+.prep-ring-wrap {
+  position: relative;
+  width: 96px;
+  height: 96px;
+}
+
+.prep-ring {
+  width: 96px;
+  height: 96px;
+  transform: rotate(-90deg);
+}
+
+.prep-ring circle {
+  fill: none;
+  stroke-width: 5;
+}
+
+.prep-ring-bg {
+  stroke: var(--border-med);
+}
+
+.prep-ring-fg {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.25s ease;
+}
+
+.prep-ring.indet {
+  animation: prep-spin 1.1s linear infinite;
+}
+
+.prep-ring.indet .prep-ring-fg {
+  stroke-dasharray: 55 146.1 !important;
+  stroke-dashoffset: 0 !important;
+  transition: none;
+}
+
+@keyframes prep-spin {
+  from { transform: rotate(-90deg); }
+  to { transform: rotate(270deg); }
+}
+
+.prep-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.prep-pct {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+
+.prep-check {
+  width: 34px;
+  height: 34px;
+  color: var(--accent);
+  display: none;
+}
+
+.prep.is-done .prep-pct {
+  display: none;
+}
+
+.prep.is-done .prep-check {
+  display: block;
+  color: var(--status-ok);
+}
+
+.prep.is-done .prep-ring-fg {
+  stroke: var(--status-ok);
+}
+
+.prep-alert {
+  width: 34px;
+  height: 34px;
+  color: var(--status-err);
+  display: block;
+}
+
+.prep.is-error .prep-ring-fg {
+  stroke: var(--status-err);
+}
+
+.prep-check path {
+  stroke-dasharray: 26;
+  stroke-dashoffset: 26;
+}
+
+.prep.is-done .prep-check path {
+  animation: prep-draw 0.45s ease 0.05s forwards;
+}
+
+@keyframes prep-draw {
+  to { stroke-dashoffset: 0; }
+}
+
+.prep-detail {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  min-height: 1.4em;
+  text-align: center;
+}
+
+.prep-steps {
+  display: flex;
+  align-items: flex-start;
+  margin-top: 14px;
+}
+
+.prep-unit {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 46px;
+}
+
+.prep-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--border-med);
+}
+
+.prep-dot.is-on {
+  background: var(--accent);
+}
+
+.prep-dot.is-err {
+  background: var(--status-err);
+}
+
+.prep-unit-label {
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.prep-line {
+  width: 26px;
+  height: 2px;
+  margin-top: 2.5px;
+  border-radius: 2px;
+  background: var(--border-med);
+  overflow: hidden;
+}
+
+.prep-line i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.prep-note {
+  margin: 12px 0 0;
+  font-size: 11px;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.prep-cancel {
+  margin-top: 14px;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px 24px;
+  border-radius: 999px;
+  border: 0.5px solid var(--border-med);
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.prep-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  margin-top: 16px;
+}
+
+.prep-share {
+  min-height: 48px;
+  padding: 8px 20px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.prep-alt,
+.prep-close {
+  min-height: 44px;
+  padding: 6px 20px;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.prep-alt {
+  border: 0.5px solid var(--border-med);
 }
 
 .pending-choice {

@@ -1,12 +1,12 @@
 /* 本棚アプリ Phase 1 フロント骨格 — メインコントローラ。
    作法: 同期状態の表示はヘッダー内バッジのみ。書名は全ての本に常時表示。
    データ取得は API 優先、無ければ fixtures.js へフォールバック（api.js が判定）。 */
-import { api, apiUrl, ApiError } from "./api.js?build=20261205093810075-2c9d76f2";
-import * as pages from "./pages.js?build=20261205093810075-2c9d76f2";
-import { openSheet, toast } from "./sheet.js?build=20261205093810075-2c9d76f2";
-import { openConsultSheet, deviceLabel } from "./consult.js?build=20261205093810075-2c9d76f2";
-import { watchCover } from "./covers.js?build=20261205093810075-2c9d76f2";
-import { installUpdateUI } from "./update.js?build=20261205093810075-2c9d76f2";
+import { api, apiUrl, ApiError } from "./api.js?build=20261205102556220-9b282ad9";
+import * as pages from "./pages.js?build=20261205102556220-9b282ad9";
+import { openSheet, toast } from "./sheet.js?build=20261205102556220-9b282ad9";
+import { openConsultSheet, deviceLabel } from "./consult.js?build=20261205102556220-9b282ad9";
+import { watchCover } from "./covers.js?build=20261205102556220-9b282ad9";
+import { installUpdateUI } from "./update.js?build=20261205102556220-9b282ad9";
 
 const state = {
   readers: [],
@@ -111,11 +111,11 @@ async function boot() {
   // 例外（ラウンド6）：圏外の冷起動などでセッション自体が取れなかった時は、端末保存がある場合に限り
   // 選択シートで塞がずに棚フォールバック（保存した本だけ開ける）へ進む。読み手はスナップショット側を使う。
   if (!state.reader) {
-    const hasOffline = !session && await import("./offline.js?build=20261205093810075-2c9d76f2").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
+    const hasOffline = !session && await import("./offline.js?build=20261205102556220-9b282ad9").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
     if (!hasOffline) await openReaderSwitchSheet(true);
   }
   // 復帰順序: セッション確認 → ローカル退避の再送 → 棚取得
-  const readerMod = await import("./reader.js?build=20261205093810075-2c9d76f2");
+  const readerMod = await import("./reader.js?build=20261205102556220-9b282ad9");
   await readerMod.flushPendingProgress().catch(() => {});
   await loadShelf();
   // 再読み込みで採用した履歴エントリがあれば、画面（タブ・フォルダ・リーダー・スクロール）を復元する（#7）
@@ -417,7 +417,7 @@ async function loadShelf() {
 /* 棚が読めない時（圏外起動など）のフォールバック：端末保存の一覧を棚ビューに出す */
 async function renderOfflineShelfFallback(view) {
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js?build=20261205093810075-2c9d76f2"), import("./offline-core.js?build=20261205093810075-2c9d76f2")]); } catch { return; }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261205102556220-9b282ad9"), import("./offline-core.js?build=20261205102556220-9b282ad9")]); } catch { return; }
   const saved = await offline.listSaved().catch(() => []);
   if (!saved.length || !document.body.contains(view)) return;
   const box = document.createElement("div");
@@ -552,7 +552,15 @@ function shelfRowsEl(books) {
       const m = document.createElement("div");
       m.className = "book-caption-meta num";
       fillCellMeta(m, b);
-      cap.append(t, m);
+      // タイトルブロック右端の縦3点メニュー（Kaneko 依頼 2026-12-05、追記15）。
+      // キャプションは表紙ボタンとは別要素だが、伝播で本が開かないよう明示的に止める。
+      const menuBtn = document.createElement("button");
+      menuBtn.type = "button";
+      menuBtn.className = "cell-menu-btn";
+      menuBtn.setAttribute("aria-label", `${pages.displayTitle(b)} のメニュー`);
+      menuBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="19" r="1.9"/></svg>';
+      menuBtn.addEventListener("click", (e) => { e.stopPropagation(); openBookMenu(b); });
+      cap.append(t, m, menuBtn);
       caps.appendChild(cap);
     }
     cav.appendChild(g);
@@ -580,7 +588,33 @@ function descendantBooks(folderId, folders, books) {
 }
 
 /* フォルダ内表示と同じ並び順（シリーズ名 → 巻数 → 書名） */
-const byShelfOrder = (a, b) => (a.series_name || "").localeCompare(b.series_name || "") || (a.volume_no ?? 999) - (b.volume_no ?? 999) || a.title.localeCompare(b.title);
+/* 巻数は数値比較し、最後は書名→本 ID で順序を安定させる（同点でも並びが揺れないように） */
+const byShelfOrder = (a, b) => (a.series_name || "").localeCompare(b.series_name || "") || (a.volume_no ?? 999) - (b.volume_no ?? 999) || a.title.localeCompare(b.title) || (a.file_id < b.file_id ? -1 : a.file_id > b.file_id ? 1 : 0);
+
+/* ---------- フォルダ内の並び替え（Kaneko 依頼 2026-12-05、追記15） ----------
+   フォルダごとに端末ローカルへ保存し、次回も維持する。既定は名前順（従来の並び）。
+   - recent: 自分の last_read_at の新しい順（未読は後ろ、同点は名前順）
+   - added: 棚への登録時刻 created_at の新しい順（実 API は bookView が返す。
+     値が無い本は 0 として後ろに回し、同点は名前順） */
+const BOOK_SORTS = [
+  { id: "name", label: "名前順" },
+  { id: "recent", label: "最近読んだ順" },
+  { id: "added", label: "追加された順" },
+];
+function folderSortId(folderId) {
+  try {
+    const v = localStorage.getItem(`bookshelf.sort.${folderId}`);
+    return BOOK_SORTS.some((s) => s.id === v) ? v : "name";
+  } catch (_) { return "name"; }
+}
+function setFolderSortId(folderId, id) {
+  try { localStorage.setItem(`bookshelf.sort.${folderId}`, id); } catch (_) {}
+}
+function sortComparator(sortId) {
+  if (sortId === "recent") return (a, b) => ((b.my_progress?.last_read_at || 0) - (a.my_progress?.last_read_at || 0)) || byShelfOrder(a, b);
+  if (sortId === "added") return (a, b) => ((b.created_at || 0) - (a.created_at || 0)) || byShelfOrder(a, b);
+  return byShelfOrder;
+}
 
 function folderCellEl(folder, books) {
   const wrap = document.createElement("div");
@@ -589,10 +623,11 @@ function folderCellEl(folder, books) {
   const recent = [...inFolder].filter((b) => b.my_progress).sort((a, b) => (b.my_progress.last_read_at || 0) - (a.my_progress.last_read_at || 0))[0];
   /* 表紙は最大3枚とも実物にする（Kaneko 依頼 2026-12-05、追記13で候補を子孫まで拡張）:
      候補は「そのフォルダ＋全ての子孫フォルダの本」（inFolder）。前面は配下で最近読んだ本を
-     最優先し、無ければフォルダ内表示と同じ並び順（シリーズ名→巻数→書名）の先頭。
-     2枚目・3枚目は前面を除いた残りを並び順で続ける。候補が足りない分は従来の飾りのまま。
+     最優先し、無ければそのフォルダの現在の並び順の先頭。
+     2枚目・3枚目は前面を除いた残りを、そのフォルダの現在の並び順で続ける
+     （並び替えに追随させる。追記15）。候補が足りない分は従来の飾りのまま。
      冊数表示と「前回」は従来どおり子孫込み・最近読んだ本で出す。 */
-  const pool = [...inFolder].sort(byShelfOrder);
+  const pool = [...inFolder].sort(sortComparator(folderSortId(folder.folder_id)));
   const front = recent || pool[0] || null;
   const rest = front ? pool.filter((b) => b !== front) : pool;
   const btn = document.createElement("button");
@@ -630,6 +665,54 @@ function sectionEl(label, countText) {
   s.innerHTML = `<h2>${escapeHtml(label)}</h2><span class="cnt num">${escapeHtml(countText || "")}</span>`;
   return s;
 }
+
+/* フォルダ画面の見出し行: フォルダ名＋「全N冊」の右に並び替えボタンを置く（追記15） */
+function folderHeadEl(folder, total) {
+  const s = document.createElement("div");
+  s.className = "sec-label";
+  const h = document.createElement("h2");
+  h.textContent = folder ? folder.name : "フォルダ";
+  const right = document.createElement("div");
+  right.className = "sec-right";
+  const cnt = document.createElement("span");
+  cnt.className = "cnt num";
+  cnt.textContent = `全${total}冊`;
+  if (folder) {
+    const cur = BOOK_SORTS.find((x) => x.id === folderSortId(folder.folder_id)) || BOOK_SORTS[0];
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "sort-btn";
+    btn.setAttribute("aria-label", `並び替え（現在: ${cur.label}）`);
+    btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v13"/><path d="M4 7.5 7 4l3 3.5"/><path d="M17 20V7"/><path d="m14 16.5 3 3.5 3-3.5"/></svg><span class="sort-label">${cur.label}</span>`;
+    btn.addEventListener("click", () => openSortSheet(folder));
+    right.append(cnt, btn);
+  } else {
+    right.appendChild(cnt);
+  }
+  s.append(h, right);
+  return s;
+}
+
+function openSortSheet(folder) {
+  const cur = folderSortId(folder.folder_id);
+  const { el, close } = openSheet(`
+    <h3>並び替え</h3>
+    <p class="sheet-scope">「${escapeHtml(folder.name)}」の表示順</p>
+    <div class="sheet-menu" role="radiogroup" aria-label="並び順">
+      ${BOOK_SORTS.map((s) => `
+        <button type="button" class="sheet-menu-item" role="radio" aria-checked="${s.id === cur}" data-sort="${s.id}">
+          <span class="sm-label">${s.label}</span>
+          ${s.id === cur ? `<span class="sm-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5l5 5L19.5 7"/></svg></span>` : ""}
+        </button>`).join("")}
+    </div>`, "並び替え");
+  el.querySelectorAll("[data-sort]").forEach((b) => b.addEventListener("click", () => {
+    setFolderSortId(folder.folder_id, b.dataset.sort);
+    close();
+    renderShelf();
+    const s = BOOK_SORTS.find((x) => x.id === b.dataset.sort);
+    if (s) toast(`「${s.label}」に並び替えました`);
+  }));
+}
 function boardEl() { const b = document.createElement("div"); b.className = "board"; b.setAttribute("aria-hidden", "true"); return b; }
 function gridOf(cells, cls = "") { const g = document.createElement("div"); g.className = "grid" + (cls ? " " + cls : ""); cells.forEach((c) => g.appendChild(c)); return g; }
 
@@ -664,14 +747,14 @@ async function renderShelf() {
     // フォルダ名は直下の見出し（sec-label）が担うため、パンくず側には重ねて出さない
     crumb.append(back);
     view.appendChild(crumb);
-    view.appendChild(sectionEl(folder ? folder.name : "フォルダ", `全${descendantBooks(state.folderId, folders, books).length}冊`));
+    view.appendChild(folderHeadEl(folder, descendantBooks(state.folderId, folders, books).length));
     const children = folders.filter((f) => f.parent_id === state.folderId)
       .sort((a, b) => a.name.localeCompare(b.name, "ja"));
     if (children.length) {
       view.appendChild(gridOf(children.map((f) => folderCellEl(f, books)), "folder-grid"));
     }
     const inFolder = books.filter((b) => b.folder_id === state.folderId)
-      .sort((a, b) => (a.series_name || "").localeCompare(b.series_name || "") || (a.volume_no ?? 999) - (b.volume_no ?? 999) || a.title.localeCompare(b.title));
+      .sort(sortComparator(folderSortId(state.folderId)));
     if (!inFolder.length && !children.length) {
       const e = document.createElement("div");
       e.className = "empty";
@@ -796,6 +879,536 @@ function heroEl(book, progress, crossDeviceLabel = null) {
   return btn;
 }
 
+/* ---------- 本セルの ⋮ メニューと PDF 共有（Kaneko 依頼 2026-12-05、追記15） ---------- */
+function openBookMenu(book) {
+  const title = pages.displayTitle(book);
+  const prog = book.my_progress || null;
+  const metaParts = [];
+  if (book.total_pages) metaParts.push(`${book.total_pages}ページ`);
+  if (prog) metaParts.push(prog.is_finished ? "読了" : `p.${prog.page} まで読書済`);
+  /* 先頭に表紙サムネ＋書名＋メタを置いて「いま操作している本」を誤認させない。
+     項目は役割別グループ（開く系／共有・参照系）を独立コンテナで分ける（Neon 提案 2026-12-05）。 */
+  const { el, close } = openSheet(`
+    <div class="menu-book">
+      <span class="menu-book-thumb"></span>
+      <span class="menu-book-info">
+        <span class="menu-book-title">${escapeHtml(title)}</span>
+        <span class="menu-book-meta num">${escapeHtml(metaParts.join(" · "))}</span>
+      </span>
+    </div>
+    <div class="menu-group">
+      <button type="button" class="sheet-menu-item" data-act="open"><span class="sm-label">開く</span>${prog && !prog.is_finished ? `<span class="sm-sub">p.${prog.page} から再開</span>` : ""}</button>
+    </div>
+    <div class="menu-group">
+      <button type="button" class="sheet-menu-item" data-act="share"><span class="sm-label">PDFで共有</span><span class="sm-sub" data-share-sub></span></button>
+      <button type="button" class="sheet-menu-item" data-act="copy"><span class="sm-label">タイトルをコピー</span></button>
+    </div>`, `${title} のメニュー`);
+  el.querySelector(".menu-book-thumb").appendChild(coverEl(book, { mini: true }));
+  el.querySelector('[data-act="open"]').addEventListener("click", () => { close(); openBook(book.file_id); });
+  el.querySelector('[data-act="share"]').addEventListener("click", () => { close(); openShareFlow(book, menuSize); });
+  el.querySelector('[data-act="copy"]').addEventListener("click", async () => {
+    close();
+    try { await navigator.clipboard.writeText(title); toast("✓ タイトルをコピーしました"); }
+    catch (_) { toast("コピーできませんでした"); }
+  });
+  // 容量は棚データに無いので、メタ取得で取れたらメタ行と共有項目へ後から差し込む（取れなければ省く）
+  let menuSize = Number.isSafeInteger(book.file_size) ? book.file_size : null;
+  const applySize = (size) => {
+    menuSize = size;
+    const meta = el.querySelector(".menu-book-meta");
+    if (meta) meta.textContent = [...metaParts.slice(0, 1), fmtBytes(size), ...metaParts.slice(1)].filter(Boolean).join(" · ");
+    const sub = el.querySelector("[data-share-sub]");
+    if (sub) sub.textContent = `${fmtBytes(size)} ›`;
+  };
+  if (menuSize != null) applySize(menuSize);
+  else {
+    api.getOfflineManifest(book.file_id).then((m) => {
+      if (Number.isSafeInteger(m?.file_size) && el.isConnected) applySize(m.file_size);
+    }).catch(() => {});
+  }
+}
+
+function fmtBytes(n) {
+  if (!Number.isFinite(n) || n < 0) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+function safePdfName(name) { return String(name || "book").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(0, 80); }
+function makeAbortError() { const e = new Error("aborted"); e.name = "AbortError"; return e; }
+
+/* 共有フローは同時に1つだけ（シートの二重起動と端末負荷を防ぐ） */
+let shareJob = null;
+
+/* PDF 共有フロー（Neon 提案 2026-12-05 が正本）:
+   1つのボトムシートの中で 選択 → 進捗 → 完了／エラー を遷移させる。
+   進捗中は閉じる手段をキャンセルボタン1本に絞るため、シートは dismissible:false で開き、
+   ×ボタンと背景タップの付け外しはフェーズごとに自分で制御する。
+   完了では自動で共有を開かず、「共有シートを開く」ボタンのタップから直接 share を呼ぶ
+   （Codex レビューの2段構えと同じ結論。File は完了遷移前に生成しておく）。 */
+function openShareFlow(book, knownSize) {
+  if (shareJob) { toast("別の本を準備中です"); return; }
+  const title = pages.displayTitle(book);
+  const job = {
+    book,
+    size: knownSize ?? (Number.isSafeInteger(book.file_size) ? book.file_size : null),
+    phase: "select",
+    mode: null,
+    controller: null,
+    blob: null,
+    file: null,
+    filename: `${safePdfName(title)}.pdf`,
+  };
+  shareJob = job;
+  const { el, close } = openSheet(`<div class="flow"></div>`, "PDFで共有", { dismissible: false });
+  const flowEl = el.querySelector(".flow");
+  const backdrop = document.querySelector("#sheetRoot .sheet-backdrop");
+  job.closeSheet = () => { if (shareJob === job) shareJob = null; close(); };
+  let backdropHandler = null;
+  const setBackdropClose = (on) => {
+    if (!backdrop) return;
+    if (backdropHandler) { backdrop.removeEventListener("click", backdropHandler); backdropHandler = null; }
+    if (on) { backdropHandler = () => job.closeSheet(); backdrop.addEventListener("click", backdropHandler); }
+  };
+  const headHtml = (h) => `
+    <div class="flow-head">
+      <h3>${h}</h3>
+      <button type="button" class="flow-x" aria-label="閉じる">×</button>
+    </div>`;
+  const wireX = () => { const x = flowEl.querySelector(".flow-x"); if (x) x.addEventListener("click", () => job.closeSheet()); };
+  const bookStripHtml = (mini) => `
+    <div class="flow-book">
+      <span class="flow-book-thumb"></span>
+      <span class="flow-book-info">
+        <span class="flow-book-title">${escapeHtml(title)}</span>
+        <span class="flow-book-meta num">${mini}</span>
+      </span>
+    </div>`;
+  const fillThumb = () => { const t = flowEl.querySelector(".flow-book-thumb"); if (t) t.appendChild(coverEl(book, { mini: true })); };
+  const metaText = () => {
+    const parts = [];
+    if (book.total_pages) parts.push(`${book.total_pages}ページ`);
+    if (job.size != null) parts.push(`元の容量 ${fmtBytes(job.size)}`);
+    return parts.join(" · ");
+  };
+  /* ステップトラック（取得 → 圧縮 → 準備完了。そのまま共有では2段階に縮退） */
+  const stepsHtml = (mode) => {
+    const labels = mode === "compress" ? ["取得", "圧縮", "準備完了"] : ["取得", "準備完了"];
+    return `<div class="prep-steps" aria-hidden="true">${labels.map((l, i) => `
+      ${i > 0 ? '<span class="prep-line"><i></i></span>' : ""}
+      <span class="prep-unit"><span class="prep-dot" data-step="${i}"></span><span class="prep-unit-label">${l}</span></span>`).join("")}
+    </div>`;
+  };
+  const setStep = (idx, errIdx = -1) => {
+    flowEl.querySelectorAll(".prep-dot").forEach((d) => {
+      const i = Number(d.dataset.step);
+      d.classList.toggle("is-on", i <= idx && i !== errIdx);
+      d.classList.toggle("is-err", i === errIdx);
+    });
+    flowEl.querySelectorAll(".prep-line i").forEach((ln, i) => { ln.style.width = i < idx ? "100%" : "0"; });
+  };
+
+  /* ---- フェーズ: 選択 ---- */
+  const renderSelect = () => {
+    job.phase = "select";
+    setBackdropClose(true);
+    const size = job.size;
+    // 元容量 15MB 以上は圧縮を推奨（上段＋バッジ）、未満はそのままを推奨。容量不明なら推奨なし
+    const recMode = size == null ? null : size >= 15 * 1024 * 1024 ? "compress" : "original";
+    const est = size != null ? Math.round(size * 0.28) : null; // 経験係数 約28%（Neon 提案）
+    const optHtml = (mode) => {
+      const rec = recMode === mode;
+      const pill = mode === "compress"
+        ? (size != null ? `<span class="size-pill num"><s>${fmtBytes(size)}</s> → 約 ${fmtBytes(est)}（目安）</span>` : `<span class="size-pill">容量を抑えて共有</span>`)
+        : (size != null ? `<span class="size-pill num">${fmtBytes(size)}（元の容量）</span>` : `<span class="size-pill">元の容量のまま</span>`);
+      return `
+        <button type="button" class="share-opt ${rec ? "is-rec" : ""}" data-mode="${mode}">
+          <span class="share-opt-top"><span class="sm-label">${mode === "compress" ? "圧縮して共有" : "そのまま共有"}</span>${rec ? '<span class="rec-badge">推奨</span>' : ""}</span>
+          ${pill}
+        </button>`;
+    };
+    const order = recMode === "compress" ? ["compress", "original"] : ["original", "compress"];
+    flowEl.innerHTML = `
+      ${headHtml("PDFで共有")}
+      ${bookStripHtml(metaText())}
+      <div class="share-opts">${order.map(optHtml).join("")}</div>
+      <p class="flow-note">端末内で圧縮するため、本棚の元のファイルは変更されません。</p>`;
+    wireX();
+    fillThumb();
+    flowEl.querySelectorAll(".share-opt").forEach((b) => b.addEventListener("click", () => startJob(b.dataset.mode)));
+  };
+
+  /* ---- フェーズ: 進捗 ---- */
+  const renderProgress = (mode) => {
+    job.phase = "progress";
+    setBackdropClose(false);
+    const RING_C = 2 * Math.PI * 32;
+    flowEl.innerHTML = `
+      <h3>${mode === "compress" ? "圧縮しています" : "PDFを準備しています"}</h3>
+      <div class="prep">
+        <div class="prep-ring-wrap">
+          <svg class="prep-ring" viewBox="0 0 72 72" aria-hidden="true">
+            <circle class="prep-ring-bg" cx="36" cy="36" r="32"></circle>
+            <circle class="prep-ring-fg" cx="36" cy="36" r="32"></circle>
+          </svg>
+          <div class="prep-center"><span class="prep-pct num">0%</span></div>
+        </div>
+        <div class="prep-detail num">準備中…</div>
+        ${stepsHtml(mode)}
+        <p class="prep-note">画面を閉じずにお待ちください</p>
+        <button type="button" class="prep-cancel">キャンセル</button>
+      </div>`;
+    const svg = flowEl.querySelector(".prep-ring");
+    const fg = flowEl.querySelector(".prep-ring-fg");
+    const pct = flowEl.querySelector(".prep-pct");
+    const detail = flowEl.querySelector(".prep-detail");
+    fg.style.strokeDasharray = String(RING_C);
+    fg.style.strokeDashoffset = String(RING_C);
+    setStep(0);
+    flowEl.querySelector(".prep-cancel").addEventListener("click", () => { if (job.controller) job.controller.abort(); });
+    return {
+      /* frac が null の時は不定表示（リング回転）。%は Content-Length が信頼できる時だけ */
+      update(frac, text) {
+        if (job.phase !== "progress") return;
+        if (text != null) detail.textContent = text;
+        if (frac == null) { svg.classList.add("indet"); pct.textContent = ""; return; }
+        svg.classList.remove("indet");
+        const f = Math.max(0, Math.min(1, frac));
+        fg.style.strokeDashoffset = String(RING_C * (1 - f));
+        pct.textContent = `${Math.round(f * 100)}%`;
+      },
+      setStep,
+    };
+  };
+
+  /* ---- フェーズ: 完了 ---- */
+  const renderComplete = (mode) => {
+    job.phase = "complete";
+    setBackdropClose(true);
+    const blob = job.blob;
+    const oversized = mode === "compress" && job.size != null && blob.size > job.size;
+    const canShareFiles = (() => { try { return !!(navigator.canShare && navigator.canShare({ files: [job.file] })); } catch (_) { return false; } })();
+    let main, sub;
+    if (mode === "compress" && !oversized) {
+      main = `${fmtBytes(blob.size)} になりました`;
+      sub = job.size != null ? `元の ${fmtBytes(job.size)} から ${Math.max(0, Math.round((1 - blob.size / job.size) * 100))}% 削減しました` : "";
+    } else if (oversized) {
+      main = `${fmtBytes(blob.size)} になりました`;
+      sub = `元の ${fmtBytes(job.size)} より大きくなりました`;
+    } else {
+      main = `${fmtBytes(blob.size)} の PDF を準備しました`;
+      sub = "元の容量のままです";
+    }
+    flowEl.innerHTML = `
+      ${headHtml("準備ができました")}
+      <div class="prep is-done">
+        <div class="prep-ring-wrap">
+          <svg class="prep-ring" viewBox="0 0 72 72" aria-hidden="true">
+            <circle class="prep-ring-bg" cx="36" cy="36" r="32"></circle>
+            <circle class="prep-ring-fg" cx="36" cy="36" r="32" style="stroke-dasharray: 201.06; stroke-dashoffset: 0;"></circle>
+          </svg>
+          <div class="prep-center">
+            <svg class="prep-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12.5l5 5L19.5 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+        </div>
+        <div class="flow-result-title num">${escapeHtml(main)}</div>
+        ${sub ? `<div class="flow-result-sub num">${escapeHtml(sub)}</div>` : ""}
+        ${stepsHtml(mode)}
+        <p class="flow-err" hidden></p>
+        <div class="prep-actions">
+          <button type="button" class="prep-share">${canShareFiles ? "共有シートを開く" : "PDFを保存する"}</button>
+          ${oversized ? '<button type="button" class="prep-alt">そのまま共有する</button>' : ""}
+          <button type="button" class="prep-close">閉じる</button>
+        </div>
+      </div>`;
+    wireX();
+    setStep(99);
+    const shareBtn = flowEl.querySelector(".prep-share");
+    const doDownload = () => { downloadPdf(blob, job.filename); job.closeSheet(); toast("PDFを保存しました"); };
+    shareBtn.addEventListener("click", async () => {
+      if (!canShareFiles) { doDownload(); return; }
+      // このタップが transient activation の起点。File は完了遷移前に生成済みで、ここから直接 share を呼ぶ
+      const how = await tryShareFile(job.file);
+      if (how === "share") { job.closeSheet(); toast(`✓ ${fmtBytes(blob.size)} の PDF を共有しました`); }
+      else if (how === "cancel") { /* OS の共有シートを閉じただけ: 完了画面に静かに留まる */ }
+      else {
+        const err = flowEl.querySelector(".flow-err");
+        if (err) { err.hidden = false; err.textContent = "共有を開けませんでした。保存してお使いください。"; }
+        shareBtn.textContent = "PDFを保存する";
+        shareBtn.onclick = doDownload;
+      }
+    });
+    const alt = flowEl.querySelector(".prep-alt");
+    if (alt) alt.addEventListener("click", () => startJob("original"));
+    flowEl.querySelector(".prep-close").addEventListener("click", () => job.closeSheet());
+  };
+
+  /* ---- フェーズ: エラー（同じシート内で扱い、失敗段階をステップで示す） ---- */
+  const renderError = (mode, e) => {
+    job.phase = "error";
+    setBackdropClose(true);
+    const isVersion = e && (e.status === 409 || e.code === "VERSION_CHANGED");
+    const kind = isVersion ? "version" : mode === "compress" ? "compress" : "fetch";
+    const failStep = kind === "compress" ? 1 : 0;
+    const copy = {
+      fetch: ["PDFを取得できませんでした", "ネットワーク接続が切れているか、取得に失敗しました。通信環境を確認してからやり直してください。"],
+      compress: ["圧縮を完了できませんでした", "ページ数が多く端末のメモリが不足した可能性があります。元の画質のまま共有できます。"],
+      version: ["本の版が変わりました", "同期してからもう一度お試しください。"],
+    }[kind];
+    flowEl.innerHTML = `
+      ${headHtml("うまくいきませんでした")}
+      <div class="prep is-error">
+        <div class="prep-ring-wrap">
+          <svg class="prep-ring" viewBox="0 0 72 72" aria-hidden="true">
+            <circle class="prep-ring-bg" cx="36" cy="36" r="32"></circle>
+            <circle class="prep-ring-fg" cx="36" cy="36" r="32" style="stroke-dasharray: 201.06; stroke-dashoffset: 0;"></circle>
+          </svg>
+          <div class="prep-center">
+            <svg class="prep-alert" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v8" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><circle cx="12" cy="17.4" r="1.5" fill="currentColor"/></svg>
+          </div>
+        </div>
+        <div class="flow-result-title">${copy[0]}</div>
+        <div class="flow-result-sub">${copy[1]}</div>
+        ${stepsHtml(mode)}
+        <div class="prep-actions">
+          ${kind === "fetch" ? '<button type="button" class="prep-share" data-retry>やり直す</button>' : ""}
+          ${kind === "compress" ? `<button type="button" class="prep-share" data-to-original>そのまま共有する${job.size != null ? `（${fmtBytes(job.size)}）` : ""}</button>
+          <button type="button" class="prep-alt" data-retry>圧縮をやり直す</button>` : ""}
+          <button type="button" class="prep-close">閉じる</button>
+        </div>
+      </div>`;
+    wireX();
+    setStep(failStep, failStep);
+    const retry = flowEl.querySelector("[data-retry]");
+    if (retry) retry.addEventListener("click", () => startJob(mode));
+    const toOrig = flowEl.querySelector("[data-to-original]");
+    if (toOrig) toOrig.addEventListener("click", () => startJob("original"));
+    flowEl.querySelector(".prep-close").addEventListener("click", () => job.closeSheet());
+  };
+
+  /* ---- ジョブ実行 ---- */
+  const startJob = async (mode) => {
+    if (shareJob !== job) return;
+    job.mode = mode;
+    const controller = new AbortController();
+    job.controller = controller;
+    const ui = renderProgress(mode);
+    try {
+      // 圧縮時は原本サイズを先に知る（結果が原本より大きくなったら知らせるため）
+      if (mode === "compress" && job.size == null) {
+        try { const m = await api.getOfflineManifest(book.file_id); if (Number.isSafeInteger(m?.file_size)) job.size = m.file_size; } catch (_) {}
+        if (controller.signal.aborted) throw makeAbortError();
+      }
+      let blob;
+      if (mode === "compress") {
+        blob = await compressBookPdf(book, {
+          signal: controller.signal,
+          onPhase: (p) => ui.setStep(p === "pages" ? 1 : 0),
+          onProgress: (done, total) => ui.update(total ? done / total : null, `圧縮中 ${done} / ${total} ページ`),
+        });
+      } else {
+        blob = await fetchBookPdfBlob(book, {
+          signal: controller.signal,
+          onProgress: (got, total) => {
+            if (total > 0) ui.update(got / total, `取得中 ${fmtBytes(got)} / ${fmtBytes(total)}`);
+            else ui.update(null, `受信済み ${fmtBytes(got)}`);
+          },
+        });
+      }
+      if (controller.signal.aborted) throw makeAbortError();
+      if (!blob || !blob.size) { const e = new Error("empty"); e.code = "EMPTY"; throw e; }
+      job.blob = blob;
+      job.file = new File([blob], job.filename, { type: "application/pdf" }); // 完了遷移前に File を生成しておく
+      renderComplete(mode);
+    } catch (e) {
+      if (controller.signal.aborted || (e && e.name === "AbortError")) {
+        job.closeSheet();
+        toast("共有の準備をキャンセルしました");
+        return;
+      }
+      renderError(mode, e);
+    }
+  };
+  job.startJob = startJob;
+
+  renderSelect();
+  // 容量がまだ分からなければ、メタ取得で補う（取れたら選択画面を描き直す）
+  if (job.size == null) {
+    api.getOfflineManifest(book.file_id).then((m) => {
+      if (shareJob === job && job.phase === "select" && Number.isSafeInteger(m?.file_size)) { job.size = m.file_size; renderSelect(); }
+    }).catch(() => {});
+  }
+}
+
+/* navigator.share({files}) の試行。結果は "share" | "cancel" | "error" | "unsupported"。
+   失敗時に黙ってダウンロードへ倒すことはしない（呼び出し側が利用者に選ばせる）。 */
+async function tryShareFile(file) {
+  if (!navigator.canShare || !navigator.share) return "unsupported";
+  try { if (!navigator.canShare({ files: [file] })) return "unsupported"; } catch (_) { return "unsupported"; }
+  try { await navigator.share({ files: [file] }); return "share"; }
+  catch (e) { return e && e.name === "AbortError" ? "cancel" : "error"; }
+}
+
+function downloadPdf(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+/* 本の PDF 全体を取得する（reader / covers と同じ api.fileSource 経路。
+   全体取得は Worker 側でストリーム中継化済み。受信はチャンク単位で進捗を出す） */
+async function fetchBookPdfBlob(book, { signal, onProgress } = {}) {
+  const src = api.fileSource(book.file_id, book.content_version || "");
+  const res = await fetch(src.url, { headers: src.httpHeaders, signal });
+  // 409 は版変更として明示する（途中データは呼び出し側で破棄される）
+  if (res.status === 409) { const e = new Error("version changed"); e.status = 409; e.code = "VERSION_CHANGED"; throw e; }
+  if (!res.ok) return null;
+  const total = Number(res.headers.get("Content-Length")) || 0;
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const b = await res.blob();
+    onProgress?.(b.size, total || b.size);
+    return b;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.byteLength;
+    onProgress?.(got, total);
+  }
+  return new Blob(chunks, { type: "application/pdf" });
+}
+
+/* ---------- 圧縮: 各ページを縮小レンダリングして JPEG 埋め込み PDF を組み立てる ----------
+   大きな本でもメモリで死なないよう、ページは1枚ずつ処理して canvas を都度解放し、
+   JPEG はバイナリのまま保持する（base64 化しない）。組み立ては DCTDecode の最小アセンブラ。 */
+let sharePdfjsPromise = null;
+function loadSharePdfjs() {
+  if (!sharePdfjsPromise) {
+    sharePdfjsPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205102556220-9b282ad9").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205102556220-9b282ad9", import.meta.url).href;
+      return lib;
+    });
+  }
+  return sharePdfjsPromise;
+}
+/* reader.js / covers.js の pdfjsFontParams と同じ理由（日本語 CID フォントの CMap 必須） */
+function sharePdfjsFontParams() {
+  return {
+    cMapUrl: new URL("../vendor/pdfjs/cmaps/", import.meta.url).href,
+    cMapPacked: true,
+    standardFontDataUrl: new URL("../vendor/pdfjs/standard_fonts/", import.meta.url).href,
+  };
+}
+
+async function compressBookPdf(book, { signal, onProgress, onPhase } = {}) {
+  const pdfjsLib = await loadSharePdfjs();
+  const src = api.fileSource(book.file_id, book.content_version || "");
+  onPhase?.("load");
+  const task = pdfjsLib.getDocument({
+    url: src.url,
+    httpHeaders: src.httpHeaders,
+    disableStream: true,      // Range 専用（reader.js と同じ流儀）
+    disableAutoFetch: true,
+    rangeChunkSize: 65536,
+    ...sharePdfjsFontParams(),
+  });
+  let renderTask = null;
+  const onAbort = () => { try { renderTask?.cancel(); } catch (_) {} try { task.destroy(); } catch (_) {} };
+  if (signal) {
+    if (signal.aborted) throw makeAbortError();
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+  try {
+    const pdf = await task.promise;
+    onPhase?.("pages");
+    const total = pdf.numPages;
+    const pages = [];
+    for (let i = 1; i <= total; i++) {
+      if (signal?.aborted) throw makeAbortError();
+      const page = await pdf.getPage(i);
+      try {
+        const base = page.getViewport({ scale: 1 });
+        // 幅1000px級へ縮小（拡大は最大3倍まで）。あわせてアプリ共通の canvas 予算
+        // （辺 4096px・面積 1200万画素、ズーム機能と共通）を超えないよう抑える。
+        // MediaBox は viewport（回転込みの表示寸法）の pt を使い、画像 px とは分離する。
+        let scale = Math.min(1000 / base.width, 3);
+        scale = Math.min(scale, 4096 / Math.max(base.width, base.height));
+        scale = Math.min(scale, Math.sqrt(12000000 / (base.width * base.height)));
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        renderTask = page.render({ canvasContext: ctx, viewport });
+        await renderTask.promise;
+        renderTask = null;
+        const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.7));
+        const w = canvas.width, h = canvas.height;
+        canvas.width = 0; canvas.height = 0; // canvas を都度解放する
+        if (!blob) throw new Error("jpeg encode failed");
+        pages.push({ data: new Uint8Array(await blob.arrayBuffer()), w, h, pw: base.width, ph: base.height });
+      } finally {
+        if (page.cleanup) page.cleanup();
+      }
+      onProgress?.(i, total);
+      await new Promise((r) => setTimeout(r, 0)); // 進捗表示を描く機会を作る
+    }
+    return assembleImagePdf(pages);
+  } finally {
+    if (signal) signal.removeEventListener("abort", onAbort);
+    try { await task.destroy(); } catch (_) {}
+  }
+}
+
+/* JPEG 群をそのまま画像 XObject として埋め込む最小 PDF アセンブラ。
+   MediaBox は原本のポイント寸法を維持し、画像を全面に描く。 */
+function assembleImagePdf(pages) {
+  const enc = new TextEncoder();
+  const parts = [];
+  const offsets = new Map();
+  let length = 0;
+  const pushStr = (s) => { const b = enc.encode(s); parts.push(b); length += b.length; };
+  const pushBin = (u8) => { parts.push(u8); length += u8.length; };
+  const num = (n) => String(Math.round(n * 100) / 100);
+  pushBin(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a])); // "%PDF-1.4\n%" + binary marker
+  const total = pages.length;
+  const pageObj = (i) => 3 + i * 3, contentObj = (i) => 4 + i * 3, imageObj = (i) => 5 + i * 3;
+  const obj = (id, body) => { offsets.set(id, length); pushStr(`${id} 0 obj\n`); body(); pushStr("\nendobj\n"); };
+  obj(1, () => pushStr("<< /Type /Catalog /Pages 2 0 R >>"));
+  obj(2, () => pushStr(`<< /Type /Pages /Kids [${pages.map((_, i) => `${pageObj(i)} 0 R`).join(" ")}] /Count ${total} >>`));
+  pages.forEach((p, i) => {
+    obj(pageObj(i), () => pushStr(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${num(p.pw)} ${num(p.ph)}] /Resources << /XObject << /Im0 ${imageObj(i)} 0 R >> >> /Contents ${contentObj(i)} 0 R >>`));
+    const content = `q ${num(p.pw)} 0 0 ${num(p.ph)} 0 0 cm /Im0 Do Q\n`;
+    // /Length はバイト数で数える（文字列長で数えない。現在は ASCII のみだが将来に備える）
+    obj(contentObj(i), () => { pushStr(`<< /Length ${enc.encode(content).length} >>\nstream\n`); pushStr(content); pushStr("endstream"); });
+    obj(imageObj(i), () => {
+      pushStr(`<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.data.length} >>\nstream\n`);
+      pushBin(p.data);
+      pushStr("\nendstream");
+    });
+  });
+  const xrefAt = length;
+  const count = 3 + total * 3; // 0番 + 全オブジェクト
+  let xref = `xref\n0 ${count}\n0000000000 65535 f \n`;
+  for (let id = 1; id < count; id++) xref += `${String(offsets.get(id)).padStart(10, "0")} 00000 n \n`;
+  pushStr(xref);
+  pushStr(`trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF`);
+  return new Blob(parts, { type: "application/pdf" });
+}
+
+
+
 /* ---------- 本を開く ---------- */
 async function openBook(fileId, opts = {}) {
   if (readerOpenId === fileId) return; // 同じ本の二重オープン（連打）では履歴を積まない
@@ -804,7 +1417,7 @@ async function openBook(fileId, opts = {}) {
   readerOpenId = fileId;
   if (!opts.fromPop) navPush();
   readerEntryGen = navGenSeq;
-  const readerMod = await import("./reader.js?build=20261205093810075-2c9d76f2");
+  const readerMod = await import("./reader.js?build=20261205102556220-9b282ad9");
   await readerMod.openReader(fileId, {
     readerName: state.reader ? state.reader.display_name : "",
     readerColor: state.reader ? state.reader.badge_color : "#999",
@@ -826,7 +1439,7 @@ async function openBook(fileId, opts = {}) {
 /* ---------- 読み手切替シート ---------- */
 async function pendingForCurrentReader() {
   // 退避は読み手×本のキーで分かれている（reader.js）。旧形式の単一キーが残っていれば読み手一致分だけ拾う
-  const readerMod = await import("./reader.js?build=20261205093810075-2c9d76f2");
+  const readerMod = await import("./reader.js?build=20261205102556220-9b282ad9");
   const mine = readerMod.listPending().filter((p) => state.reader && p.reader_id === state.reader.reader_id);
   const legacyRaw = localStorage.getItem("bookshelf.pendingProgress");
   if (legacyRaw) {
@@ -872,7 +1485,7 @@ function openReaderSwitchSheet(firstTime = false) {
       // 連打で複数の切替が並行しないよう、処理中は全選択肢を無効化する
       list.querySelectorAll(".reader-option").forEach((x) => { x.disabled = true; });
       if (hasUnsaved && pendingChoice === "save") {
-        const readerMod = await import("./reader.js?build=20261205093810075-2c9d76f2");
+        const readerMod = await import("./reader.js?build=20261205102556220-9b282ad9");
         await readerMod.flushPendingProgress().catch(() => {});
       } else if (hasUnsaved) {
         // 既定は破棄：現在の読み手の退避キーだけを消す（他人の退避には触れない）
@@ -1171,7 +1784,7 @@ function renderSettings() {
 async function renderOfflineSettings(box) {
   if (!box) return;
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js?build=20261205093810075-2c9d76f2"), import("./offline-core.js?build=20261205093810075-2c9d76f2")]); }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261205102556220-9b282ad9"), import("./offline-core.js?build=20261205102556220-9b282ad9")]); }
   catch { box.innerHTML = ""; return; }
   const draw = async () => {
     const saved = await offline.listSaved().catch(() => []);
