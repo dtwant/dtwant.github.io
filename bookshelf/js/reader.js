@@ -15,22 +15,22 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261208003842455-d0b073b7";
-import * as pages from "./pages.js?build=20261208003842455-d0b073b7";
-import { openSheet, toast } from "./sheet.js?build=20261208003842455-d0b073b7";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261208003842455-d0b073b7";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261208003842455-d0b073b7";
+import { api, ApiError, apiUrl } from "./api.js?build=20261208115422952-c6f66eb1";
+import * as pages from "./pages.js?build=20261208115422952-c6f66eb1";
+import { openSheet, toast } from "./sheet.js?build=20261208115422952-c6f66eb1";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261208115422952-c6f66eb1";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261208115422952-c6f66eb1";
 import {
   assembleImagePdf, canvasToBlobChecked, isAbortError, isToBlobNullError,
   isVersionChangedError, throwIfAborted,
-} from "./export-pdf.js?build=20261208003842455-d0b073b7";
-import { recordOpenFailure } from "./openlog.js?build=20261208003842455-d0b073b7";
+} from "./export-pdf.js?build=20261208115422952-c6f66eb1";
+import { recordOpenFailure, recordOpenTiming, newCorrelationId } from "./openlog.js?build=20261208115422952-c6f66eb1";
 import {
   ACTUAL_SCALE, MIN_PCT, MAX_PCT, pctOfScale, scaleOfPct, fitScale, maxScaleForPages,
   outputDensity, clampManualScale, clampPan, zoomStorageKey, parseZoomPref,
   serializeZoomPref, effectiveMode as effectiveZoomMode, zoomAfterStep, zoomCacheKey, fracSignature,
   FIT_LABELS, FIT_SHORT,
-} from "./zoom.js?build=20261208003842455-d0b073b7";
+} from "./zoom.js?build=20261208115422952-c6f66eb1";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -45,14 +45,26 @@ async function destroyPdfDoc(task, pdf) {
 }
 
 let pdfjsLibPromise = null;
-function loadPdfjs() {
+export function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208003842455-d0b073b7").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208003842455-d0b073b7", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208115422952-c6f66eb1").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208115422952-c6f66eb1", import.meta.url).href;
       return lib;
     });
   }
   return pdfjsLibPromise;
+}
+
+/* ラウンド12 Phase 1: 棚表示中のアイドル時間に pdf.js 資産を先読みする。
+   読書・棚操作を妨げないよう requestIdleCallback（無ければ遅延タイマー）で開始し、
+   失敗は静かに諦める（開封時に通常経路で読み直す）。 */
+let pdfjsPrewarmScheduled = false;
+export function prewarmPdfjs() {
+  if (pdfjsLibPromise || pdfjsPrewarmScheduled) return;
+  pdfjsPrewarmScheduled = true;
+  const start = () => { loadPdfjs().catch(() => {}); };
+  if (typeof requestIdleCallback === "function") requestIdleCallback(start, { timeout: 4000 });
+  else setTimeout(start, 1500);
 }
 
 /* TeX 組版（dvipdfmx 系）の本が使う日本語 CID フォントは定義済み CMap を参照するだけで
@@ -121,7 +133,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261208003842455-d0b073b7");
+  const offline = await import("./offline.js?build=20261208115422952-c6f66eb1");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -171,6 +183,14 @@ async function buildOfflineOpen(meta) {
    毎フレーム変更しない）、blur は弧の bloom と光点だけ、表示進捗は
    時定数 380ms の指数平滑で後戻りしない。状態は世代つきで管理し、
    disposeLoad が rAF・タイマー・表紙の object URL を一括で止める。 */
+/* ラウンド12 Phase 1: 読み込み画面の閾値。
+   LOAD_GATE_MS: ローダー表示の遅延ゲート（速く開けた時のちらつき防止）。
+   WAIT_NOTICE_MS / WAIT_STALL_MS: 心理タイマーとして仮置きした値で、原因の断定には
+   使わない。Phase 1 の実機計時（openlog）が溜まったら実測へ寄せて調整すること。 */
+const LOAD_GATE_MS = 300;
+const WAIT_NOTICE_MS = 3000;
+const WAIT_STALL_MS = 7000;
+
 function initLoadOverlay(R, root, hooks) {
   const el = root.querySelector("[data-load]");
   if (!el) return;
@@ -194,6 +214,8 @@ function initLoadOverlay(R, root, hooks) {
     lastProgressAt: performance.now(), waitStage: 0, errorShown: false,
     orbitPeriod: 2600, beaconDeg: 0, waitTimer: 0,
     shimmer: el.querySelector(".rl-shimmer"),
+    // ラウンド12 Phase 1: 段階表示（観測できる境界だけで進む）と 300ms 遅延表示ゲート。
+    stage: 0, stageLabelEl: el.querySelector("[data-stage-label]"), revealed: false,
   };
   R.loadEl = el;
   R.load = L;
@@ -213,6 +235,21 @@ function initLoadOverlay(R, root, hooks) {
   }
   const back = el.querySelector("[data-load-back]");
   if (back) back.addEventListener("click", () => closeReader(R, hooks));
+  // 300ms の遅延表示ゲート: 速く開けた時にローダーがちらつかないよう、表示は
+  // 300ms 経ってからにする（DOM 自体は最初からあるので計測・操作は通常どおり）。
+  L.timers.push(setTimeout(() => {
+    if (R.load !== L || R.closed) return;
+    L.revealed = true;
+    el.classList.add("rl-revealed");
+  }, LOAD_GATE_MS));
+  // 停滞時の再試行（待機パネル内。出すのは停滞が確定してからだけ）
+  const waitRetry = el.querySelector("[data-wait-retry]");
+  if (waitRetry) waitRetry.addEventListener("click", () => {
+    const o = { ...(R.openOpts || {}) };
+    delete o._versionRetried;
+    teardownAttempt(R);
+    openReader(R.fileId, hooks, o);
+  });
   const reduced = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   const loop = (now) => {
     if (R.load !== L || R.closed) return;
@@ -273,12 +310,14 @@ function initLoadOverlay(R, root, hooks) {
     L.raf = requestAnimationFrame(loop);
   };
   L.raf = requestAnimationFrame(loop);
-  // 長時間待ちの監視: 約8秒経過、または進捗が約5秒止まったら長時間状態へ。約20秒で文言を差し替える
+  // 待ちの監視（ラウンド12 Phase 1 で閾値を仮置きに変更）: WAIT_NOTICE_MS で待機の
+  // 案内を出し、WAIT_STALL_MS（または同時間の無進展）で「停滞」とみなして再試行を出す。
+  // どちらも心理タイマーの仮置きであり、文言は観測事実の範囲に限る（原因は断定しない）。
   L.waitTimer = setInterval(() => {
     if (R.load !== L || R.closed || L.finishing || L.errorShown) return;
     const now = performance.now();
-    if (L.waitStage === 0 && (now - L.t0 >= 8000 || now - L.lastProgressAt >= 5000)) enterLongWait(R, hooks, L);
-    else if (L.waitStage === 1 && now - L.t0 >= 20000) extendLongWait(L);
+    if (L.waitStage === 0 && (now - L.t0 >= WAIT_NOTICE_MS || now - L.lastProgressAt >= WAIT_NOTICE_MS)) enterLongWait(R, hooks, L);
+    else if (L.waitStage === 1 && (now - L.t0 >= WAIT_STALL_MS || now - L.lastProgressAt >= WAIT_STALL_MS)) extendLongWait(L);
   }, 400);
 }
 
@@ -294,15 +333,18 @@ function enterLongWait(R, hooks, L) {
   if (back) back.addEventListener("click", () => closeReader(R, hooks));
 }
 
-/* 長時間待ち 第2段階（約20秒）: 文言だけを差し替える。残り時間の推測や経過秒数は出さない */
+/* 停滞段階（WAIT_STALL_MS）: 文言を差し替え、再試行をここで初めて出す。
+   残り時間の推測や経過秒数、原因の断定は出さない */
 function extendLongWait(L) {
   L.waitStage = 2;
   const w = L.el.querySelector(".rl-wait");
   if (!w) return;
   const h = w.querySelector(".rl-wait-heading");
   const s = w.querySelector(".rl-wait-sub");
-  if (h) h.textContent = "引き続き読み込んでいます";
-  if (s) s.textContent = "本の大きさや通信状況によって、数十秒ほどかかることがあります";
+  if (h) h.textContent = "読み込みが進んでいません";
+  if (s) s.textContent = "そのまま待つか、もう一度試すことができます";
+  const retry = w.querySelector("[data-wait-retry]");
+  if (retry) retry.hidden = false;
 }
 
 /* 完了の点灯シーケンス（renderPage 成功後にだけ finishLoad 経由で入る） */
@@ -326,19 +368,37 @@ function disposeLoad(R) {
   L.el.remove();
 }
 
-function setLoad(R, pct, label) {
+/* ラウンド12 Phase 1: 段階表示。進みは観測できる境界だけで決まる:
+   0=開封を要求した / 1=応答が返り文書を開いている / 2=文書が開き描画している。
+   バイト由来の % は廃止した（pdf.js の onProgress の loaded/total は段階の判定に
+   使わず、区間計時の Range 集計にだけ使う）。弧の目標は段階ごとの固定値で、
+   「全体の何割終わったか」の含意は持たせない。進まない区間は下部の低速周回
+   スピナー（indeterminate）が担う。 */
+const LOAD_STAGES = [
+  { target: 16, label: "本を開いています" },
+  { target: 44, label: "文書を開いています" },
+  { target: 74, label: "ページを描いています" },
+];
+function setStage(R, stage, label) {
   const L = R.load;
   if (!L) return;
-  if (L.unknown) { L.unknown = false; if (L.pctWrap) L.pctWrap.classList.remove("rl-pct-unknown"); }
-  if (pct > L.target) { L.target = Math.min(100, pct); L.lastProgressAt = performance.now(); }
+  const s = LOAD_STAGES[Math.max(0, Math.min(LOAD_STAGES.length - 1, stage))];
+  if (stage > L.stage || (stage === L.stage && label)) {
+    if (stage > L.stage) { L.stage = stage; L.lastProgressAt = performance.now(); }
+    if (L.target < s.target) L.target = s.target;
+    if (L.stageLabelEl) L.stageLabelEl.textContent = label || s.label;
+  }
+  if (L.progEl) L.progEl.value = L.target; // SR 向け progress は段階値（バイト率ではない）
 }
 
-/* 総量が分からない間は数字を隠し、光と弧だけで進みを伝える（Codex 指摘） */
+/* 互換ラッパ: 旧来の pct 呼び出しは段階へ写す（12未満=0、12〜89=1、90以上=2） */
+function setLoad(R, pct, label) {
+  setStage(R, pct >= 90 ? 2 : pct >= 12 ? 1 : 0, label);
+}
+
+/* 総量が分からない間も段階は変えない（indeterminate のスピナーが担う） */
 function setLoadUnknown(R) {
-  const L = R.load;
-  if (!L) return;
-  if (!L.unknown) { L.unknown = true; if (L.pctWrap) L.pctWrap.classList.add("rl-pct-unknown"); }
-  if (L.target < 58) { L.target = Math.min(58, L.target + 2); L.lastProgressAt = performance.now(); }
+  setStage(R, 1);
 }
 
 function finishLoad(R) {
@@ -346,6 +406,9 @@ function finishLoad(R) {
   if (!L || L.finishing) return;
   L.finishing = true;
   L.target = 100;
+  // ゲート（300ms）より速く開けた場合は点灯シーケンスごと省き、即座に片付ける
+  if (!L.revealed) { disposeLoad(R); return; }
+  if (L.stageLabelEl) L.stageLabelEl.textContent = "開きました";
 }
 
 /* ---------- 開封エラー（ラウンド10: Neon 設計。内部例外名は画面に出さない） ----------
@@ -449,6 +512,11 @@ function showOpenError(R, hooks, err, opts) {
   }
   freezeLoad(R);
   const el = L.el;
+  // エラーはゲート（300ms）より速く確定することもある。その場合は表示ゲートを
+  // 強制的に開ける（freezeLoad でゲートタイマーも止まるため、ここで開けないと
+  // エラーパネルが透明なまま操作できなくなる）
+  L.revealed = true;
+  el.classList.add("rl-revealed");
   el.classList.add("rl-error-state");
   el.setAttribute("aria-busy", "false");
   // エラーが確定したら長時間待ちのパネルは畳む（待機とエラーは代替状態で、積み重ねない。
@@ -478,7 +546,7 @@ export async function openReader(fileId, hooks, opts = {}) {
   const root = document.getElementById("reader");
   root.hidden = false;
   root.classList.remove("hud-hidden");
-  root.innerHTML = `<div class="reader-loading" data-load>
+  root.innerHTML = `<div class="reader-loading rl-gated" data-load>
       <progress class="rl-sr" max="100" value="0" aria-label="本の読み込み進捗"></progress>
       <div class="rl-lamp" aria-hidden="true"><i class="rl-filament"></i><i class="rl-cone"></i><i class="rl-pool"></i></div>
       <button type="button" class="rl-back" data-load-back><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.25 3.5L5.75 8L10.25 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>本棚へ戻る</span></button>
@@ -530,11 +598,11 @@ export async function openReader(fileId, hooks, opts = {}) {
             </div>
           </div></div>
         </div>
-        <div class="rl-meta"><i class="rl-tick" aria-hidden="true"></i><div class="rl-pct"><span data-pct>0</span><small>%</small></div></div>
+        <div class="rl-meta"><i class="rl-tick" aria-hidden="true"></i><div class="rl-stage-label" data-stage-label>本を開いています</div><i class="rl-spinner" aria-hidden="true"></i><span class="rl-sr" data-pct>0</span></div>
         <div class="rl-wait" hidden>
-          <p class="rl-wait-heading">大きな本のため、準備に少し時間がかかっています</p>
+          <p class="rl-wait-heading">読み込みに時間がかかっています</p>
           <p class="rl-wait-sub">そのままお待ちいただくか、いつでも本棚へ戻れます</p>
-          <div class="rl-wait-actions"><button type="button" class="rl-btn-secondary" data-wait-back>本棚へ戻る</button></div>
+          <div class="rl-wait-actions"><button type="button" class="rl-btn-secondary" data-wait-retry hidden>もう一度試す</button><button type="button" class="rl-btn-secondary" data-wait-back>本棚へ戻る</button></div>
         </div>
         ${openErrorPanelHtml()}
       </div>
@@ -560,6 +628,71 @@ export async function openReader(fileId, hooks, opts = {}) {
     gestCleanup: null, zoomPillTimer: null, suppressTapUntil: 0, scrollFitWidthS: null,
   };
 
+  R.openOpts = opts;
+  /* ラウンド12 Phase 1: 開封計時。相関 ID を付け、単調時計（performance.now）で
+     区間を記録して openlog に成功時も載せる。Range/GET の件数と受信量は
+     Resource Timing から /api/file/ とフィクスチャ PDF への要求だけを集計する
+     （取れない環境では 0 のまま＝未計測として扱う）。 */
+  const T = {
+    corr: newCorrelationId(), t0: performance.now(), marks: {}, server: null, done: false,
+    perfObs: null,
+  };
+  R.openTiming = T;
+  const mark = (name) => { if (T.marks[name] == null) T.marks[name] = performance.now(); };
+  mark("tap");
+  T.rangeReq = 0; T.rangeBytes = 0;
+  try {
+    if (typeof PerformanceObserver === "function") {
+      // 資源タイミングの既定バッファ（約150件）は約200回の Range で溢れるため、
+      // 観測コールバックで逐次集計する（エントリ自体は保持しない）
+      T.perfObs = new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) {
+          if (e.startTime < T.t0 - 5) continue;
+          if (!(e.name.includes("/api/file/") || /\/fixtures\/[^/]+\.pdf(\?|$)/.test(e.name))) continue;
+          T.rangeReq += 1;
+          T.rangeBytes += e.transferSize || e.encodedBodySize || 0;
+        }
+      });
+      T.perfObs.observe({ type: "resource", buffered: true });
+    }
+  } catch (_) { T.perfObs = null; }
+  const collectRanges = () => {
+    // Resource Timing では Range か全文 GET かを判別できないため、ファイル要求の
+    // 件数・受信量は range_* に合算する（get_* は将来の判別用に 0 で残す）
+    let req = T.rangeReq, bytes = T.rangeBytes;
+    if (!T.perfObs) {
+      try {
+        for (const e of performance.getEntriesByType("resource")) {
+          if (e.startTime < T.t0 - 5) continue;
+          if (!(e.name.includes("/api/file/") || /\/fixtures\/[^/]+\.pdf(\?|$)/.test(e.name))) continue;
+          req += 1; bytes += e.transferSize || e.encodedBodySize || 0;
+        }
+      } catch (_) { /* 取れない環境では 0 のまま */ }
+    }
+    return { range_requests: req, range_bytes: bytes, get_requests: 0, get_bytes: 0 };
+  };
+  const flushTiming = (outcome, code) => {
+    const m = T.marks;
+    const dur = (a, b) => (m[a] != null && m[b] != null ? Math.max(0, m[b] - m[a]) : undefined);
+    const rec = {
+      corr: T.corr, outcome, at: Date.now(),
+      t_open_ms: dur("open_start", "open_end"),
+      t_pdfjs_ms: dur("pdfjs_start", "pdfjs_end"),
+      t_getdoc_ms: dur("getdoc_start", "getdoc_end"),
+      t_first_render_ms: dur("tap", "first_render"),
+      t_final_density_ms: dur("tap", "final_density"),
+      total_ms: Math.max(0, performance.now() - T.t0),
+      ...collectRanges(),
+      ...(T.server || {}),
+    };
+    if (code) rec.code = code;
+    for (const k of Object.keys(rec)) if (rec[k] === undefined) delete rec[k];
+    recordOpenTiming(rec);
+  };
+  R.flushOpenTiming = flushTiming;
+  // 最終密度（段階的精細化の本描画）が終わった時点で計時を更新する（renderPageCanvas から呼ばれる）
+  R.timingFinalDensity = () => { mark("final_density"); if (T.done) flushTiming("success"); };
+
   // 読み手切替の監視は読込開始時点から（読込中の切替を逃さない。Codex front r2 #8）
   R.onReaderChanged = () => {
     if (R.closed || api.readerId === R.readerId) return;
@@ -580,16 +713,32 @@ export async function openReader(fileId, hooks, opts = {}) {
     // サーバーに触れないため、読み手照合（直下）も読み手はスナップショット側を正とする。
     let open = null;
     let offlineBlob = null;
+    /* ラウンド12 Phase 1: 開封シーケンスの並列化。openBook と pdf.js 読込は独立なので
+       同時に始める（従来は openBook → pdf.js 読込 → getDocument の直列だった）。
+       スナップショット経路（offlineManifest）ではサーバーへ触れない従来仕様を守り、
+       openBook はそちらが失敗した時だけ遅延開始する。 */
+    mark("open_start"); mark("pdfjs_start");
+    const pdfjsPromise = loadPdfjs().then((lib) => { mark("pdfjs_end"); return lib; });
+    pdfjsPromise.catch(() => {}); // 先行開始した失敗は後段の await で改めて扱う
+    let openPromise = null;
+    const startOpen = () => {
+      if (!openPromise) {
+        openPromise = api.openBook(fileId, { corr: T.corr }).then((o) => { mark("open_end"); if (o && o.open_timing) T.server = o.open_timing; return o; });
+        openPromise.catch(() => {}); // 同上（実処理は await 側）
+      }
+      return openPromise;
+    };
+    if (!opts.offlineManifest) startOpen();
     if (opts.offlineManifest) {
       const built = await buildOfflineOpen(opts.offlineManifest).catch(() => null);
       if (built) { open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId; }
     }
     if (!open) {
       try {
-        open = await api.openBook(fileId);
+        open = await startOpen();
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261208003842455-d0b073b7").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261208115422952-c6f66eb1").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -599,13 +748,13 @@ export async function openReader(fileId, hooks, opts = {}) {
     if (R.closed) return R;
     if (!R.offline && api.readerId !== R.readerId) { R.onReaderChanged(); return R; }
     R.contentVersion = open.content_version;
-    setLoad(R, 12, "本を開いています");
+    setLoad(R, 12, "文書を開いています"); // 応答が返った境界（段階1）
     if (R.load) {
       const loadGen = R.load.gen;
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261208003842455-d0b073b7").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261208115422952-c6f66eb1").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -623,7 +772,8 @@ export async function openReader(fileId, hooks, opts = {}) {
     if (prog) { R.revision = prog.revision || 0; R.isFinished = !!prog.is_finished; R.prevPage = prog.prev_page ?? null; }
     R.bookmarks = open.my_bookmarks || [];
 
-    const pdfjsLib = await loadPdfjs();
+    const pdfjsLib = await pdfjsPromise;
+    mark("getdoc_start");
     let task;
     if (offlineBlob) {
       // 端末保存は Blob から直接読む（Range 設定なし＝全件が手元にある）
@@ -641,14 +791,14 @@ export async function openReader(fileId, hooks, opts = {}) {
       });
     }
     if (typeof task === "object" && task) {
-      task.onProgress = ({ loaded, total }) => {
-        if (total > 0) setLoad(R, 12 + 76 * Math.min(1, loaded / total), "本を読み込んでいます");
-        else setLoadUnknown(R);
-      };
+      // onProgress のバイト量は段階表示には使わない（ラウンド12 Phase 1: 嘘%の廃止）。
+      // 進展があった事実だけを停滞判定へ伝える
+      task.onProgress = () => { if (R.load) R.load.lastProgressAt = performance.now(); };
     }
     R.pdfTask = task;
     R.pdf = await task.promise;
-    setLoad(R, 92, "ページを広げています");
+    mark("getdoc_end");
+    setLoad(R, 92, "ページを描いています");
     if (R.closed) { destroyPdfDoc(task, R.pdf); if (R.objectUrl) { URL.revokeObjectURL(R.objectUrl); R.objectUrl = null; } return R; }
 
     // 総ページ数が未登録／版で変わっていたら pdf.js の実測を登録する（オフライン時は送れないので省く）
@@ -681,6 +831,12 @@ export async function openReader(fileId, hooks, opts = {}) {
     buildChrome(R, root, hooks);
     if (R.loadEl) root.appendChild(R.loadEl); // buildChrome の innerHTML で消えた読み込み画面を戻す
     await renderPage(R);
+    mark("first_render");
+    // 最終密度がプレビュー密度と同一（段階的精細化が走らない）場合はここで確定する
+    if (T.marks.final_density == null && !(R.zoomPlan && R.zoomPlan.D > 1.5)) mark("final_density");
+    T.done = true;
+    flushTiming("success");
+    if (T.perfObs) { try { T.perfObs.disconnect(); } catch (_) {} T.perfObs = null; }
     finishLoad(R);
     const readerName = hooks.readerName || "";
     if (R.offline) toast("端末に保存したコピーから開いています");
@@ -698,6 +854,9 @@ export async function openReader(fileId, hooks, opts = {}) {
       code: (err && err.code) || null,
       stage: "open",
     });
+    // ラウンド12 Phase 1: 失敗時も同じ相関 ID で計時を残す（区間のどこで止まったかを見るため）
+    try { R.flushOpenTiming && R.flushOpenTiming("failure", (err && err.code) || null); } catch (_) {}
+    if (T.perfObs) { try { T.perfObs.disconnect(); } catch (_) {} T.perfObs = null; }
     // 409 VERSION_CHANGED: 版が切り替わっていただけなら、最新の本情報を取り直して
     // 1回だけ自動で開き直す（利用者にエラーを見せない）。オフライン開封では版の概念が無いので対象外。
     // 読み位置はサーバー保存済みが正で、開き直し側が通常経路で復元する（この試行ではまだ保存していない）。
@@ -2357,6 +2516,7 @@ async function renderPageCanvas(R, phys, opts = {}) {
         const hiOut = finish(hi);
         if (hiOut.width !== out.width || hiOut.height !== out.height) return;
         out.getContext("2d").drawImage(hiOut, 0, 0);
+        if (R.timingFinalDensity) R.timingFinalDensity(); // ラウンド12 Phase 1: 最終密度完了の計時
         const s = currentSlot(R);
         if (s && s.pages.includes(phys)) renderSlot(R, { keepPan: true });
       } catch (_) { /* 精細化の失敗はプレビューのまま読めるので無視 */ }
@@ -3702,7 +3862,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261208003842455-d0b073b7"), import("./offline-core.js?build=20261208003842455-d0b073b7")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261208115422952-c6f66eb1"), import("./offline-core.js?build=20261208115422952-c6f66eb1")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);

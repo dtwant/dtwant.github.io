@@ -12,9 +12,9 @@
    - シートを閉じたら、進行中の非同期処理は監視を再開しない。
    - context には content_version・直近エラー・表示モード要約も含める。
    - 端末ラベル未設定時は "この端末" を送らない（null）。端末識別は device_id（UUID）。 */
-import { api } from "./api.js?build=20261208003842455-d0b073b7";
-import { openSheet } from "./sheet.js?build=20261208003842455-d0b073b7";
-import { latestOpenFailure } from "./openlog.js?build=20261208003842455-d0b073b7";
+import { api } from "./api.js?build=20261208115422952-c6f66eb1";
+import { openSheet } from "./sheet.js?build=20261208115422952-c6f66eb1";
+import { latestOpenFailure, latestOpenTiming } from "./openlog.js?build=20261208115422952-c6f66eb1";
 
 const APP_VERSION = "phase1-0.2.0";
 const draftKey = () => `bookshelf.consultDraft.${api.readerId || "none"}`;
@@ -182,6 +182,9 @@ export function openConsultSheet(context = {}) {
       content_version: context.contentVersion || null,
       last_error: lastErr && Date.now() - lastErr.at < 10 * 60 * 1000 ? lastErr.code : null,
       open_failure: failRec && Date.now() - failRec.at < 30 * 60 * 1000 ? failRec : null,
+      // ラウンド12 Phase 1: 開封計時（成功含む）の閲覧経路。直近30分以内の最新1件を
+      // 技術情報として自動添付する（記録は相関 ID と数値だけ。openlog.js 参照）
+      open_timing: (() => { const t = latestOpenTiming(); return t && Date.now() - t.at < 30 * 60 * 1000 ? t : null; })(),
       display_mode: `${deviceClass()} / ${document.documentElement.dataset.theme || "dark"}${context.displayMode ? " / " + context.displayMode : ""}`,
       theme: document.documentElement.dataset.theme || "dark",
       device_class: deviceClass(),

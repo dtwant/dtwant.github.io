@@ -289,7 +289,13 @@ class Api {
   getShelf() { return this.request("GET", "/api/shelf"); }
   sync() { return this.request("POST", "/api/sync", {}); }
   getContinueReading() { return this.request("GET", "/api/continue-reading"); }
-  openBook(fileId) { return this.request("POST", `/api/books/${encodeURIComponent(fileId)}/open`, {}, this.readerHeaders()); }
+  /* ラウンド12 Phase 1: 開封計時の相関 ID（X-Open-Corr）を任意で付ける。
+     Worker は同じ ID で計時した区間を応答の open_timing に返す（openlog 参照）。 */
+  openBook(fileId, opts = {}) {
+    const headers = { ...this.readerHeaders() };
+    if (opts && typeof opts.corr === "string" && /^[A-Za-z0-9-]{8,64}$/.test(opts.corr)) headers["X-Open-Corr"] = opts.corr;
+    return this.request("POST", `/api/books/${encodeURIComponent(fileId)}/open`, {}, headers);
+  }
   getBook(fileId) { return this.request("GET", `/api/books/${encodeURIComponent(fileId)}`); }
   putTotalPages(fileId, totalPages, contentVersion) {
     return this.request("PUT", `/api/books/${encodeURIComponent(fileId)}/total-pages`, { total_pages: totalPages, content_version: contentVersion }, this.readerHeaders());

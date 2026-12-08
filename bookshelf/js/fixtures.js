@@ -161,7 +161,13 @@
     if (seg[1] === "books" && seg[3] === "open" && method === "POST") {
       const book = bookById(seg[2]);
       if (!book) return err(404, "NOT_FOUND");
-      return { status: 200, data: openPayload(book) };
+      const data = openPayload(book);
+      // ラウンド12 Phase 1: 相関 ID が来た時だけ、Worker と同じ形の計時（固定の小さい値）を返す
+      const corr = (headers || {})["X-Open-Corr"];
+      if (typeof corr === "string" && /^[A-Za-z0-9-]{8,64}$/.test(corr)) {
+        data.open_timing = { corr, srv_auth_d1_ms: 1, srv_drive_revalidate_ms: 1, srv_cache_hit: 0, srv_version_ms: 0, srv_payload_ms: 1, srv_history_ms: 0, srv_total_ms: 3 };
+      }
+      return { status: 200, data };
     }
     if (seg[1] === "books" && seg.length === 3 && method === "GET") {
       const book = bookById(seg[2]);

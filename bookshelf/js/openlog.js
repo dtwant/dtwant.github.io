@@ -102,6 +102,78 @@ export function listOpenFailures() {
   return load();
 }
 
+/* ================= ラウンド12 Phase 1: 開封計時（成功時も記録する） =================
+   開封ごとの相関 ID と単調時計の区間記録。保存するのは相関 ID・成否・構造化
+   エラーコードと数値だけ（file_id / URL / 例外 message は失敗記録と同じく保存しない）。
+   許可リストの考え方は src/error-log.js と同じで、front は静的配信のため定義を複製する。
+   保持方針: 直近 MAX_TIMING_RECORDS 件だけを localStorage に残し、同一相関 ID は
+   上書き（初回描画→最終密度のように後から区間が増えるため）。古い記録は相談の
+   自動添付（直近30分）でも使わない。閲覧経路: 相談送信時の context.open_timing
+   自動添付（consult.js）と、端末コンソールでの listOpenTimings() 相当
+   （localStorage の bookshelf.openTimings）。 */
+const TIMING_KEY = "bookshelf.openTimings";
+const MAX_TIMING_RECORDS = 20;
+const CORR_RE = /^[A-Za-z0-9-]{8,64}$/;
+/* 保存してよい数値フィールド（クライアント区間＋Worker 区間 srv_*）。これ以外は落とす */
+const TIMING_NUMERIC_FIELDS = [
+  "t_open_ms", "t_pdfjs_ms", "t_getdoc_ms", "t_first_render_ms", "t_final_density_ms",
+  "total_ms", "range_requests", "range_bytes", "get_requests", "get_bytes",
+  "srv_auth_d1_ms", "srv_drive_revalidate_ms", "srv_cache_hit", "srv_version_ms",
+  "srv_payload_ms", "srv_history_ms", "srv_total_ms",
+];
+
+export function newCorrelationId() {
+  try {
+    if (crypto.randomUUID) return crypto.randomUUID();
+  } catch (_) { /* fall through */ }
+  return "corr-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+}
+
+function sanitizeOpenTiming(rec = {}) {
+  if (!rec || typeof rec !== "object" || !CORR_RE.test(String(rec.corr || ""))) return null;
+  const clean = {
+    corr: String(rec.corr),
+    outcome: rec.outcome === "failure" ? "failure" : "success",
+    at: Number.isFinite(rec.at) ? rec.at : Date.now(),
+  };
+  if (clean.outcome === "failure") clean.code = sanitizeOpenFailure(rec).code;
+  for (const k of TIMING_NUMERIC_FIELDS) {
+    const v = rec[k];
+    if (Number.isFinite(v) && v >= 0) clean[k] = Math.round(v);
+  }
+  return clean;
+}
+
+function loadTimings() {
+  try {
+    const v = JSON.parse(localStorage.getItem(TIMING_KEY) || "[]");
+    if (!Array.isArray(v)) return [];
+    return v.map(sanitizeOpenTiming).filter(Boolean).slice(-MAX_TIMING_RECORDS);
+  } catch (_) { return []; }
+}
+
+/* 計時を1件記録する（同一相関 ID は置き換え＝区間の追記に使う）。保存に失敗しても開封は止めない。 */
+export function recordOpenTiming(rec) {
+  const clean = sanitizeOpenTiming(rec || {});
+  if (!clean) return null;
+  try {
+    const list = loadTimings().filter((r) => r.corr !== clean.corr);
+    list.push(clean);
+    while (list.length > MAX_TIMING_RECORDS) list.shift();
+    localStorage.setItem(TIMING_KEY, JSON.stringify(list));
+  } catch (_) { /* 保存できなくても開封フローは止めない */ }
+  return clean;
+}
+
+export function listOpenTimings() {
+  return loadTimings();
+}
+
+export function latestOpenTiming() {
+  const list = loadTimings();
+  return list.length ? list[list.length - 1] : null;
+}
+
 /* 直近の失敗記録。S-5 以降は file_id を保存しないため、fileId 引数は互換のため
    残すだけで絞り込みには使わない（全体の直近を返す）。 */
 export function latestOpenFailure(fileId) {

@@ -4014,3 +4014,32 @@ body.bs-docked .reader { right: clamp(276px, 26vw, 320px); }
 .reader:has(.slot-wrap[data-mode="spread"]) {
   background: var(--bg-canvas);
 }
+
+/* ============================================================
+   ラウンド12 Phase 1: 読み込み画面の是正
+   - 300ms 遅延表示ゲート（.rl-gated は .rl-revealed まで透明・操作不可）
+   - バイト由来 % を廃し、段階ラベル＋低速周回スピナー（indeterminate）へ
+   - 戻るは待機・停滞時も常時有効（従来の longwait での退場を上書きで無効化）
+   色はテーマトークン経由のみ（dark/gray/wood で同じ規則が効く）
+   ============================================================ */
+.reader-loading.rl-gated { opacity: 0; pointer-events: none; }
+.reader-loading.rl-gated.rl-revealed { opacity: 1; pointer-events: auto; }
+.rl-stage-label {
+  font-size: 13px; font-weight: 400; letter-spacing: 0.08em;
+  color: var(--text-1); text-align: center; min-height: 1.5em;
+}
+.rl-spinner {
+  display: block; width: 16px; height: 16px; margin-top: 14px; border-radius: 50%;
+  border: 1.5px solid var(--border-med); border-top-color: var(--accent);
+  animation: rl-spin 2.4s linear infinite; /* 低速周回（indeterminate） */
+}
+@keyframes rl-spin { to { transform: rotate(360deg); } }
+.reader-loading.rl-lit .rl-spinner, .reader-loading.rl-error-state .rl-spinner { display: none; }
+.reader-loading.rl-longwait .rl-back {
+  opacity: 0.9; visibility: visible; pointer-events: auto;
+}
+.rl-wait-actions { gap: 10px; flex-wrap: wrap; }
+.rl-wait-actions [hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .rl-spinner { animation-duration: 4.8s; }
+}
