@@ -15,22 +15,22 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261208115422952-c6f66eb1";
-import * as pages from "./pages.js?build=20261208115422952-c6f66eb1";
-import { openSheet, toast } from "./sheet.js?build=20261208115422952-c6f66eb1";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261208115422952-c6f66eb1";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261208115422952-c6f66eb1";
+import { api, ApiError, apiUrl } from "./api.js?build=20261208124634689-c2fba13d";
+import * as pages from "./pages.js?build=20261208124634689-c2fba13d";
+import { openSheet, toast } from "./sheet.js?build=20261208124634689-c2fba13d";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261208124634689-c2fba13d";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261208124634689-c2fba13d";
 import {
   assembleImagePdf, canvasToBlobChecked, isAbortError, isToBlobNullError,
   isVersionChangedError, throwIfAborted,
-} from "./export-pdf.js?build=20261208115422952-c6f66eb1";
-import { recordOpenFailure, recordOpenTiming, newCorrelationId } from "./openlog.js?build=20261208115422952-c6f66eb1";
+} from "./export-pdf.js?build=20261208124634689-c2fba13d";
+import { recordOpenFailure, recordOpenTiming, newCorrelationId } from "./openlog.js?build=20261208124634689-c2fba13d";
 import {
   ACTUAL_SCALE, MIN_PCT, MAX_PCT, pctOfScale, scaleOfPct, fitScale, maxScaleForPages,
   outputDensity, clampManualScale, clampPan, zoomStorageKey, parseZoomPref,
   serializeZoomPref, effectiveMode as effectiveZoomMode, zoomAfterStep, zoomCacheKey, fracSignature,
   FIT_LABELS, FIT_SHORT,
-} from "./zoom.js?build=20261208115422952-c6f66eb1";
+} from "./zoom.js?build=20261208124634689-c2fba13d";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -47,8 +47,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 export function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208115422952-c6f66eb1").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208115422952-c6f66eb1", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208124634689-c2fba13d").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208124634689-c2fba13d", import.meta.url).href;
       return lib;
     });
   }
@@ -133,7 +133,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261208115422952-c6f66eb1");
+  const offline = await import("./offline.js?build=20261208124634689-c2fba13d");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -183,13 +183,20 @@ async function buildOfflineOpen(meta) {
    毎フレーム変更しない）、blur は弧の bloom と光点だけ、表示進捗は
    時定数 380ms の指数平滑で後戻りしない。状態は世代つきで管理し、
    disposeLoad が rAF・タイマー・表紙の object URL を一括で止める。 */
-/* ラウンド12 Phase 1: 読み込み画面の閾値。
+/* 読み込み画面の閾値。
    LOAD_GATE_MS: ローダー表示の遅延ゲート（速く開けた時のちらつき防止）。
-   WAIT_NOTICE_MS / WAIT_STALL_MS: 心理タイマーとして仮置きした値で、原因の断定には
-   使わない。Phase 1 の実機計時（openlog）が溜まったら実測へ寄せて調整すること。 */
+   WAIT_NOTICE_MS / WAIT_STALL_MS: 「最後の進展からの無進展時間」に対する閾値。
+   開始からの総経過では判定しない（ラウンド12 追記で是正: 総経過の OR 条件が、
+   遅い回線で進展し続ける正常な開封まで「停滞」と誤表示した。2026-12-08 の
+   倫理の教科書の実例を受け、Kaneko 承認で進展ベースのみに変更）。
+   進展の定義は noteLoadProgress のコメント参照。WAIT_STALL_MS=10秒の根拠:
+   進展の合間にあり得る無音は、逐次依存の Range 往復（端末→Worker→Drive。
+   Drive 側だけで1往復 約0.9秒、2026-12-08 診断の実測）が数回続く分で、
+   4G でも数秒に収まる。10秒間バイトも段階も一切動かなければ、実質止まって
+   いるとみなしてよい。実機計時（openlog）が溜まったら実測へ寄せて再調整する。 */
 const LOAD_GATE_MS = 300;
 const WAIT_NOTICE_MS = 3000;
-const WAIT_STALL_MS = 7000;
+const WAIT_STALL_MS = 10000;
 
 function initLoadOverlay(R, root, hooks) {
   const el = root.querySelector("[data-load]");
@@ -210,7 +217,8 @@ function initLoadOverlay(R, root, hooks) {
     target: 4, shown: 0, lastT: performance.now(), t0: performance.now(),
     raf: 0, timers: [], coverUrl: null, finishing: false, unknown: false,
     lastPct: -1, lastArc: -1, lastNodeDeg: -999, orbitR: 0,
-    // ラウンド10: 長時間待ち（Neon 設計）。lastProgressAt は target が上がった時刻。
+    // ラウンド10: 長時間待ち（Neon 設計）。lastProgressAt は最後に進展を観測した時刻
+    // （更新経路は noteLoadProgress に一本化。停滞判定はこの時刻からの無進展だけで決まる）。
     lastProgressAt: performance.now(), waitStage: 0, errorShown: false,
     orbitPeriod: 2600, beaconDeg: 0, waitTimer: 0,
     shimmer: el.querySelector(".rl-shimmer"),
@@ -310,14 +318,15 @@ function initLoadOverlay(R, root, hooks) {
     L.raf = requestAnimationFrame(loop);
   };
   L.raf = requestAnimationFrame(loop);
-  // 待ちの監視（ラウンド12 Phase 1 で閾値を仮置きに変更）: WAIT_NOTICE_MS で待機の
-  // 案内を出し、WAIT_STALL_MS（または同時間の無進展）で「停滞」とみなして再試行を出す。
-  // どちらも心理タイマーの仮置きであり、文言は観測事実の範囲に限る（原因は断定しない）。
+  // 待ちの監視: 無進展が WAIT_NOTICE_MS 続いたら待機の案内を出し、WAIT_STALL_MS
+  // 続いたら「停滞」とみなして再試行を出す。開始からの総経過では判定しない
+  // （進展し続ける開封は、どれだけ長くても停滞ではない）。文言は観測事実の
+  // 範囲に限る（原因は断定しない）。
   L.waitTimer = setInterval(() => {
     if (R.load !== L || R.closed || L.finishing || L.errorShown) return;
-    const now = performance.now();
-    if (L.waitStage === 0 && (now - L.t0 >= WAIT_NOTICE_MS || now - L.lastProgressAt >= WAIT_NOTICE_MS)) enterLongWait(R, hooks, L);
-    else if (L.waitStage === 1 && (now - L.t0 >= WAIT_STALL_MS || now - L.lastProgressAt >= WAIT_STALL_MS)) extendLongWait(L);
+    const idle = performance.now() - L.lastProgressAt;
+    if (L.waitStage === 0 && idle >= WAIT_NOTICE_MS) enterLongWait(R, hooks, L);
+    else if (L.waitStage === 1 && idle >= WAIT_STALL_MS) extendLongWait(L);
   }, 400);
 }
 
@@ -368,6 +377,17 @@ function disposeLoad(R) {
   L.el.remove();
 }
 
+/* 進展の観測（停滞判定の唯一の入力）。次のいずれかが起きたら「進展あり」として
+   lastProgressAt を現在時刻へ進める:
+   - 段階の前進（setStage: openBook 応答の到着、getDocument の解決、描画開始）
+   - pdf.js の読み込みタスクのバイト進展（task.onProgress: Range 応答の受信が続く間）
+   - ファイル要求（Range）の応答完了（Resource Timing の集計コールバックから）
+   これ以外の「時間の経過」だけでは停滞と判定しない。 */
+function noteLoadProgress(R) {
+  const L = R.load;
+  if (L) L.lastProgressAt = performance.now();
+}
+
 /* ラウンド12 Phase 1: 段階表示。進みは観測できる境界だけで決まる:
    0=開封を要求した / 1=応答が返り文書を開いている / 2=文書が開き描画している。
    バイト由来の % は廃止した（pdf.js の onProgress の loaded/total は段階の判定に
@@ -384,7 +404,7 @@ function setStage(R, stage, label) {
   if (!L) return;
   const s = LOAD_STAGES[Math.max(0, Math.min(LOAD_STAGES.length - 1, stage))];
   if (stage > L.stage || (stage === L.stage && label)) {
-    if (stage > L.stage) { L.stage = stage; L.lastProgressAt = performance.now(); }
+    if (stage > L.stage) { L.stage = stage; noteLoadProgress(R); }
     if (L.target < s.target) L.target = s.target;
     if (L.stageLabelEl) L.stageLabelEl.textContent = label || s.label;
   }
@@ -651,6 +671,7 @@ export async function openReader(fileId, hooks, opts = {}) {
           if (!(e.name.includes("/api/file/") || /\/fixtures\/[^/]+\.pdf(\?|$)/.test(e.name))) continue;
           T.rangeReq += 1;
           T.rangeBytes += e.transferSize || e.encodedBodySize || 0;
+          noteLoadProgress(R); // Range 応答の受信も進展（停滞判定の入力）
         }
       });
       T.perfObs.observe({ type: "resource", buffered: true });
@@ -738,7 +759,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await startOpen();
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261208115422952-c6f66eb1").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261208124634689-c2fba13d").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -754,7 +775,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261208115422952-c6f66eb1").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261208124634689-c2fba13d").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -793,7 +814,7 @@ export async function openReader(fileId, hooks, opts = {}) {
     if (typeof task === "object" && task) {
       // onProgress のバイト量は段階表示には使わない（ラウンド12 Phase 1: 嘘%の廃止）。
       // 進展があった事実だけを停滞判定へ伝える
-      task.onProgress = () => { if (R.load) R.load.lastProgressAt = performance.now(); };
+      task.onProgress = () => noteLoadProgress(R);
     }
     R.pdfTask = task;
     R.pdf = await task.promise;
@@ -3862,7 +3883,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261208115422952-c6f66eb1"), import("./offline-core.js?build=20261208115422952-c6f66eb1")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261208124634689-c2fba13d"), import("./offline-core.js?build=20261208124634689-c2fba13d")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
