@@ -201,6 +201,57 @@ textarea:focus-visible,
   flex: 1;
 }
 
+/* 棚の手動再取得ボタン（Kaneko 依頼 2026-12-08）: 同期バッジの左に置く。
+   同期まわりの操作も表示と同じくヘッダーの中だけ（常駐フロートは作らない）。
+   動きは UI Moments（@guanmo_ai の36種）の型を要点だけ取り込む:
+   - 押下: 27 Squash Play 系のスカッシュ（scale 0.9・130ms）で「押した」感触を返す
+   - 取得中: ↻ 自体が連続回転する（31 Eclipse Half / 36 Dot Revolve と同じ
+     「連続ループ＝ローダー」の型。状態が解決したら必ず止める）
+   - 完了: 21 Download Ring の「回転 → チェック」モーフを小さく踏襲し、
+     アイコンが一瞬だけチェックに変わる。結果の言葉は 15 Toast 型
+     （小さなチェック付きピルの控えめな通知）で既存 toast に寄せる */
+.head-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-right: -6px;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  padding: 0;
+  color: var(--text-2);
+  flex: 0 0 auto;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 130ms ease;
+}
+.head-refresh svg {
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transform-origin: 50% 50%;
+}
+.head-refresh:active {
+  transform: scale(0.9);
+  background: var(--bg-elevated);
+  color: var(--text-1);
+}
+.head-refresh:disabled { cursor: default; }
+.head-refresh.is-refreshing svg { animation: rf-spin 0.9s linear infinite; }
+.head-refresh .rf-check { display: none; }
+.head-refresh.is-done { color: var(--status-ok); }
+.head-refresh.is-done .rf-main { display: none; }
+.head-refresh.is-done .rf-check { display: block; }
+@keyframes rf-spin { to { transform: rotate(360deg); } }
+
 /* 同期状態バッジ（ヘッダー内のみ） */
 .sync-badge {
   display: inline-flex;
@@ -2522,8 +2573,27 @@ button.cov { min-height: 0; }
   background: var(--bg-chrome-solid);
   border: 0.5px solid var(--border-med);
   box-shadow: var(--rim-top), var(--shadow-chrome);
+  transition: opacity 0.28s ease, transform 0.28s ease;
 }
 .finish-cta[hidden] { display: none; }
+/* 没入（HUD 非表示）ではバーと一緒に隠す。本文の上に残し続けない（§38-補足／Kaneko FB 2026-12-08）。
+   横画面・iPad のバー常駐モードではフッターと同じく残す */
+.reader.hud-hidden .finish-cta { opacity: 0; pointer-events: none; }
+.reader.bar-resident.hud-hidden .finish-cta { opacity: 1; pointer-events: auto; }
+/* 閉じる時の消え方: 15 Toast 型の静かなフェード＋わずかな沈み */
+.finish-cta.fc-out { opacity: 0; transform: translate(-50%, 6px); pointer-events: none; }
+.finish-cta .fc-close {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  color: var(--text-2);
+  font-size: 17px;
+  line-height: 1;
+}
 .finish-cta .fc-text { font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
 .finish-cta .fc-btn {
   min-height: 38px;

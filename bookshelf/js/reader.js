@@ -15,22 +15,22 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261205173406200-31808980";
-import * as pages from "./pages.js?build=20261205173406200-31808980";
-import { openSheet, toast } from "./sheet.js?build=20261205173406200-31808980";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261205173406200-31808980";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261205173406200-31808980";
+import { api, ApiError, apiUrl } from "./api.js?build=20261208003211892-bfd1a244";
+import * as pages from "./pages.js?build=20261208003211892-bfd1a244";
+import { openSheet, toast } from "./sheet.js?build=20261208003211892-bfd1a244";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261208003211892-bfd1a244";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261208003211892-bfd1a244";
 import {
   assembleImagePdf, canvasToBlobChecked, isAbortError, isToBlobNullError,
   isVersionChangedError, throwIfAborted,
-} from "./export-pdf.js?build=20261205173406200-31808980";
-import { recordOpenFailure } from "./openlog.js?build=20261205173406200-31808980";
+} from "./export-pdf.js?build=20261208003211892-bfd1a244";
+import { recordOpenFailure } from "./openlog.js?build=20261208003211892-bfd1a244";
 import {
   ACTUAL_SCALE, MIN_PCT, MAX_PCT, pctOfScale, scaleOfPct, fitScale, maxScaleForPages,
   outputDensity, clampManualScale, clampPan, zoomStorageKey, parseZoomPref,
   serializeZoomPref, effectiveMode as effectiveZoomMode, zoomAfterStep, zoomCacheKey, fracSignature,
   FIT_LABELS, FIT_SHORT,
-} from "./zoom.js?build=20261205173406200-31808980";
+} from "./zoom.js?build=20261208003211892-bfd1a244";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -47,8 +47,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261205173406200-31808980").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261205173406200-31808980", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208003211892-bfd1a244").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208003211892-bfd1a244", import.meta.url).href;
       return lib;
     });
   }
@@ -121,7 +121,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261205173406200-31808980");
+  const offline = await import("./offline.js?build=20261208003211892-bfd1a244");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -589,7 +589,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await api.openBook(fileId);
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261205173406200-31808980").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261208003211892-bfd1a244").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -605,7 +605,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261205173406200-31808980").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261208003211892-bfd1a244").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -933,6 +933,14 @@ function buildChrome(R, root, hooks) {
   root.querySelector(".finish-cta").addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-finish]");
     if (!btn || btn.disabled) return;
+    if (btn.dataset.finish === "dismiss") {
+      // 閉じたらこのセッションでは再表示しない。消え方は 15 Toast 型の静かなフェード
+      R.finishCtaDismissed = true;
+      const cta = root.querySelector(".finish-cta");
+      cta.classList.add("fc-out");
+      setTimeout(() => updateFinishCta(R, root), 300);
+      return;
+    }
     btn.disabled = true;
     try {
       if (R.isFinished) { await api.unfinish(R.fileId); R.isFinished = false; }
@@ -1832,17 +1840,21 @@ function updateDisplay(R, root) {
   updateFinishCta(R, root);
 }
 
-/* 読了 CTA（案A・§38）: 巻末の Slot にいる時だけ出す。上部バーには常設しない */
+/* 読了 CTA（案A・§38）: 巻末の Slot にいる時だけ出す。上部バーには常設しない。
+   Kaneko FB（2026-12-08）: 最終ページに常駐し続けるのが邪魔。×で閉じたら
+   その本のそのセッションでは再表示しない（再描画・ズーム・回転・ページの行き来でも）。
+   没入（HUD 非表示）中はバーと一緒に隠れる（CSS 側 .reader.hud-hidden .finish-cta）。 */
 function updateFinishCta(R, root) {
   const cta = root.querySelector(".finish-cta");
   if (!cta) return;
   const slot = currentSlot(R);
   const atEnd = !!slot && R.slotIdx >= R.slots.length - 1;
-  if (!atEnd) { cta.hidden = true; cta.innerHTML = ""; return; }
+  if (!atEnd || R.finishCtaDismissed) { cta.hidden = true; cta.innerHTML = ""; cta.classList.remove("fc-out"); return; }
   cta.hidden = false;
-  cta.innerHTML = R.isFinished
+  cta.innerHTML = (R.isFinished
     ? `<span class="fc-text">読了済みです</span><button type="button" class="fc-btn" data-finish="unfinish">読了を取消</button>`
-    : `<span class="fc-text">最後のページです</span><button type="button" class="fc-btn primary" data-finish="finish">読了にする</button>`;
+    : `<span class="fc-text">最後のページです</span><button type="button" class="fc-btn primary" data-finish="finish">読了にする</button>`)
+    + `<button type="button" class="fc-close" data-finish="dismiss" aria-label="閉じる">×</button>`;
 }
 
 function step(R, delta, e) {
@@ -3690,7 +3702,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261205173406200-31808980"), import("./offline-core.js?build=20261205173406200-31808980")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261208003211892-bfd1a244"), import("./offline-core.js?build=20261208003211892-bfd1a244")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
