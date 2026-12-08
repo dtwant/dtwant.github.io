@@ -1,8 +1,11 @@
-/* 書き出し共通モジュール（ラウンド11 B-2 / B-3）。
+/* 書き出し共通モジュール（ラウンド11 B-2 / B-3、2026-12-08 逐次出力化）。
    リーダーの範囲書き出しと本単位の圧縮共有で使う画像 PDF アセンブラをここに一本化する。
+   組み立ては ImagePdfStreamWriter（逐次出力）が正本で、ページを1枚ずつ受けて
+   Blob の部品として積み上げる。全ページの JPEG を Uint8Array で保持する方式は
+   廃止した（経緯は下の B-3 コメント）。assembleImagePdf はその一括ラッパ。
 
    入力契約（全経路共通）: pages = [{ data, pxW, pxH, ptW, ptH }]
-     - data: JPEG のバイト列（Uint8Array）。空・欠落は明示的失敗。
+     - data: JPEG のバイト列（Uint8Array）または JPEG の Blob。空・欠落は明示的失敗。
      - pxW / pxH: 画像のピクセル寸法（XObject の /Width /Height にだけ使う）。
      - ptW / ptH: 原本ページのポイント寸法（回転込みの表示寸法）。
        MediaBox と描画行列はこちらを使う。px と pt を混用しない
@@ -16,22 +19,35 @@
      - キャンセルは AbortController の signal を全段で確認する
        （描画・エンコード・組み立て直前）。中断時は途中成果物を持ち帰らない。 */
 
-/* ---- B-3 安全策（上限） ----
-   圧縮共有は全ページの JPEG をメモリに保持してから組み立てる方式のため、
-   大規模本では保持量そのものがピークメモリを決める。方式変更（逐次出力）の
-   採否は Phase 2 の実測後とし、ここでは保持量に天井を設ける。
-   根拠:
-     - ページ数 250: 監査対象の最大級（195ページ級）を完走できる余裕を持たせつつ、
-       無制限の逐次処理を防ぐ。範囲書き出し側の既存上限（100ページ）とは別に、
-       本単位共有専用の上限として置く。
-     - JPEG 累積 64 MiB: 幅1000px級・品質0.7の JPEG は概ね 0.15〜0.35 MiB/頁で、
-       195頁級でも通常はこの範囲に収まる。一方、保持する JPEG 群と組み立て後の
-       Blob はほぼ同量が二重に存在するため、累積 64 MiB なら二重保持でも
-       約 128 MiB 級に収まり、過去に事故になった 128 MiB 級の上限と同水準で止まる。
+/* ---- B-3 安全策（上限）／2026-12-08 改訂: 逐次出力化と実測に基づく再設定 ----
+   当初（ラウンド11）の方式は全ページの JPEG をメモリに保持してから組み立てる
+   方式で、上限は「保持量 = ピークメモリ」という前提で 250ページ／64 MiB とした。
+   しかし 2026-12-08、Kaneko の実機で四騎士（77.9MB 表示の巻）の圧縮共有が
+   64 MiB 上限に当たって中止され、Noteful へ渡せなかった。実物での切り分け:
+     - 四騎士13巻（195頁・原本81.6MB）をアプリと同一手順（幅1000px／q0.7）で
+       Chrome 実測すると累積 JPEG は 43.8MB で上限未満だった。つまり実機
+       （iOS WebKit）の canvas JPEG エンコーダは同一画素でも Chrome の
+       1.5倍級の大きさになり、Chrome 前提の見積り（0.15〜0.35MiB/頁）では
+       実機の累積量を捉えられていなかった。
+     - 倫理（256頁・原本188MB）は Chrome 実測でも累積 62.5MB と上限際際で、
+       ページ数も旧上限 250 を超えていた（開始前に中止される側）。
+   教訓: 合成フィクスチャ（195頁・出力34.4MB）と Chrome 実測だけでは、
+   実在の本×実機エンコーダの累積量を代表できない。
+
+   改訂後は逐次出力（ImagePdfStreamWriter）で、保持するのは「成果物 Blob の
+   部品」と「処理中の1頁分」だけになり、累積量はピークメモリを決めない。
+   上限の役割はメモリ保護から「暴走・異常値の安全弁」へ変わるため、実測に
+   余裕を持たせて再設定する（範囲書き出し側の既存上限 100ページとは別枠）:
+     - ページ数 1000: 蔵書の最大級は約590頁（微分積分学入門）。倫理の256頁が
+       旧上限で弾かれた反省から、実在最大の約1.7倍を安全弁とする。
+     - JPEG 累積 256 MiB: 実測最大（倫理 62.5MB・Chrome）を iOS エンコーダの
+       割り増し（実績 ≥1.5倍）で見積もっても約125MB級に収まる見込みで、その
+       約2倍を安全弁とする。これは成果物そのものの大きさの上限であり、
+       逐次出力では処理中の保持量はこれに比例しない。
    上限到達時は途中結果を破棄し、呼び出し側が理由と代替導線
-   （そのまま共有／範囲指定）を提示する。 */
-export const COMPRESS_MAX_PAGES = 250;
-export const COMPRESS_MAX_JPEG_BYTES = 64 * 1024 * 1024;
+   （そのまま共有／範囲指定）を提示する（従来どおり）。 */
+export const COMPRESS_MAX_PAGES = 1000;
+export const COMPRESS_MAX_JPEG_BYTES = 256 * 1024 * 1024;
 
 export function makeAbortError() {
   const e = new Error("aborted");
@@ -120,55 +136,104 @@ export function isToBlobNullError(e) {
 
 function num(n) { return String(Math.round(n * 100) / 100); }
 
+function pageDataLength(p) {
+  if (!p) return 0;
+  if (p.data instanceof Blob) return p.data.size;
+  if (p.data instanceof Uint8Array) return p.data.length;
+  return 0;
+}
+
 function validatePage(p, i) {
   const bad = (why) => {
     const e = new Error(`invalid export page ${i + 1}: ${why}`);
     e.code = "EXPORT_INVALID_PAGE";
     throw e;
   };
-  if (!p || !(p.data instanceof Uint8Array) || p.data.length === 0) bad("data (JPEG bytes) is missing or empty");
+  if (!p || (!(p.data instanceof Uint8Array) && !(p.data instanceof Blob)) || pageDataLength(p) === 0) {
+    bad("data (JPEG bytes) is missing or empty");
+  }
   for (const k of ["pxW", "pxH", "ptW", "ptH"]) {
     if (!Number.isFinite(p[k]) || p[k] <= 0) bad(`${k} must be a positive finite number`);
   }
 }
 
-/* JPEG 群を画像 XObject として埋め込む最小 PDF アセンブラ（共通版）。
+/* JPEG を画像 XObject として埋め込む最小 PDF アセンブラ（逐次出力版）。
+   ページを1枚ずつ addPage で受け、その場で Blob の部品として積み上げるため、
+   呼び出し側は全ページの JPEG を保持し続ける必要がない。JPEG が Blob の場合は
+   部品としてそのまま参照し、バイト列への複製（arrayBuffer 化）もしない。
+   /Pages オブジェクト（2番）は全ページの Kids を要するため finish 時に書く
+   （PDF ではオブジェクトの出現順は任意で、xref が正しければよい）。
    MediaBox は pt 寸法、/Length はバイト数で数え、バイナリマーカー付きヘッダを使う
    （旧 app 側の作法に統一。旧 reader 側はマーカー無し・MediaBox=px だった）。 */
+export class ImagePdfStreamWriter {
+  constructor() {
+    this._enc = new TextEncoder();
+    this._parts = [];
+    this._offsets = new Map();
+    this._length = 0;
+    this._count = 0;
+    this._finished = false;
+    this._pushBin(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a])); // "%PDF-1.4\n%" + binary marker
+    this._obj(1, () => this._pushStr("<< /Type /Catalog /Pages 2 0 R >>"));
+  }
+
+  get pageCount() { return this._count; }
+
+  _pushStr(s) { const b = this._enc.encode(s); this._parts.push(b); this._length += b.length; }
+  _pushBin(u8) { this._parts.push(u8); this._length += u8.length; }
+  _obj(id, body) { this._offsets.set(id, this._length); this._pushStr(`${id} 0 obj\n`); body(); this._pushStr("\nendobj\n"); }
+
+  addPage(p) {
+    if (this._finished) {
+      const e = new Error("writer already finished");
+      e.code = "EXPORT_INVALID_PAGE";
+      throw e;
+    }
+    validatePage(p, this._count);
+    const i = this._count;
+    const pageObj = 3 + i * 3, contentObj = 4 + i * 3, imageObj = 5 + i * 3;
+    this._obj(pageObj, () => this._pushStr(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${num(p.ptW)} ${num(p.ptH)}] /Resources << /XObject << /Im0 ${imageObj} 0 R >> >> /Contents ${contentObj} 0 R >>`));
+    const content = `q ${num(p.ptW)} 0 0 ${num(p.ptH)} 0 0 cm /Im0 Do Q\n`;
+    this._obj(contentObj, () => { this._pushStr(`<< /Length ${this._enc.encode(content).length} >>\nstream\n`); this._pushStr(content); this._pushStr("endstream"); });
+    this._obj(imageObj, () => {
+      this._pushStr(`<< /Type /XObject /Subtype /Image /Width ${Math.round(p.pxW)} /Height ${Math.round(p.pxH)} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${pageDataLength(p)} >>\nstream\n`);
+      if (p.data instanceof Blob) { this._parts.push(p.data); this._length += p.data.size; }
+      else this._pushBin(p.data);
+      this._pushStr("\nendstream");
+    });
+    this._count++;
+  }
+
+  finish() {
+    if (this._finished || this._count === 0) {
+      const e = new Error(this._finished ? "writer already finished" : "no pages to assemble");
+      e.code = "EXPORT_INVALID_PAGE";
+      throw e;
+    }
+    this._finished = true;
+    const total = this._count;
+    const pageObj = (i) => 3 + i * 3;
+    this._obj(2, () => this._pushStr(`<< /Type /Pages /Kids [${Array.from({ length: total }, (_, i) => `${pageObj(i)} 0 R`).join(" ")}] /Count ${total} >>`));
+    const xrefAt = this._length;
+    const count = 3 + total * 3; // 0番 + 全オブジェクト
+    let xref = `xref\n0 ${count}\n0000000000 65535 f \n`;
+    for (let id = 1; id < count; id++) xref += `${String(this._offsets.get(id)).padStart(10, "0")} 00000 n \n`;
+    this._pushStr(xref);
+    this._pushStr(`trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF`);
+    const blob = new Blob(this._parts, { type: "application/pdf" });
+    this._parts = [];
+    return blob;
+  }
+}
+
+/* 一括版（範囲書き出し等の小規模経路用）。実体は逐次出力ライタ。 */
 export function assembleImagePdf(pages) {
   if (!Array.isArray(pages) || pages.length === 0) {
     const e = new Error("no pages to assemble");
     e.code = "EXPORT_INVALID_PAGE";
     throw e;
   }
-  pages.forEach(validatePage);
-  const enc = new TextEncoder();
-  const parts = [];
-  const offsets = new Map();
-  let length = 0;
-  const pushStr = (s) => { const b = enc.encode(s); parts.push(b); length += b.length; };
-  const pushBin = (u8) => { parts.push(u8); length += u8.length; };
-  pushBin(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a])); // "%PDF-1.4\n%" + binary marker
-  const total = pages.length;
-  const pageObj = (i) => 3 + i * 3, contentObj = (i) => 4 + i * 3, imageObj = (i) => 5 + i * 3;
-  const obj = (id, body) => { offsets.set(id, length); pushStr(`${id} 0 obj\n`); body(); pushStr("\nendobj\n"); };
-  obj(1, () => pushStr("<< /Type /Catalog /Pages 2 0 R >>"));
-  obj(2, () => pushStr(`<< /Type /Pages /Kids [${pages.map((_, i) => `${pageObj(i)} 0 R`).join(" ")}] /Count ${total} >>`));
-  pages.forEach((p, i) => {
-    obj(pageObj(i), () => pushStr(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${num(p.ptW)} ${num(p.ptH)}] /Resources << /XObject << /Im0 ${imageObj(i)} 0 R >> >> /Contents ${contentObj(i)} 0 R >>`));
-    const content = `q ${num(p.ptW)} 0 0 ${num(p.ptH)} 0 0 cm /Im0 Do Q\n`;
-    obj(contentObj(i), () => { pushStr(`<< /Length ${enc.encode(content).length} >>\nstream\n`); pushStr(content); pushStr("endstream"); });
-    obj(imageObj(i), () => {
-      pushStr(`<< /Type /XObject /Subtype /Image /Width ${Math.round(p.pxW)} /Height ${Math.round(p.pxH)} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.data.length} >>\nstream\n`);
-      pushBin(p.data);
-      pushStr("\nendstream");
-    });
-  });
-  const xrefAt = length;
-  const count = 3 + total * 3; // 0番 + 全オブジェクト
-  let xref = `xref\n0 ${count}\n0000000000 65535 f \n`;
-  for (let id = 1; id < count; id++) xref += `${String(offsets.get(id)).padStart(10, "0")} 00000 n \n`;
-  pushStr(xref);
-  pushStr(`trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF`);
-  return new Blob(parts, { type: "application/pdf" });
+  const writer = new ImagePdfStreamWriter();
+  pages.forEach((p) => writer.addPage(p));
+  return writer.finish();
 }

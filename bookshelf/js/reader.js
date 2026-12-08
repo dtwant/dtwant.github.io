@@ -15,22 +15,22 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261208124634689-c2fba13d";
-import * as pages from "./pages.js?build=20261208124634689-c2fba13d";
-import { openSheet, toast } from "./sheet.js?build=20261208124634689-c2fba13d";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261208124634689-c2fba13d";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261208124634689-c2fba13d";
+import { api, ApiError, apiUrl } from "./api.js?build=20261208143030793-054662c3";
+import * as pages from "./pages.js?build=20261208143030793-054662c3";
+import { openSheet, toast } from "./sheet.js?build=20261208143030793-054662c3";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261208143030793-054662c3";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261208143030793-054662c3";
 import {
   assembleImagePdf, canvasToBlobChecked, isAbortError, isToBlobNullError,
   isVersionChangedError, throwIfAborted,
-} from "./export-pdf.js?build=20261208124634689-c2fba13d";
-import { recordOpenFailure, recordOpenTiming, newCorrelationId } from "./openlog.js?build=20261208124634689-c2fba13d";
+} from "./export-pdf.js?build=20261208143030793-054662c3";
+import { recordOpenFailure, recordOpenTiming, newCorrelationId } from "./openlog.js?build=20261208143030793-054662c3";
 import {
   ACTUAL_SCALE, MIN_PCT, MAX_PCT, pctOfScale, scaleOfPct, fitScale, maxScaleForPages,
   outputDensity, clampManualScale, clampPan, zoomStorageKey, parseZoomPref,
   serializeZoomPref, effectiveMode as effectiveZoomMode, zoomAfterStep, zoomCacheKey, fracSignature,
   FIT_LABELS, FIT_SHORT,
-} from "./zoom.js?build=20261208124634689-c2fba13d";
+} from "./zoom.js?build=20261208143030793-054662c3";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -47,8 +47,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 export function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208124634689-c2fba13d").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208124634689-c2fba13d", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208143030793-054662c3").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208143030793-054662c3", import.meta.url).href;
       return lib;
     });
   }
@@ -133,7 +133,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261208124634689-c2fba13d");
+  const offline = await import("./offline.js?build=20261208143030793-054662c3");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -759,7 +759,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await startOpen();
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261208124634689-c2fba13d").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261208143030793-054662c3").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -775,7 +775,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261208124634689-c2fba13d").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261208143030793-054662c3").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -3883,7 +3883,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261208124634689-c2fba13d"), import("./offline-core.js?build=20261208124634689-c2fba13d")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261208143030793-054662c3"), import("./offline-core.js?build=20261208143030793-054662c3")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
