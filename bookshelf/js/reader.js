@@ -17,24 +17,24 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261208155448031-f9c16ce4";
-import * as pages from "./pages.js?build=20261208155448031-f9c16ce4";
-import { openSheet, toast } from "./sheet.js?build=20261208155448031-f9c16ce4";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261208155448031-f9c16ce4";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261208155448031-f9c16ce4";
+import { api, ApiError, apiUrl } from "./api.js?build=20261208163856164-b4a17afe";
+import * as pages from "./pages.js?build=20261208163856164-b4a17afe";
+import { openSheet, toast } from "./sheet.js?build=20261208163856164-b4a17afe";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261208163856164-b4a17afe";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261208163856164-b4a17afe";
 import {
   assembleImagePdf, canvasToBlobChecked, isAbortError, isToBlobNullError,
   isVersionChangedError, throwIfAborted,
-} from "./export-pdf.js?build=20261208155448031-f9c16ce4";
-import { recordOpenFailure, recordOpenTiming, newCorrelationId } from "./openlog.js?build=20261208155448031-f9c16ce4";
-import { startRangeDocument } from "./range-doc.js?build=20261208155448031-f9c16ce4";
-import { takeWarm, discardWarmEntry } from "./warm.js?build=20261208155448031-f9c16ce4";
+} from "./export-pdf.js?build=20261208163856164-b4a17afe";
+import { recordOpenFailure, recordOpenTiming, newCorrelationId } from "./openlog.js?build=20261208163856164-b4a17afe";
+import { startRangeDocument } from "./range-doc.js?build=20261208163856164-b4a17afe";
+import { takeWarm, discardWarmEntry } from "./warm.js?build=20261208163856164-b4a17afe";
 import {
   ACTUAL_SCALE, MIN_PCT, MAX_PCT, pctOfScale, scaleOfPct, fitScale, maxScaleForPages,
   outputDensity, clampManualScale, clampPan, zoomStorageKey, parseZoomPref,
   serializeZoomPref, effectiveMode as effectiveZoomMode, zoomAfterStep, zoomCacheKey, fracSignature,
   FIT_LABELS, FIT_SHORT,
-} from "./zoom.js?build=20261208155448031-f9c16ce4";
+} from "./zoom.js?build=20261208163856164-b4a17afe";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -51,8 +51,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 export function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208155448031-f9c16ce4").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208155448031-f9c16ce4", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208163856164-b4a17afe").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208163856164-b4a17afe", import.meta.url).href;
       return lib;
     });
   }
@@ -137,7 +137,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261208155448031-f9c16ce4");
+  const offline = await import("./offline.js?build=20261208163856164-b4a17afe");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -794,7 +794,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await startOpen();
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261208155448031-f9c16ce4").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261208163856164-b4a17afe").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -810,7 +810,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261208155448031-f9c16ce4").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261208163856164-b4a17afe").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -1253,9 +1253,14 @@ function buildChrome(R, root, hooks) {
     const phys = physAtSliderIndex(R, Number(input.value));
     if (phys != null && phys !== R.current) goTo(R, phys, { explicit: true });
   });
-  // 元の値に戻して離すと change が発火しないブラウザでも吹き出しを消す
-  input.addEventListener("pointerup", hideScrubFloats);
-  input.addEventListener("blur", hideScrubFloats);
+  // スクラブの終了は全経路で共通化する: 吹き出しを消し、自動非表示タイマーを再開する。
+  // 元の値に戻して離すと change が発火せず、pointerup/blur だけではタイマーが
+  // 再開されないままバーが出続ける不具合があった（2026-12-09 修正）。
+  // iOS で割り込み時に飛ぶ pointercancel でも同じ終了処理を行う。
+  const endScrub = () => { hideScrubFloats(); pokeHud(R, root); };
+  input.addEventListener("pointerup", endScrub);
+  input.addEventListener("pointercancel", endScrub);
+  input.addEventListener("blur", endScrub);
 
   renderTicks(R, root);
   updateDisplay(R, root);
@@ -1911,14 +1916,20 @@ function saveZoomPref(R) {
   try { localStorage.setItem(zoomStorageKey(R.fileId), serializeZoomPref(R.zoom)); } catch (_) {}
 }
 
-/* バーの向き別配置: 横（600px以上）は1段ツインカプセル＋下部バー常駐、
+/* バーの向き別配置: 横（600px以上）は1段ツインカプセル、
    縦は上段（ページ位置＋ズーム）／下段（グリッド＋スライダー＋Aa）の2段ドック。
-   要素の実物をカプセル間で移動させる（リスナーは要素と一緒に移る） */
+   要素の実物をカプセル間で移動させる（リスナーは要素と一緒に移る）。
+   bar-resident（hud-hidden でも下部バーを残し、描画領域もバーの内側に空ける）は
+   「表示したまま」（自動非表示オフ）のときだけ付ける。自動で隠す設定では
+   向き・見開き・端末を問わず上下バーとも隠す（2026-12-09 Kaneko 指摘
+   「横画面で下のバーが消えない・見開きがもったいない」を受けて方針変更。
+   旧仕様は横画面・iPad で下部バーを常駐させていた）。3AI推敲の統合判断は
+   round12/hud-integration.md。 */
 function layoutFootBar(R, root) {
   const wide = window.matchMedia("(min-width: 600px)").matches;
   root.classList.toggle("foot-wide", wide);
   root.classList.toggle("foot-narrow", !wide);
-  root.classList.toggle("bar-resident", wide);
+  root.classList.toggle("bar-resident", wide && !hudAutoHideEnabled());
   const nav = root.querySelector(".foot-nav");
   const zoomC = root.querySelector(".foot-zoom");
   const toprow = root.querySelector(".foot-toprow");
@@ -3954,7 +3965,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261208155448031-f9c16ce4"), import("./offline-core.js?build=20261208155448031-f9c16ce4")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261208163856164-b4a17afe"), import("./offline-core.js?build=20261208163856164-b4a17afe")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
@@ -4236,6 +4247,7 @@ function openReaderSheet(R, initialTab = "toc", kind = "nav") {
     try { localStorage.setItem("bookshelf.hudAutoHide", b.dataset.hud === "auto" ? "on" : "off"); } catch (_) {}
     if (b.dataset.hud === "auto") pokeHud(R, root);
     else { if (R.hudTimer) { clearTimeout(R.hudTimer); R.hudTimer = null; } root.classList.remove("hud-hidden"); }
+    layoutFootBar(R, root); // bar-resident は自動非表示の設定に連動するため即時再評価する
     R.pageCache.clear(); // フィット前提（ステージ寸法）が変わるため描き直す
     renderSlot(R);
   }));
