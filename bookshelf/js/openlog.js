@@ -118,6 +118,14 @@ const CORR_RE = /^[A-Za-z0-9-]{8,64}$/;
 const TIMING_NUMERIC_FIELDS = [
   "t_open_ms", "t_pdfjs_ms", "t_getdoc_ms", "t_first_render_ms", "t_final_density_ms",
   "total_ms", "range_requests", "range_bytes", "get_requests", "get_bytes",
+  // ラウンド12 Phase 3 (B+C): 専用 Range トランスポート自身の計数（range_* は
+  // Resource Timing 由来の旧計数。ワーカー内 fetch が取れない環境では 0 になる）と、
+  // 温め採用の有無（warm_hit: 0/1）
+  "range_doc_requests", "range_doc_bytes", "warm_hit",
+  // 初回描画完了時点のトランスポート計数スナップショットと、ファイル応答の
+  // Server-Timing 要約（サーバー内訳の合計 ms とキャッシュヒット数）
+  "range_doc_first_requests", "range_doc_first_bytes",
+  "srv_file_timing_ms", "srv_file_cache_hits",
   "srv_auth_d1_ms", "srv_drive_revalidate_ms", "srv_cache_hit", "srv_version_ms",
   "srv_payload_ms", "srv_history_ms", "srv_total_ms",
 ];

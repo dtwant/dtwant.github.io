@@ -839,6 +839,17 @@ main {
   z-index: 1;
   filter: saturate(0.88) brightness(0.94) contrast(1.02);
 }
+/* 非同期に届いた実表紙の定着（ラウンド12）: デコード完了後に 150ms の
+   不透明度フェードだけをかける（移動・拡縮なし）。IDB 即時表示の表紙には
+   .fade を付けない。視差効果を減らす設定では遷移自体を無効化する */
+.cov .cov-img.fade {
+  opacity: 0;
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.cov .cov-img.fade.on { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .cov .cov-img.fade { transition: none; }
+}
 
 /* クロス装丁のタイポ（UI ルール準拠でサンセリフ） */
 .cov .k-top {

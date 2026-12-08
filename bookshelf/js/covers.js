@@ -23,7 +23,7 @@
      回復しない」事故（実機で第七王子01〜03 が装丁のまま固まった件）への対策。
    - 生成したページの実アスペクト比でセルの aspect-ratio を DESIGN の
      クリップ範囲（縦長 0.60〜0.85、横長は 1.33 まで）に丸めて更新する。 */
-import { api } from "./api.js?build=20261208143030793-054662c3";
+import { api } from "./api.js?build=20261208155448031-f9c16ce4";
 
 const DB_NAME = "bookshelf-covers";
 const STORE = "covers";
@@ -34,8 +34,8 @@ const COVER_WIDTH = 400; // §8: 解像度は幅400px級に制限する
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208143030793-054662c3").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208143030793-054662c3", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208155448031-f9c16ce4").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208155448031-f9c16ce4", import.meta.url).href;
       return lib;
     });
   }
@@ -253,7 +253,7 @@ async function loadCover(book) {
         if (hit && hit.blob) {
           // last_used を更新する（LRU の鮮度。失敗しても表示は続ける）
           idbPut({ ...hit, last_used: Date.now() }).catch(() => {});
-          return { blob: hit.blob, aspect: hit.aspect || null };
+          return { blob: hit.blob, aspect: hit.aspect || null, instant: true };
         }
       } catch (_) { /* キャッシュが使えなければ次へ */ }
     }
@@ -268,7 +268,7 @@ async function loadCover(book) {
             .catch(() => {})
             .finally(() => revalidating.delete(key));
         }
-        return { blob: stale.blob, aspect: stale.aspect || null };
+        return { blob: stale.blob, aspect: stale.aspect || null, instant: true };
       }
     } catch (_) { /* 救済が使えなければ通常取得へ */ }
     // 2) サーバー表紙 → 3) 生成
@@ -332,7 +332,19 @@ async function applyCover(covEl, book, attempt = 0) {
       idbDeleteFileVersions(book.file_id).catch(() => {});
       scheduleCoverRetry(covEl, book, attempt);
     };
+    /* 到着の見せ方（ラウンド12、Neon のデザイン推敲を統合）:
+       IDB から即時に出た表紙はアニメーションなし（開いた瞬間に並んでいる感覚）。
+       非同期に届いた表紙だけ、デコード完了後に 150ms の不透明度フェードで
+       定着させる（バラバラに届く表紙のパツ切りが周辺視野で点滅して見えるのを
+       防ぐ）。視差効果を減らす設定では即時表示にする。 */
+    const reduceMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const useFade = !made.instant && !reduceMotion && typeof img.decode === "function";
+    img.classList.toggle("fade", useFade);
+    img.classList.remove("on");
     img.src = url;
+    if (useFade) {
+      img.decode().then(() => img.classList.add("on"), () => img.classList.add("on"));
+    }
   } catch (_) {
     // 圏外・版不一致・生成失敗はすべて静かに装丁カバーのままにする（再試行はする）
     scheduleCoverRetry(covEl, book, attempt);

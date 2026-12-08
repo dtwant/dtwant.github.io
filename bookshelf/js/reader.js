@@ -1,6 +1,8 @@
 /* リーダー — pdf.js 単ページ表示。
    Phase 0 の結論: 既定設定では全件取得になるため、Range 専用設定
-   （disableStream / disableAutoFetch / rangeChunkSize 64KB）を明示する。
+   （disableStream / disableAutoFetch）を明示する。開封の文書取得は専用 Range
+   トランスポート（range-doc.js、rangeChunkSize 256K＝round12 A/B 実測の
+   バランス点）が担い、再読み込み（reloadPdf）の URL 経路も 256K に揃える。
    位置は物理ページで保存し、論理ページ・ラベル・進捗率は pages.js で導出する。
    競合（409 REVISION_CONFLICT）時は現在位置を自動で動かさず、ピルで利用者が選ぶ。
 
@@ -15,22 +17,24 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261208143030793-054662c3";
-import * as pages from "./pages.js?build=20261208143030793-054662c3";
-import { openSheet, toast } from "./sheet.js?build=20261208143030793-054662c3";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261208143030793-054662c3";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261208143030793-054662c3";
+import { api, ApiError, apiUrl } from "./api.js?build=20261208155448031-f9c16ce4";
+import * as pages from "./pages.js?build=20261208155448031-f9c16ce4";
+import { openSheet, toast } from "./sheet.js?build=20261208155448031-f9c16ce4";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261208155448031-f9c16ce4";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261208155448031-f9c16ce4";
 import {
   assembleImagePdf, canvasToBlobChecked, isAbortError, isToBlobNullError,
   isVersionChangedError, throwIfAborted,
-} from "./export-pdf.js?build=20261208143030793-054662c3";
-import { recordOpenFailure, recordOpenTiming, newCorrelationId } from "./openlog.js?build=20261208143030793-054662c3";
+} from "./export-pdf.js?build=20261208155448031-f9c16ce4";
+import { recordOpenFailure, recordOpenTiming, newCorrelationId } from "./openlog.js?build=20261208155448031-f9c16ce4";
+import { startRangeDocument } from "./range-doc.js?build=20261208155448031-f9c16ce4";
+import { takeWarm, discardWarmEntry } from "./warm.js?build=20261208155448031-f9c16ce4";
 import {
   ACTUAL_SCALE, MIN_PCT, MAX_PCT, pctOfScale, scaleOfPct, fitScale, maxScaleForPages,
   outputDensity, clampManualScale, clampPan, zoomStorageKey, parseZoomPref,
   serializeZoomPref, effectiveMode as effectiveZoomMode, zoomAfterStep, zoomCacheKey, fracSignature,
   FIT_LABELS, FIT_SHORT,
-} from "./zoom.js?build=20261208143030793-054662c3";
+} from "./zoom.js?build=20261208155448031-f9c16ce4";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -47,8 +51,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 export function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208143030793-054662c3").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208143030793-054662c3", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208155448031-f9c16ce4").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208155448031-f9c16ce4", import.meta.url).href;
       return lib;
     });
   }
@@ -133,7 +137,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261208143030793-054662c3");
+  const offline = await import("./offline.js?build=20261208155448031-f9c16ce4");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -481,6 +485,7 @@ function freezeLoad(R) {
    （読み位置はサーバー保存済み／未保存分は開き直し側が通常経路で扱う） */
 function teardownAttempt(R) {
   R.closed = true;
+  if (R.warmStash) { discardWarmEntry(R.warmStash); R.warmStash = null; } // 引き取った温めの残り
   disposeLoad(R);
   if (R.gestCleanup) { try { R.gestCleanup(); } catch (_) {} R.gestCleanup = null; }
   if (R.zoomPillTimer) { clearTimeout(R.zoomPillTimer); R.zoomPillTimer = null; }
@@ -649,13 +654,20 @@ export async function openReader(fileId, hooks, opts = {}) {
   };
 
   R.openOpts = opts;
+  /* ラウンド12 Phase 3（B+C）: 棚の温めはリーダーを開くこの時点で引き取る
+     （対象の本なら所有権移転、対象外の温めは takeWarm が破棄する）。
+     採用可否は openBook の版が確定してから getdoc 側で決める（B-1）。
+     オフライン開封では温めは使わないため、その場で破棄する。 */
+  R.warmStash = takeWarm(fileId);
+  if (opts.offlineManifest && R.warmStash) { discardWarmEntry(R.warmStash); R.warmStash = null; }
+  let earlyDocPromise = null; // タップ時先行開始（getdoc 側で採用判定、catch 側で後片付け）
   /* ラウンド12 Phase 1: 開封計時。相関 ID を付け、単調時計（performance.now）で
      区間を記録して openlog に成功時も載せる。Range/GET の件数と受信量は
      Resource Timing から /api/file/ とフィクスチャ PDF への要求だけを集計する
      （取れない環境では 0 のまま＝未計測として扱う）。 */
   const T = {
     corr: newCorrelationId(), t0: performance.now(), marks: {}, server: null, done: false,
-    perfObs: null,
+    perfObs: null, warmHit: 0, docSnapshot: null, firstSnapshot: null,
   };
   R.openTiming = T;
   const mark = (name) => { if (T.marks[name] == null) T.marks[name] = performance.now(); };
@@ -704,6 +716,15 @@ export async function openReader(fileId, hooks, opts = {}) {
       t_final_density_ms: dur("tap", "final_density"),
       total_ms: Math.max(0, performance.now() - T.t0),
       ...collectRanges(),
+      // 専用 Range トランスポート自身の計数（B+C）: getDocument 解決時点の
+      // スナップショットを優先し、失敗時はその時点の現在値を取る
+      ...(T.docSnapshot || (R.docCounters ? R.docCounters() : {})),
+      // 初回描画完了時点のスナップショット（描画フェーズの往復を見るため）
+      ...(T.firstSnapshot ? {
+        range_doc_first_requests: T.firstSnapshot.range_doc_requests,
+        range_doc_first_bytes: T.firstSnapshot.range_doc_bytes,
+      } : {}),
+      warm_hit: T.warmHit || 0,
       ...(T.server || {}),
     };
     if (code) rec.code = code;
@@ -749,6 +770,20 @@ export async function openReader(fileId, hooks, opts = {}) {
       }
       return openPromise;
     };
+    /* ラウンド12 Phase 3 項目7: 先行開始。棚データの版（opts.expectedVersion）が
+       判明していて温めが無い場合だけ、openBook の応答を待たずに文書取得を始める。
+       描画の公開は openBook の版一致が確定した後だけ（B-1）。不一致なら破棄して
+       通常経路で開き直す。先行開始の失敗は握りつぶさず通常経路で再現させる。 */
+    if (!opts.offlineManifest && !R.warmStash && typeof opts.expectedVersion === "string" && opts.expectedVersion) {
+      const expectedVersion = opts.expectedVersion;
+      earlyDocPromise = (async () => {
+        const lib = await pdfjsPromise;
+        const src = api.fileSource(fileId, expectedVersion);
+        const handle = await startRangeDocument(lib, src, { onProgress: () => noteLoadProgress(R) });
+        return { handle, contentVersion: expectedVersion };
+      })();
+      earlyDocPromise.catch(() => {}); // 実処理は getdoc 側の await で扱う
+    }
     if (!opts.offlineManifest) startOpen();
     if (opts.offlineManifest) {
       const built = await buildOfflineOpen(opts.offlineManifest).catch(() => null);
@@ -759,7 +794,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await startOpen();
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261208143030793-054662c3").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261208155448031-f9c16ce4").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -775,7 +810,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261208143030793-054662c3").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261208155448031-f9c16ce4").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -796,20 +831,47 @@ export async function openReader(fileId, hooks, opts = {}) {
     const pdfjsLib = await pdfjsPromise;
     mark("getdoc_start");
     let task;
+    let docPromise;
     if (offlineBlob) {
       // 端末保存は Blob から直接読む（Range 設定なし＝全件が手元にある）
       R.objectUrl = URL.createObjectURL(offlineBlob);
       task = pdfjsLib.getDocument({ url: R.objectUrl, ...pdfjsFontParams() });
+      docPromise = task.promise;
     } else {
-      const src = api.fileSource(fileId, R.contentVersion);
-      task = pdfjsLib.getDocument({
-        url: src.url,
-        httpHeaders: src.httpHeaders,
-        disableStream: true,      // Range 専用（Phase 0 結論）
-        disableAutoFetch: true,   // Range 専用（Phase 0 結論）
-        rangeChunkSize: 65536,
-        ...pdfjsFontParams(),
-      });
+      /* ライブ経路は専用 Range トランスポートで取得する（range-doc.js。取得の
+         計数はトランスポート自身が行う）。先行分（温め／タップ時先行開始）の
+         採用は、openBook の版（R.contentVersion）と完全一致した場合だけ（B-1）。
+         不一致なら破棄して現在の版で開き直す。 */
+      let handle = null;
+      if (R.warmStash) {
+        const stash = R.warmStash;
+        R.warmStash = null;
+        if (stash.contentVersion === R.contentVersion) {
+          try {
+            const w = await stash.ready;
+            handle = w.handle;
+            T.warmHit = 1;
+          } catch (_) { /* 温めが失敗していたら通常経路へ */ }
+        } else {
+          discardWarmEntry(stash);
+        }
+      }
+      if (!handle && earlyDocPromise) {
+        try {
+          const early = await earlyDocPromise;
+          if (early && early.contentVersion === R.contentVersion) handle = early.handle;
+          else if (early) early.handle.destroy();
+        } catch (_) { /* 先行開始の失敗は通常経路で開き直す（409 等はそちらで表面化する） */ }
+        earlyDocPromise = null;
+      }
+      if (!handle) {
+        const src = api.fileSource(fileId, R.contentVersion);
+        handle = await startRangeDocument(pdfjsLib, src, { onProgress: () => noteLoadProgress(R) });
+      }
+      R.rangeDoc = handle;
+      R.docCounters = () => handle.snapshot();
+      task = handle.task;
+      docPromise = handle.promise;
     }
     if (typeof task === "object" && task) {
       // onProgress のバイト量は段階表示には使わない（ラウンド12 Phase 1: 嘘%の廃止）。
@@ -817,8 +879,9 @@ export async function openReader(fileId, hooks, opts = {}) {
       task.onProgress = () => noteLoadProgress(R);
     }
     R.pdfTask = task;
-    R.pdf = await task.promise;
+    R.pdf = await docPromise;
     mark("getdoc_end");
+    if (R.docCounters) T.docSnapshot = R.docCounters(); // getDocument 解決時点のスナップショット
     setLoad(R, 92, "ページを描いています");
     if (R.closed) { destroyPdfDoc(task, R.pdf); if (R.objectUrl) { URL.revokeObjectURL(R.objectUrl); R.objectUrl = null; } return R; }
 
@@ -853,6 +916,7 @@ export async function openReader(fileId, hooks, opts = {}) {
     if (R.loadEl) root.appendChild(R.loadEl); // buildChrome の innerHTML で消えた読み込み画面を戻す
     await renderPage(R);
     mark("first_render");
+    if (R.docCounters) T.firstSnapshot = R.docCounters(); // 初回描画完了時点の計数
     // 最終密度がプレビュー密度と同一（段階的精細化が走らない）場合はここで確定する
     if (T.marks.final_density == null && !(R.zoomPlan && R.zoomPlan.D > 1.5)) mark("final_density");
     T.done = true;
@@ -865,6 +929,13 @@ export async function openReader(fileId, hooks, opts = {}) {
     // 履歴エントリは app.js の nav 層が開封時に積んでいる（#7。一元化のためここでは触らない）
   } catch (err) {
     R.lastError = err;
+    // 先行分（温めの引き取り・タップ時先行開始）が残っていたら破棄する
+    if (R.warmStash) { discardWarmEntry(R.warmStash); R.warmStash = null; }
+    if (earlyDocPromise) {
+      const p = earlyDocPromise;
+      earlyDocPromise = null;
+      p.then((e) => { if (e) e.handle.destroy(); }).catch(() => {});
+    }
     if (R.objectUrl) { URL.revokeObjectURL(R.objectUrl); R.objectUrl = null; } // 失敗時に Blob URL を残さない
     // 観測: 失敗を端末内に記録する（画面には出さない。相談送信時に自動添付される）。
     // S-5: 生の例外 message や file_id は渡さない。openlog 側で許可リスト化した
@@ -1419,7 +1490,7 @@ async function reloadPdf(R) {
     const pdfjsLib = await loadPdfjs();
     const task = (R.offline && R.objectUrl)
       ? pdfjsLib.getDocument({ url: R.objectUrl, ...pdfjsFontParams() })
-      : (() => { const src = api.fileSource(R.fileId, R.contentVersion); return pdfjsLib.getDocument({ url: src.url, httpHeaders: src.httpHeaders, disableStream: true, disableAutoFetch: true, rangeChunkSize: 65536, ...pdfjsFontParams() }); })();
+      : (() => { const src = api.fileSource(R.fileId, R.contentVersion); return pdfjsLib.getDocument({ url: src.url, httpHeaders: src.httpHeaders, disableStream: true, disableAutoFetch: true, rangeChunkSize: 262144, ...pdfjsFontParams() }); })();
     const old = R.pdf;
     const oldTask = R.pdfTask;
     if (typeof task === "object" && task) {
@@ -3883,7 +3954,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261208143030793-054662c3"), import("./offline-core.js?build=20261208143030793-054662c3")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261208155448031-f9c16ce4"), import("./offline-core.js?build=20261208155448031-f9c16ce4")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
@@ -4380,6 +4451,7 @@ function closeReader(R, hooks) {
     pumpSave(R);
   }
   R.closed = true;
+  if (R.warmStash) { discardWarmEntry(R.warmStash); R.warmStash = null; } // 引き取った温めの残り
   disposeLoad(R); // 読み込み中なら rAF・タイマー・表紙 URL を止める
   if (R.gestCleanup) { try { R.gestCleanup(); } catch (_) {} R.gestCleanup = null; }
   if (R.zoomPillTimer) { clearTimeout(R.zoomPillTimer); R.zoomPillTimer = null; }
