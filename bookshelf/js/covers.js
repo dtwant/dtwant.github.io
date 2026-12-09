@@ -39,8 +39,8 @@
      経路だけは確定できるようにするための観測基盤。
    - 生成したページの実アスペクト比でセルの aspect-ratio を DESIGN の
      クリップ範囲（縦長 0.60〜0.85、横長は 1.33 まで）に丸めて更新する。 */
-import { api } from "./api.js?build=20261208163856164-b4a17afe";
-import { logCoverEvent } from "./coverlog.js?build=20261208163856164-b4a17afe";
+import { api } from "./api.js?build=20261208235940751-f06f9400";
+import { logCoverEvent } from "./coverlog.js?build=20261208235940751-f06f9400";
 
 const DB_NAME = "bookshelf-covers";
 const STORE = "covers"; // blob 本体 { key, blob }
@@ -55,8 +55,8 @@ const MEM_MAX = 48; // セッション内メモリキャッシュの上限（件
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208163856164-b4a17afe").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208163856164-b4a17afe", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208235940751-f06f9400").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208235940751-f06f9400", import.meta.url).href;
       return lib;
     });
   }
