@@ -189,3 +189,52 @@ export function latestOpenFailure(fileId) {
   const list = load();
   return list.length ? list[list.length - 1] : null;
 }
+
+/* ================= ラウンド15: 縦スクロールの白ページ計時 =================
+   スクロール読書1セッション分の集計（ページが画面に入ってから最初に描画される
+   までの待ち時間の中央値・p90・最大、2秒超の件数、取得温めで先行取得した
+   ページ数など）。開封計時と同じ方針で、保存するのは数値だけ
+   （file_id / URL は保存しない）。相談送信時に直近分が自動添付され、
+   実機での裏取りに使う（consult.js の context.scroll_timing）。 */
+const SCROLL_KEY = "bookshelf.scrollTimings";
+const MAX_SCROLL_RECORDS = 20;
+const SCROLL_NUMERIC_FIELDS = [
+  "pages_visible", "pages_drawn", "wait_med_ms", "wait_p90_ms", "wait_max_ms",
+  "waits_over_2000", "warm_hit", "fetch_warm_pages",
+  "range_doc_requests", "range_doc_bytes",
+];
+
+function sanitizeScrollTiming(rec = {}) {
+  if (!rec || typeof rec !== "object") return null;
+  const clean = { at: Number.isFinite(rec.at) ? rec.at : Date.now() };
+  for (const k of SCROLL_NUMERIC_FIELDS) {
+    const v = rec[k];
+    if (Number.isFinite(v) && v >= 0) clean[k] = Math.round(v);
+  }
+  return clean.pages_visible > 0 ? clean : null;
+}
+
+function loadScrollTimings() {
+  try {
+    const v = JSON.parse(localStorage.getItem(SCROLL_KEY) || "[]");
+    if (!Array.isArray(v)) return [];
+    return v.map(sanitizeScrollTiming).filter(Boolean).slice(-MAX_SCROLL_RECORDS);
+  } catch (_) { return []; }
+}
+
+export function recordScrollTiming(rec) {
+  const clean = sanitizeScrollTiming(rec || {});
+  if (!clean) return null;
+  try {
+    const list = loadScrollTimings();
+    list.push(clean);
+    while (list.length > MAX_SCROLL_RECORDS) list.shift();
+    localStorage.setItem(SCROLL_KEY, JSON.stringify(list));
+  } catch (_) { /* 保存できなくても読書フローは止めない */ }
+  return clean;
+}
+
+export function latestScrollTiming() {
+  const list = loadScrollTimings();
+  return list.length ? list[list.length - 1] : null;
+}

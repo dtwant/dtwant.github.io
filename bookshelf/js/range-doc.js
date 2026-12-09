@@ -90,6 +90,8 @@ class RangeFetcher {
     this.serverTimingCacheHits = 0;
     this.serverTimingSeen = false;
     this._controllers = new Set();
+    this._ctrlByRes = new WeakMap(); // Response → その AbortController（ボディ読了まで保持する）
+    this._fatalSubs = [];            // 開封後も有効な致命的失敗の購読者（handle.onFatal）
     this._onProgress = typeof opts.onProgress === "function" ? opts.onProgress : null;
     this.failurePromise = new Promise((_, reject) => { this._rejectFailure = reject; });
     this.failurePromise.catch(() => {}); // レースで負けた側の未処理拒否を防ぐ
@@ -99,6 +101,21 @@ class RangeFetcher {
     if (this.failure || this.aborted) return;
     this.failure = err;
     this._rejectFailure(err);
+    // 開封後の失敗は handle.promise では伝わらないため、購読者へも即時通知する
+    const subs = this._fatalSubs;
+    this._fatalSubs = [];
+    for (const cb of subs) { try { cb(err); } catch (_) {} }
+  }
+
+  /* 致命的失敗の購読（開封後も有効）。既に失敗済みなら非同期で即時呼ぶ。
+     破棄（abort）は正常終了として扱い、通知しない。 */
+  onFatal(cb) {
+    if (this.failure) {
+      const f = this.failure;
+      queueMicrotask(() => { try { cb(f); } catch (_) {} });
+      return;
+    }
+    if (!this.aborted) this._fatalSubs.push(cb);
   }
 
   _noteProgress() {
@@ -137,19 +154,36 @@ class RangeFetcher {
       const res = await fetch(this.url, { headers, signal: ctrl.signal });
       this.requests += 1;
       this._noteServerTiming(res);
+      // controller はボディを読み終えるまで生かす（ヘッダ到着時点で外すと、
+      // 読み取り中の abort() が効かず破棄後も受信が続いてしまう）。呼び出し側は
+      // ボディ消費後に必ず _release(res) すること。
+      this._ctrlByRes.set(res, ctrl);
       return res;
-    } finally {
+    } catch (err) {
+      this._controllers.delete(ctrl);
+      throw err;
+    }
+  }
+
+  /* ボディ消費完了後の controller 後片付け（多重呼び出しは無害） */
+  _release(res) {
+    const ctrl = this._ctrlByRes.get(res);
+    if (ctrl) {
+      this._ctrlByRes.delete(res);
       this._controllers.delete(ctrl);
     }
   }
 
   /* ボディをストリームで読みながら計数・進展通知する（チャンク完了単位だと
      低速回線で「無進展」と誤判定されるため、受信のたびに進展を伝える）。
-     予算超過を検知したら読み取りを中断して例外にする。 */
-  async _readBody(res) {
+     予算超過を検知したら読み取りを中断して例外にする。
+     limitBytes を渡すと、全量フォールバック用に読み取りの途中で上限を守る
+     （Content-Length が無い／偽られている応答を読み切ってから捨てる無駄を防ぐ）。 */
+  async _readBody(res, limitBytes = 0) {
     if (!res.body || typeof res.body.getReader !== "function") {
       const buf = new Uint8Array(await res.arrayBuffer());
       this._count(buf.byteLength);
+      if (this.failure) throw this.failure;
       this._noteProgress();
       return buf;
     }
@@ -168,6 +202,10 @@ class RangeFetcher {
           try { reader.cancel().catch(() => {}); } catch (_) {}
           throw this.failure;
         }
+        if (limitBytes && total > limitBytes) {
+          try { reader.cancel().catch(() => {}); } catch (_) {}
+          throw upstreamError("full body too large");
+        }
       }
     }
     const buf = new Uint8Array(total);
@@ -179,23 +217,27 @@ class RangeFetcher {
   /* 200 全量応答の受け入れ判定と読み取り。上限超・温め経路では例外にする。
      ボディを全量保持する場合は this.full / this.head / this.length を設定する。 */
   async _acceptFull(res) {
-    if (!this.allowFullFallback) {
-      try { if (res.body) res.body.cancel().catch(() => {}); } catch (_) {}
-      throw upstreamError("range ignored by server (full fallback disabled)");
+    try {
+      if (!this.allowFullFallback) {
+        try { if (res.body) res.body.cancel().catch(() => {}); } catch (_) {}
+        throw upstreamError("range ignored by server (full fallback disabled)");
+      }
+      const declared = Number(res.headers.get("Content-Length") || 0) || 0;
+      if (declared > FULL_FALLBACK_MAX_BYTES) {
+        try { if (res.body) res.body.cancel().catch(() => {}); } catch (_) {}
+        throw upstreamError("range ignored by server and body too large for full fallback");
+      }
+      const buf = await this._readBody(res, FULL_FALLBACK_MAX_BYTES);
+      if (buf.byteLength > FULL_FALLBACK_MAX_BYTES) {
+        throw upstreamError("range ignored by server and body too large for full fallback");
+      }
+      this.full = buf;
+      this.head = buf;
+      this.length = buf.byteLength;
+      return buf;
+    } finally {
+      this._release(res);
     }
-    const declared = Number(res.headers.get("Content-Length") || 0) || 0;
-    if (declared > FULL_FALLBACK_MAX_BYTES) {
-      try { if (res.body) res.body.cancel().catch(() => {}); } catch (_) {}
-      throw upstreamError("range ignored by server and body too large for full fallback");
-    }
-    const buf = await this._readBody(res);
-    if (buf.byteLength > FULL_FALLBACK_MAX_BYTES) {
-      throw upstreamError("range ignored by server and body too large for full fallback");
-    }
-    this.full = buf;
-    this.head = buf;
-    this.length = buf.byteLength;
-    return buf;
   }
 
   /* 全長を確定する。206+Content-Range が正道。200 は上限付き全量フォールバックへ。
@@ -203,7 +245,8 @@ class RangeFetcher {
   async probe() {
     const res = await this._fetch(`bytes=0-${PROBE_SIZE - 1}`);
     if (res.status === 206) {
-      const buf = await this._readBody(res);
+      let buf;
+      try { buf = await this._readBody(res); } finally { this._release(res); }
       this.head = buf;
       const cr = res.headers.get("Content-Range") || "";
       const m = /\/(\d+)\s*$/.exec(cr);
@@ -215,7 +258,9 @@ class RangeFetcher {
       await this._acceptFull(res);
       return this.length;
     }
-    throw await errorFromResponse(res);
+    const err = await errorFromResponse(res);
+    this._release(res);
+    throw err;
   }
 
   async _fetchFull() {
@@ -226,14 +271,17 @@ class RangeFetcher {
     }
     if (res.status === 206) {
       // Range を付けていないのに 206 が返る異常系: 全体として読むが上限は守る
-      const buf = await this._readBody(res);
+      let buf;
+      try { buf = await this._readBody(res, FULL_FALLBACK_MAX_BYTES); } finally { this._release(res); }
       if (buf.byteLength > FULL_FALLBACK_MAX_BYTES) throw upstreamError("full body too large");
       this.full = buf;
       this.head = buf;
       this.length = buf.byteLength;
       return this.length;
     }
-    throw await errorFromResponse(res);
+    const err = await errorFromResponse(res);
+    this._release(res);
+    throw err;
   }
 
   /* PDFDataRangeTransport.requestDataRange の実体（begin/end はバイト範囲、end 排他） */
@@ -254,8 +302,9 @@ class RangeFetcher {
       return;
     }
     (async () => {
+      let res = null;
       try {
-        const res = await this._fetch(`bytes=${b}-${e - 1}`); // 半開区間 → HTTP Range 変換
+        res = await this._fetch(`bytes=${b}-${e - 1}`); // 半開区間 → HTTP Range 変換
         if (this.aborted || this.failure) return; // 破棄後の遅延到着ガード
         if (res.status === 206) {
           const buf = await this._readBody(res);
@@ -280,6 +329,8 @@ class RangeFetcher {
       } catch (err) {
         if (this.aborted || (err && err.name === "AbortError")) return;
         this._fail(err);
+      } finally {
+        if (res) this._release(res);
       }
     })();
   }
@@ -368,6 +419,19 @@ export async function startRangeDocument(pdfjsLib, src, opts = {}) {
         if (p && typeof p.catch === "function") p.catch(() => {});
       } catch (_) { /* 破棄の失敗は開封フローに影響させない */ }
     },
+    /* 温めハンドルの採用（ラウンド15）: 温め専用ガード（転送量の累計上限と
+       全量フォールバック禁止）を解除して通常閲覧へ移す状態遷移。
+       既に失敗・破棄済みの fetcher は復活できないため false を返し、呼び出し側は
+       ハンドルを破棄して通常経路で開き直すこと。成功時は同期的に解除する
+       （間に await を挟むと、その間の要求が旧ガードで落ちる）。 */
+    adopt() {
+      if (destroyed || fetcher.failure || fetcher.aborted) return false;
+      fetcher.byteBudget = 0;
+      fetcher.allowFullFallback = true;
+      return true;
+    },
+    /* 開封後も有効な致命的失敗の購読（handle.promise は解決後の失敗を伝えない） */
+    onFatal(cb) { fetcher.onFatal(cb); },
   };
   handle.promise.catch(() => {}); // 呼び出し側が待たない経路（温め等）での未処理拒否を防ぐ
   return handle;
