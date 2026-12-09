@@ -1,4 +1,4 @@
-import { addOpenEvent, authorIndex, bookMatchesCreator, creatorLabel, filterAuthors, filterBooks, filterBooksByTag, formatShelfDate, groupBooksByAuthor, lastOpenedByBook, mergeBackup, normalizeBook, rankBooks, recentBooks, sortAuthorIndex, thumbnailUrl } from './core.js';
+import { addOpenEvent, authorIndex, bookMatchesCreator, creatorLabel, filterAuthors, filterBooks, filterBooksByTag, formatShelfDate, groupBooksByAuthor, lastOpenedByBook, mergeBackup, migrateShelfUrls, normalizeBook, rankBooks, recentBooks, sortAuthorIndex, thumbnailUrl } from './core.js';
 import { exportState, loadState, saveState } from './store.js';
 import { createShelfSync, setSyncEnabled, syncConfig, syncEnabled, syncMeta } from './sync.js';
 
@@ -27,6 +27,13 @@ $('#ps-settings').innerHTML = icon('more');
 $('#ps-search-icon').innerHTML = icon('search');
 
 let state = await loadState();
+// One-time domain migration (momon-ga.com -> momon-ga.la): rewrite any
+// legacy URLs still held locally and persist them before the first sync,
+// with a fresh updatedAt so the migrated copies win the sync merge.
+{
+  const migrated = migrateShelfUrls(state, new Date().toISOString());
+  if (migrated !== state) { state = migrated; await saveState(state); }
+}
 const COLUMNS_KEY = 'dt_private_shelf_columns_v1';
 function savedColumns() {
   try { const v = localStorage.getItem(COLUMNS_KEY); return v === '3' || v === '4' ? Number(v) : 2; } catch { return 2; }

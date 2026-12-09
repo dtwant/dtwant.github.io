@@ -1,5 +1,37 @@
 const MAX_URL = 8192;
 
+// The source site moved from momon-ga.com to momon-ga.la (2026-12-09) with
+// identical paths; the old host no longer resolves. Rewrite legacy book
+// URLs wherever books enter the shelf (registration, backup import, sync
+// merge, local load) so stored links keep opening.
+export function migratedBookUrl(value) {
+  try {
+    const url = new URL(String(value || ''));
+    if (url.hostname !== 'momon-ga.com') return String(value || '');
+    url.hostname = 'momon-ga.la';
+    return url.href;
+  } catch { return String(value || ''); }
+}
+
+function withMigratedUrl(book) {
+  const url = migratedBookUrl(book?.url);
+  return url === book?.url ? book : { ...book, url, urlKey: url };
+}
+
+// Rewrite every legacy .com book URL in a shelf state. When `now` is given,
+// changed books get that updatedAt so the sync merge prefers the migrated
+// copy over an un-migrated one with the same timestamp.
+export function migrateShelfUrls(state, now = null) {
+  let changed = false;
+  const books = (state.books || []).map(book => {
+    const next = withMigratedUrl(book);
+    if (next === book) return book;
+    changed = true;
+    return now ? { ...next, updatedAt: now } : next;
+  });
+  return changed ? { ...state, books } : state;
+}
+
 export function thumbnailUrl(value) {
   if (!value) return '';
   try {
@@ -33,7 +65,7 @@ export function validateBook(input) {
 export function normalizeBook(input, now = new Date().toISOString()) {
   const check = validateBook(input);
   if (!check.ok) throw new Error(check.error);
-  const parsed = new URL(String(input.url).trim());
+  const parsed = new URL(migratedBookUrl(String(input.url).trim()));
   const authors = [...new Set((input.authors || []).map((v) => String(v).trim()).filter(Boolean))];
   const circles = [...new Set((input.circles || []).map(v => String(v).trim()).filter(Boolean))];
   const tags = [...new Set((input.tags || []).map((v) => String(v).trim()).filter(Boolean))];
@@ -185,7 +217,7 @@ export function mergeBackup(current, incoming) {
     }
     return [...byId.values()];
   };
-  const books = merge(current.books, incoming.books.map(b => ({ ...b, urlKey: new URL(b.url).href })));
+  const books = merge((current.books || []).map(withMigratedUrl), incoming.books.map(b => { const migrated = withMigratedUrl(b); return { ...migrated, urlKey: new URL(migrated.url).href }; }));
   const recent = new Map();
   for (const item of [...(current.recent || []), ...(incoming.recent || [])]) {
     if (!recent.has(item.bookId) || Date.parse(item.openedAt) > Date.parse(recent.get(item.bookId).openedAt)) recent.set(item.bookId, item);
