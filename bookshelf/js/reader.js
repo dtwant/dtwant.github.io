@@ -17,24 +17,24 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261208235940751-f06f9400";
-import * as pages from "./pages.js?build=20261208235940751-f06f9400";
-import { openSheet, toast } from "./sheet.js?build=20261208235940751-f06f9400";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261208235940751-f06f9400";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261208235940751-f06f9400";
+import { api, ApiError, apiUrl } from "./api.js?build=20261209030449353-31451e3a";
+import * as pages from "./pages.js?build=20261209030449353-31451e3a";
+import { openSheet, toast } from "./sheet.js?build=20261209030449353-31451e3a";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261209030449353-31451e3a";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261209030449353-31451e3a";
 import {
   assembleImagePdf, canvasToBlobChecked, isAbortError, isToBlobNullError,
   isVersionChangedError, throwIfAborted,
-} from "./export-pdf.js?build=20261208235940751-f06f9400";
-import { recordOpenFailure, recordOpenTiming, newCorrelationId } from "./openlog.js?build=20261208235940751-f06f9400";
-import { startRangeDocument } from "./range-doc.js?build=20261208235940751-f06f9400";
-import { takeWarm, discardWarmEntry } from "./warm.js?build=20261208235940751-f06f9400";
+} from "./export-pdf.js?build=20261209030449353-31451e3a";
+import { recordOpenFailure, recordOpenTiming, newCorrelationId } from "./openlog.js?build=20261209030449353-31451e3a";
+import { startRangeDocument } from "./range-doc.js?build=20261209030449353-31451e3a";
+import { takeWarm, discardWarmEntry } from "./warm.js?build=20261209030449353-31451e3a";
 import {
   ACTUAL_SCALE, MIN_PCT, MAX_PCT, pctOfScale, scaleOfPct, fitScale, maxScaleForPages,
   outputDensity, clampManualScale, clampPan, zoomStorageKey, parseZoomPref,
   serializeZoomPref, effectiveMode as effectiveZoomMode, zoomAfterStep, zoomCacheKey, fracSignature,
   FIT_LABELS, FIT_SHORT,
-} from "./zoom.js?build=20261208235940751-f06f9400";
+} from "./zoom.js?build=20261209030449353-31451e3a";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -51,8 +51,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 export function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261208235940751-f06f9400").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261208235940751-f06f9400", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261209030449353-31451e3a").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261209030449353-31451e3a", import.meta.url).href;
       return lib;
     });
   }
@@ -137,7 +137,7 @@ export async function flushPendingProgress() {
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261208235940751-f06f9400");
+  const offline = await import("./offline.js?build=20261209030449353-31451e3a");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -794,7 +794,7 @@ export async function openReader(fileId, hooks, opts = {}) {
         open = await startOpen();
       } catch (openErr) {
         if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261208235940751-f06f9400").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261209030449353-31451e3a").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -810,7 +810,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261208235940751-f06f9400").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261209030449353-31451e3a").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -2214,8 +2214,161 @@ function exitScrollMode(R, root) {
   root.classList.remove("mode-scroll");
   const view = root.querySelector(".scroll-view");
   if (view) { view.hidden = true; view.innerHTML = ""; }
+  if (R.sched) { R.sched.gen++; clearTimeout(R.sched.settleTimer); R.sched.want = new Map(); }
   if (R.scrollObs) { R.scrollObs.disconnect(); R.scrollObs = null; }
   goTo(R, R.current, { explicit: true, force: true });
+}
+
+/* ---------- 縦スクロール描画スケジューラ（ラウンド14: 白ページ削減） ----------
+   従来は IntersectionObserver の入域で各ホルダーが無制限・無優先に描画を始め、
+   フリック時に通過ページの描画が着地ページを塞いで白い時間が伸びていた。
+   ここでは描画要求を一元化する:
+   - 2段描画: まず低密度プレビュー（SCROLL_PREVIEW_DENSITY）で白を消し、
+     近傍のものから最終密度（renderCap = min(dpr,2)、確定値）へ精細化する。
+   - 同時実行は 1（pdf.js ワーカーは直列。並行投入は順序を乱すだけ）。
+   - 未開始ジョブはウィンドウ外に出たら破棄。実行中の描画は完走させる（スラッシング防止）。
+   - 保持ウィンドウ（現在ページ基準・DOM順）: 前進時 [−4, +6]／後退時 [−6, +4]、
+     合計最大 11 枚。ウィンドウ外の canvas は外すが、ホルダーの高さは
+     minHeight（描画時に実アスペクトへ更新済み）で維持し、レイアウトを動かさない。
+   - 高速スクロール中（|速度| > SCROLL_FAST_V）は精細化を止め、可視±3 のプレビューのみ。
+     停止 200ms で速度 0 に戻し、着地ページから精細化を再開する。 */
+const SCROLL_PREVIEW_DENSITY = 1.25;
+const SCROLL_KEEP_BACK = 4, SCROLL_KEEP_FWD = 6;
+const SCROLL_FAST_V = 1500; // px/s
+
+function scrollMarkWaiting(R, holder) {
+  holder.classList.add("waiting");
+  const s = document.createElement("span");
+  s.className = "scroll-wait-num";
+  s.textContent = pages.labelOf(R.book, Number(holder.dataset.phys), R.ctx.V, R.ctx.S);
+  holder.appendChild(s);
+}
+
+function scrollCurIdx(R, view) {
+  const holders = R.schedHolders || [];
+  if (!holders.length) return 0;
+  const mid = view.scrollTop + view.clientHeight * 0.4;
+  let idx = 0;
+  for (let i = 0; i < holders.length; i++) { if (holders[i].offsetTop <= mid) idx = i; else break; }
+  return idx;
+}
+
+function scrollEvict(R, holder) {
+  holder.replaceChildren();
+  delete holder.dataset.done;
+  delete holder.dataset.level;
+  scrollMarkWaiting(R, holder);
+}
+
+/* 保持ウィンドウ外の canvas を外す＋ハードキャップ 11 枚 */
+function scrollSweep(R, cur) {
+  const S = R.sched;
+  if (!S) return;
+  const holders = R.schedHolders || [];
+  const fwd = S.dir >= 0;
+  const lo = fwd ? cur - SCROLL_KEEP_BACK : cur - SCROLL_KEEP_FWD;
+  const hi = fwd ? cur + SCROLL_KEEP_FWD : cur + SCROLL_KEEP_BACK;
+  const withCanvas = [];
+  for (const h of holders) {
+    if (!h.querySelector("canvas.scroll-canvas")) continue;
+    if (h._sidx < lo || h._sidx > hi) scrollEvict(R, h);
+    else withCanvas.push(h);
+  }
+  if (withCanvas.length > 11) {
+    withCanvas.sort((a, b) => Math.abs(b._sidx - cur) - Math.abs(a._sidx - cur));
+    for (const h of withCanvas.slice(0, withCanvas.length - 11)) scrollEvict(R, h);
+  }
+}
+
+/* 現在位置から「要る仕事」を組み直し、掃引とポンプを回す */
+function scrollSchedKick(R) {
+  const S = R.sched;
+  if (!S || R.closed || !R.scrollMode) return;
+  const view = S.view;
+  if (!view || !view.isConnected) return;
+  const holders = R.schedHolders || [];
+  const cur = scrollCurIdx(R, view);
+  S.cur = cur;
+  const fwd = S.dir >= 0;
+  const pLo = fwd ? cur - SCROLL_KEEP_BACK : cur - SCROLL_KEEP_FWD;
+  const pHi = fwd ? cur + SCROLL_KEEP_FWD : cur + SCROLL_KEEP_BACK;
+  const rLo = fwd ? cur - 2 : cur - 5, rHi = fwd ? cur + 5 : cur + 2;
+  const want = new Map();
+  for (let i = Math.max(0, pLo); i <= Math.min(holders.length - 1, pHi); i++) {
+    const h = holders[i];
+    if (!h.dataset.busy && !h.querySelector("canvas.scroll-canvas")) want.set(h, "preview");
+  }
+  for (let i = Math.max(0, rLo); i <= Math.min(holders.length - 1, rHi); i++) {
+    const h = holders[i];
+    if (!h.dataset.busy && h.dataset.level === "preview" && !want.has(h)) want.set(h, "refine");
+  }
+  S.want = want;
+  scrollSweep(R, cur);
+  scrollSchedPump(R);
+}
+
+function scrollSchedPump(R) {
+  const S = R.sched;
+  if (!S || S.active >= 1 || !S.want || !S.want.size) return;
+  const view = S.view;
+  const fast = Math.abs(S.vel) > SCROLL_FAST_V && performance.now() - S.lastTs < 300;
+  const vTop = view.scrollTop, vBot = vTop + view.clientHeight;
+  let best = null, bestKind = null, bestScore = Infinity;
+  for (const [h, kind] of S.want) {
+    if (h.dataset.busy) continue;
+    const top = h.offsetTop, bot = top + h.offsetHeight;
+    const visible = bot > vTop && top < vBot;
+    const idxDist = Math.abs(h._sidx - S.cur);
+    if (fast && (kind === "refine" || (!visible && idxDist > 3))) continue;
+    let cls;
+    if (kind === "preview") cls = visible ? 0 : ((h._sidx - S.cur) * (S.dir >= 0 ? 1 : -1) >= 0 ? 2 : 4);
+    else cls = visible ? 1 : 3;
+    const score = cls * 100000 + idxDist * 100 + Math.min(9999, Math.abs(top + h.offsetHeight / 2 - (vTop + view.clientHeight / 2)));
+    if (score < bestScore) { bestScore = score; best = h; bestKind = kind; }
+  }
+  if (!best) return;
+  S.want.delete(best);
+  scrollSchedRun(R, best, bestKind, S.gen);
+}
+
+async function scrollSchedRun(R, holder, kind, gen) {
+  const S = R.sched;
+  S.active++;
+  holder.dataset.busy = "1";
+  const phys = Number(holder.dataset.phys);
+  try {
+    // 見開き行はペア共有トリミングで描く（めくり見開きと揃え、左右の溝を消す）。
+    // pairFracFor は R.fracMemo でメモ化されるので追加コストはペアあたり probe 最大2回。
+    const pairPages = (holder.dataset.pages || "").split(",").map(Number).filter((n) => n > 0);
+    const cropFrac = pairPages.length === 2 ? await pairFracFor(R, pairPages) : null;
+    const widthCss = holder.clientWidth || 360;
+    let canvas, level;
+    if (kind === "preview") {
+      const finalD = renderCap(R);
+      const pd = Math.min(SCROLL_PREVIEW_DENSITY, finalD);
+      canvas = await renderPageCanvas(R, phys, { widthCss, plain: true, cropFrac, densityCap: pd });
+      level = pd >= finalD ? "final" : "preview";
+    } else {
+      canvas = await renderPageCanvas(R, phys, { widthCss, plain: true, cropFrac });
+      level = "final";
+    }
+    if (R.closed || !R.scrollMode || !holder.isConnected || !R.sched || R.sched.gen !== gen) return;
+    canvas.className = "scroll-canvas";
+    holder.replaceChildren(canvas);
+    holder.classList.remove("waiting");
+    // 高さは実描画アスペクトで minHeight を更新して固定する（canvas を外しても崩れない）
+    if (canvas.width > 0) holder.style.minHeight = Math.round((holder.clientWidth || canvas.width) * canvas.height / canvas.width) + "px";
+    holder.dataset.level = level;
+    holder.dataset.done = "1";
+  } catch (_) {
+    /* 失敗時は waiting のまま。次の kick で再投入される */
+  } finally {
+    delete holder.dataset.busy;
+    if (R.sched && R.sched.gen === gen) {
+      R.sched.active--;
+      scrollSchedKick(R);
+    }
+  }
 }
 
 function buildScrollPages(R, root) {
@@ -2231,28 +2384,18 @@ function buildScrollPages(R, root) {
   // 見開き設定の本は、見開き（2ページ1行）のまま縦に流す（Kaneko 指示 2026-12-04）
   const spread = effectiveMode(R) === "spread";
   if (spread) rebuildSlots(R);
+  // スケジューラ初期化（世代を進め、旧世代の完了結果は DOM に入れない）
+  R.sched = {
+    gen: (R.sched ? R.sched.gen : 0) + 1, active: 0, vel: 0, dir: 1,
+    lastTop: view.scrollTop || 0, lastTs: 0, cur: 0, want: new Map(), view,
+    settleTimer: 0,
+  };
+  // IO は候補の通知専用（優先順位と保持の正本はスケジューラ側）
   R.scrollObs = new IntersectionObserver((entries) => {
     for (const en of entries) {
-      if (!en.isIntersecting) continue;
-      const holder = en.target;
-      if (holder.dataset.done || holder.dataset.loading) continue;
-      holder.dataset.loading = "1";
-      const phys = Number(holder.dataset.phys);
-      (async () => {
-        // 見開き行はペア共有トリミングで描く（めくり見開きと揃え、左右の溝を消す）。
-        // pairFracFor は R.fracMemo でメモ化されるので追加コストはペアあたり probe 最大2回。
-        const pairPages = (holder.dataset.pages || "").split(",").map(Number).filter((n) => n > 0);
-        const cropFrac = pairPages.length === 2 ? await pairFracFor(R, pairPages) : null;
-        const canvas = await renderPageCanvas(R, phys, { widthCss: holder.clientWidth || W, plain: true, cropFrac });
-        if (R.closed || !holder.isConnected) return;
-        canvas.className = "scroll-canvas";
-        holder.replaceChildren(canvas);
-        holder.style.minHeight = "";
-        delete holder.dataset.loading;
-        holder.dataset.done = "1";
-      })().catch(() => { delete holder.dataset.loading; });
+      if (en.isIntersecting) { scrollSchedKick(R); return; }
     }
-  }, { root: view, rootMargin: "900px 0px" });
+  }, { root: view, rootMargin: "1600px 0px" });
   const mkHolder = (phys, wCss, slotPages) => {
     const holder = document.createElement("div");
     holder.className = "scroll-page";
@@ -2261,6 +2404,7 @@ function buildScrollPages(R, root) {
     const aspect = R.aspects.get(phys) || 0.7071;
     holder.style.width = wCss + "px";
     holder.style.minHeight = Math.round(wCss / aspect) + "px";
+    scrollMarkWaiting(R, holder);
     R.scrollObs.observe(holder);
     return holder;
   };
@@ -2279,14 +2423,38 @@ function buildScrollPages(R, root) {
   } else {
     for (const phys of R.ctx.V) view.appendChild(mkHolder(phys, W));
   }
-  requestAnimationFrame(() => { scrollToPhys(R, R.current); });
+  R.schedHolders = [...view.querySelectorAll(".scroll-page")];
+  R.schedHolders.forEach((h, i) => { h._sidx = i; });
+  requestAnimationFrame(() => { scrollToPhys(R, R.current); scrollSchedKick(R); });
+  scrollSchedKick(R);
   if (!view.dataset.bound) {
     view.dataset.bound = "1";
     let tick = false;
     view.addEventListener("scroll", () => {
       if (tick) return;
       tick = true;
-      requestAnimationFrame(() => { tick = false; syncScrollCurrent(R, root); });
+      requestAnimationFrame(() => {
+        tick = false;
+        syncScrollCurrent(R, root);
+        const S = R.sched;
+        if (S) {
+          const now = performance.now();
+          if (S.lastTs) {
+            const dt = now - S.lastTs;
+            if (dt > 0) {
+              const v = (view.scrollTop - S.lastTop) / dt * 1000;
+              S.vel = S.vel * 0.6 + v * 0.4;
+              if (Math.abs(S.vel) > 30) S.dir = S.vel >= 0 ? 1 : -1;
+            }
+          }
+          S.lastTop = view.scrollTop;
+          S.lastTs = now;
+          // 停止したら速度を 0 に戻し、着地ページの精細化を始める
+          clearTimeout(S.settleTimer);
+          S.settleTimer = setTimeout(() => { if (R.sched === S) { S.vel = 0; scrollSchedKick(R); } }, 200);
+        }
+        scrollSchedKick(R);
+      });
     }, { passive: true });
   }
 }
@@ -2563,7 +2731,8 @@ async function renderPageCanvas(R, phys, opts = {}) {
     density = opts.density ?? renderCap(R); // ズーム計画の密度（画素予算込み）
     scale = opts.fitScale * density;
   } else if (opts.widthCss) {
-    density = renderCap(R);
+    // densityCap: 縦スクロールの仮描画（プレビュー）用に密度を抑える指定（最終密度は変えない）
+    density = opts.densityCap != null ? Math.min(opts.densityCap, renderCap(R)) : renderCap(R);
     scale = (opts.widthCss * density) / base.width;
   } else {
     const cell = cellDims(R);
@@ -3965,7 +4134,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261208235940751-f06f9400"), import("./offline-core.js?build=20261208235940751-f06f9400")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261209030449353-31451e3a"), import("./offline-core.js?build=20261209030449353-31451e3a")]);
   } catch { container.innerHTML = ""; return; }
   const render = async () => {
     const meta = await offline.getSaved(R.fileId).catch(() => null);
