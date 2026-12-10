@@ -74,14 +74,54 @@ async function requestJson(path, options = {}) {
   } finally { clearTimeout(timer); }
 }
 
-async function pullRemote() {
+async function pullRemote({ forceFull = false } = {}) {
+  // Round16 diff-sync: ask for the manifest first. The shelf is a single
+  // record, so the manifest tells us its current revision for the cost of
+  // a scan of that one row; the (large) payload is only fetched when the
+  // revision actually moved since the last sync. Any failure of the new
+  // endpoints (e.g. a Worker that predates them) falls back to the
+  // snapshot path below, unchanged.
+  //
+  // Review R1 (G2): the "unchanged" shortcut is only sound while the
+  // stored payloadHash also matches — a replaced remote (different
+  // gateway/key, restored backup) can land on the same integer revision
+  // with different content. And even then the caller must not push an
+  // unmerged local state over the remote: syncNow re-enters this
+  // function with forceFull whenever the local fingerprint differs from
+  // the merged fingerprint in meta, because a fingerprint mismatch can
+  // also mean "local state was replaced / lost", not only "local edit".
+  // The merge path (mergeBackup union) is the only safe route then, per
+  // this file's design notes.
+  try {
+    const manifest = await requestJson(`/v1/apps/${SHELF_SYNC_APP_KEY}/manifest`);
+    if (manifest && manifest.schema === 'dt-world-sync-manifest' && Array.isArray(manifest.entries)) {
+      const entry = manifest.entries.find(e => e.recordKey === SHELF_RECORD_KEY);
+      if (!entry || entry.deletedAt) return null;
+      const meta = readMeta();
+      // Review R2 (G2): the shortcut requires a stored hash that actually
+      // matches. Meta written before payloadHash was recorded (or cleared
+      // after a hash-less push) must not qualify — fall through to the
+      // full fetch, which re-establishes the hash.
+      if (!forceFull && Number.isInteger(meta.revision) && entry.revision === meta.revision
+        && typeof meta.payloadHash === 'string' && meta.payloadHash === entry.payloadHash) {
+        return { unchanged: true, revision: entry.revision, payloadHash: entry.payloadHash };
+      }
+      const data = await requestJson(`/v1/apps/${SHELF_SYNC_APP_KEY}/records/${encodeURIComponent(SHELF_RECORD_KEY)}`);
+      if (!data || data.schema !== 'dt-world-sync-records' || !Array.isArray(data.records)) throw new Error('invalid_remote');
+      const record = data.records.find(r => r.recordKey === SHELF_RECORD_KEY && !r.deletedAt);
+      if (!record) return null;
+      const state = unwrapShelfState(record.payload);
+      if (!state) throw new Error('invalid_remote');
+      return { state, revision: record.revision, payloadHash: record.payloadHash };
+    }
+  } catch { /* manifest path unavailable: use the snapshot path */ }
   const data = await requestJson(`/v1/apps/${SHELF_SYNC_APP_KEY}/snapshot`);
   if (!data || data.schema !== 'dt-world-sync-records' || !Array.isArray(data.records)) throw new Error('invalid_remote');
   const record = data.records.find(r => r.recordKey === SHELF_RECORD_KEY && !r.deletedAt);
   if (!record) return null;
   const state = unwrapShelfState(record.payload);
   if (!state) throw new Error('invalid_remote');
-  return { state, revision: record.revision };
+  return { state, revision: record.revision, payloadHash: record.payloadHash };
 }
 
 async function pushState(state, expectedRevision) {
@@ -130,7 +170,31 @@ export function createShelfSync({ getState, applyRemote, onStatus }) {
       report('syncing');
       try {
         const local = getState();
-        const remote = await pullRemote();
+        let remote = await pullRemote();
+        if (remote && remote.unchanged
+          && shelfStateFingerprint(local) !== (readMeta().fingerprint || '')) {
+          // Review R1 (G2): a fingerprint mismatch is NOT proof of a
+          // purely local edit — the local state may have been replaced
+          // by an older backup or lost while meta survived. Pushing the
+          // unmerged local state here (the original Round16 shortcut)
+          // could silently drop remote-only entries, violating this
+          // file's merge-only design rule. Fetch the record in full and
+          // take the normal merge path below instead.
+          remote = await pullRemote({ forceFull: true });
+        }
+        if (remote && remote.unchanged) {
+          // The remote record is still at the revision (and payload
+          // hash) that was merged into the local state last time, and
+          // the local state still matches the merged fingerprint, so
+          // nothing needs to move in either direction.
+          writeMeta({
+            revision: remote.revision, fingerprint: shelfStateFingerprint(local),
+            ...(remote.payloadHash ? { payloadHash: remote.payloadHash } : {}),
+            lastSyncAt: new Date().toISOString(), lastStatus: 'synced'
+          });
+          report('synced');
+          return false;
+        }
         if (!remote) {
           if (!shelfHasContent(local)) {
             writeMeta({ revision: null, fingerprint: shelfStateFingerprint(local), lastSyncAt: new Date().toISOString(), lastStatus: 'synced' });
@@ -139,7 +203,12 @@ export function createShelfSync({ getState, applyRemote, onStatus }) {
           }
           const result = await pushState(local, null);
           if (result.status === 'conflict') throw new Error('conflict');
-          writeMeta({ revision: result.revision ?? 1, fingerprint: shelfStateFingerprint(local), lastSyncAt: new Date().toISOString(), lastStatus: 'synced' });
+          writeMeta({
+            revision: result.revision ?? 1, fingerprint: shelfStateFingerprint(local),
+            // Review R2 (G2): clear any stale hash when the response has none
+            payloadHash: result.payloadHash ?? null,
+            lastSyncAt: new Date().toISOString(), lastStatus: 'synced'
+          });
           report('synced');
           return false;
         }
@@ -150,12 +219,22 @@ export function createShelfSync({ getState, applyRemote, onStatus }) {
           changedLocally = true;
         }
         let revision = remote.revision;
+        let mergedHash = remote.payloadHash;
         if (!shelfStatesEqual(merged, remote.state)) {
           const result = await pushState(merged, remote.revision);
           if (result.status === 'conflict' || result.status === 'stale') throw new Error('conflict');
           revision = result.revision ?? remote.revision;
+          // Review R2 (G2): if the push response carries no hash, the
+          // merged content's hash is unknown — do not persist the
+          // pre-push remote hash against the new revision. Clearing it
+          // (null) makes the next sync take the full-fetch path once.
+          mergedHash = result.payloadHash || null;
         }
-        writeMeta({ revision, fingerprint: shelfStateFingerprint(merged), lastSyncAt: new Date().toISOString(), lastStatus: 'synced' });
+        writeMeta({
+          revision, fingerprint: shelfStateFingerprint(merged),
+          payloadHash: mergedHash,
+          lastSyncAt: new Date().toISOString(), lastStatus: 'synced'
+        });
         report('synced');
         return changedLocally;
       } catch (error) {

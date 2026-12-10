@@ -66,8 +66,47 @@
       });
     }
 
+    // Round16 diff-sync stage 1 (management client). Unlike getSnapshot,
+    // an empty entries list is a legitimate answer (no records, or no
+    // changes since `since`), so the empty-remote retry does not apply.
+    // A Worker that predates the endpoint answers 404; callers must fall
+    // back to getSnapshot on any !ok result.
+    async function getManifest(appKey, { since = null } = {}) {
+      if (!APP_KEY.test(String(appKey || ''))) return { ok: false, reason: 'invalid_app', data: null };
+      const query = since ? `?since=${encodeURIComponent(since)}` : '';
+      const result = await requestJson(`/v1/apps/${encodeURIComponent(appKey)}/manifest${query}`);
+      if (!result.ok) return result;
+      if (!result.data || result.data.schema !== 'dt-world-sync-manifest' || !Array.isArray(result.data.entries)) {
+        return { ok: false, reason: 'invalid_remote', data: null };
+      }
+      return result;
+    }
+
+    // Round16 diff-sync stage 2 (management client): full records for an
+    // explicit key list, chunked at 100 keys per request (server cap 200).
+    async function getRecords(appKey, recordKeys) {
+      if (!APP_KEY.test(String(appKey || ''))) return { ok: false, reason: 'invalid_app', data: null };
+      const keys = [...new Set((Array.isArray(recordKeys) ? recordKeys : []).filter(key => typeof key === 'string' && key))];
+      if (!keys.length) return { ok: false, reason: 'empty_record_keys', data: null };
+      const records = [];
+      for (let offset = 0; offset < keys.length; offset += 100) {
+        const result = await requestJson(`/v1/apps/${encodeURIComponent(appKey)}/records`, {
+          method: 'POST',
+          body: JSON.stringify({ recordKeys: keys.slice(offset, offset + 100) })
+        });
+        if (!result.ok) return result;
+        if (!result.data || result.data.schema !== 'dt-world-sync-records' || !Array.isArray(result.data.records)) {
+          return { ok: false, reason: 'invalid_remote', data: null };
+        }
+        records.push(...result.data.records);
+      }
+      return { ok: true, data: { schema: 'dt-world-sync-records', version: 1, appKey, records } };
+    }
+
     return {
       getSnapshot,
+      getManifest,
+      getRecords,
       getMigrationPreview() {
         return requestJson('/v1/migration/preview');
       },
@@ -177,6 +216,43 @@
       return result;
     }
 
+    // Round16 diff-sync stage 1 (live client). See the management client's
+    // getManifest for the contract; an empty entries list is legitimate
+    // here too. Any !ok result (including http_404 from a Worker that
+    // predates the endpoint) means the caller should fall back to
+    // getSnapshot.
+    async function getManifest(appKey, { since = null } = {}) {
+      if (!APP_KEY.test(String(appKey || ''))) return { ok: false, reason: 'invalid_app', data: null };
+      const query = since ? `?since=${encodeURIComponent(since)}` : '';
+      const result = await requestJson(`/v1/apps/${encodeURIComponent(appKey)}/manifest${query}`);
+      if (!result.ok) return result;
+      if (!result.data || result.data.schema !== 'dt-world-sync-manifest' || result.data.appKey !== appKey || !Array.isArray(result.data.entries)) {
+        return { ok: false, reason: 'invalid_remote', data: null };
+      }
+      return result;
+    }
+
+    // Round16 diff-sync stage 2 (live client): full records for an
+    // explicit key list, chunked at 100 keys per request (server cap 200).
+    async function getRecords(appKey, recordKeys) {
+      if (!APP_KEY.test(String(appKey || ''))) return { ok: false, reason: 'invalid_app', data: null };
+      const keys = [...new Set((Array.isArray(recordKeys) ? recordKeys : []).filter(key => typeof key === 'string' && key))];
+      if (!keys.length) return { ok: false, reason: 'empty_record_keys', data: null };
+      const records = [];
+      for (let offset = 0; offset < keys.length; offset += 100) {
+        const result = await requestJson(`/v1/apps/${encodeURIComponent(appKey)}/records`, {
+          method: 'POST',
+          body: JSON.stringify({ recordKeys: keys.slice(offset, offset + 100) })
+        });
+        if (!result.ok) return result;
+        if (!result.data || result.data.schema !== 'dt-world-sync-records' || result.data.appKey !== appKey || !Array.isArray(result.data.records)) {
+          return { ok: false, reason: 'invalid_remote', data: null };
+        }
+        records.push(...result.data.records);
+      }
+      return { ok: true, data: { schema: 'dt-world-sync-records', version: 1, appKey, records } };
+    }
+
     async function pushChanges(appKey, changes, { deviceId = 'browser', clientVersion = 'gateway-client-v1' } = {}) {
       if (!APP_KEY.test(String(appKey || ''))) return { ok: false, reason: 'invalid_app', data: null };
       if (!Array.isArray(changes) || changes.length === 0) return { ok: false, reason: 'empty_changes' };
@@ -241,7 +317,7 @@
       return requestJson(`/v1/apps/${encodeURIComponent(appKey)}/conflict-copies`);
     }
 
-    return { getSnapshot, pushChanges, createDailyBackup, resolveRecords, resolveFromSourceSnapshot, addConflictCopies, listConflictCopies };
+    return { getSnapshot, getManifest, getRecords, pushChanges, createDailyBackup, resolveRecords, resolveFromSourceSnapshot, addConflictCopies, listConflictCopies };
   }
 
   root.DTSyncGatewayClient = { create, createLive };

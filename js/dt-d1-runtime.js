@@ -52,7 +52,7 @@
   // D1 migration history: 2026-10-20. JSONBin remains readable only through
   // explicit recovery tooling; normal tool execution must never contact it.
   const LEGACY_JSONBIN_RETIRED = true;
-  const RUNTIME_METADATA_KEY = /^(?:dt_d1_(?:sync_state|sync_conflict|pre_cutover_backup|recovery_backup|recovery_hold|local_updated|force_pull|pending|last_sync|runtime_backup|auto_resolutions|conflict_copies)_|dt_sync_provider_|dt_sync_gateway_(?:url|key)$|dt_sync_device_id$)/i;
+  const RUNTIME_METADATA_KEY = /^(?:dt_d1_(?:sync_state|sync_conflict|pre_cutover_backup|recovery_backup|recovery_hold|local_updated|force_pull|pending|last_sync|runtime_backup|auto_resolutions|conflict_copies|manifest_wm)_|dt_sync_provider_|dt_sync_gateway_(?:url|key)$|dt_sync_device_id$)/i;
   const LIFECYCLE_SYNC_EVENTS = new Set(['pageshow', 'focus', 'visibilitychange']);
   let suppressLocalTracking = false;
   const patchedStorageInstances = new WeakSet();
@@ -812,16 +812,165 @@
     return current;
   }
 
+  // ---- Round16 diff-sync -------------------------------------------------
+  // Two-stage remote read that replaces the unconditional full snapshot:
+  //   stage 1: GET /manifest (recordKey / revision / payloadHash /
+  //            updatedAt / deletedAt only), narrowed with ?since=<watermark>
+  //            so D1 only scans rows changed after the last successful sync.
+  //   stage 2: POST /records for just the keys whose manifest entry differs
+  //            from the stored baseline (or that are locally edited, so
+  //            conflict paths always have the real payload).
+  // Records whose manifest entry matches the baseline AND whose local value
+  // still matches the baseline local hash are carried as descriptor-only
+  // stubs: the classify logic below only needs their hash / revision /
+  // timestamps, and nextRecords starts as a copy of the baseline, so a
+  // skipped record keeps its baseline entry untouched.
+  //
+  // Safety rails:
+  // - Any failure of the new endpoints (including http_404 from a Worker
+  //   that predates them) falls back to the legacy full snapshot, and a
+  //   404 disables the manifest path for the rest of the page load.
+  // - The watermark only advances after a sync completes and writes its
+  //   sync state, so an aborted sync re-reads the same window next time.
+  // - A 5-minute overlap on the since window plus a full-manifest
+  //   reconcile at most once a day cover client-clock skew in the
+  //   client-supplied updated_at values (D1 never hard-deletes records,
+  //   so anything changed after the watermark appears in the window;
+  //   deletions are tombstones with a bumped updated_at).
+  // - Baselines written before this change lack remoteUpdatedAt; records
+  //   with such baselines are fetched once in full to populate the new
+  //   fields, then join the stub path.
+  const MANIFEST_WATERMARK_PREFIX = 'dt_d1_manifest_wm_';
+  const MANIFEST_OVERLAP_MS = 5 * 60 * 1000;
+  const MANIFEST_FULL_RECONCILE_MS = 24 * 60 * 60 * 1000;
+  let manifestUnsupported = false;
+
+  function readManifestWatermark(storage, appKey) {
+    try {
+      const parsed = JSON.parse(storage.getItem(`${MANIFEST_WATERMARK_PREFIX}${appKey}`) || '');
+      if (parsed && typeof parsed.watermark === 'string') {
+        return { watermark: parsed.watermark, fullAt: Number.isFinite(parsed.fullAt) ? parsed.fullAt : 0 };
+      }
+    } catch (_) { /* invalid metadata is treated as no watermark */ }
+    return { watermark: null, fullAt: 0 };
+  }
+
+  function writeManifestWatermark(storage, appKey, patch) {
+    try {
+      const current = readManifestWatermark(storage, appKey);
+      storage.setItem(`${MANIFEST_WATERMARK_PREFIX}${appKey}`, JSON.stringify({ ...current, ...patch }));
+    } catch (_) { /* the watermark is an optimisation; sync stays correct without it */ }
+  }
+
+  async function fetchRemoteRecords(client, storage, appKey, current) {
+    const snapshotFallback = async () => {
+      const result = await client.getSnapshot(appKey);
+      if (!result.ok) return result;
+      return {
+        ok: true, viaManifest: false, watermark: null, fullReconcile: false,
+        map: new Map((result.data.records || []).map(record => [record.recordKey, record]))
+      };
+    };
+    if (manifestUnsupported || typeof client.getManifest !== 'function' || typeof client.getRecords !== 'function') {
+      return snapshotFallback();
+    }
+    const baseline = readSyncState(storage, appKey).records || {};
+    const forcePull = readForcePullState(storage, appKey).records || {};
+    const stored = readManifestWatermark(storage, appKey);
+    const fullReconcile = !stored.watermark || !stored.fullAt
+      || (Date.now() - stored.fullAt) > MANIFEST_FULL_RECONCILE_MS;
+    let since = null;
+    if (!fullReconcile) {
+      const watermarkMs = Date.parse(stored.watermark);
+      if (Number.isFinite(watermarkMs)) since = new Date(watermarkMs - MANIFEST_OVERLAP_MS).toISOString();
+    }
+    const manifestResult = await client.getManifest(appKey, { since });
+    if (!manifestResult.ok) {
+      if (manifestResult.statusCode === 404) manifestUnsupported = true;
+      return snapshotFallback();
+    }
+    const entries = Array.isArray(manifestResult.data.entries) ? manifestResult.data.entries : [];
+    let watermark = stored.watermark;
+    let watermarkMs = watermark ? Date.parse(watermark) : NaN;
+    const stubRecords = new Map();
+    const fetchKeys = [];
+    for (const entry of entries) {
+      const entryMs = Date.parse(entry.updatedAt || '');
+      if (Number.isFinite(entryMs) && (!Number.isFinite(watermarkMs) || entryMs > watermarkMs)) {
+        watermark = entry.updatedAt;
+        watermarkMs = entryMs;
+      }
+      const base = baseline[entry.recordKey];
+      const local = current.get(entry.recordKey);
+      const localHash = local ? await sha256(local.payload) : null;
+      const localMatchesBaseline = base
+        ? (local ? localHash === (base.localHash ?? null) : (base.localHash === null || base.localHash === entry.payloadHash))
+        : false;
+      const remoteMatchesBaseline = Boolean(base)
+        && base.remoteHash === entry.payloadHash
+        && base.remoteRevision === entry.revision
+        && typeof base.remoteUpdatedAt === 'string';
+      if (remoteMatchesBaseline && localMatchesBaseline
+        && !Object.prototype.hasOwnProperty.call(forcePull, entry.recordKey)) {
+        stubRecords.set(entry.recordKey, {
+          recordKey: entry.recordKey,
+          payloadHash: entry.payloadHash,
+          source: entry.source || 'unknown',
+          updatedAt: entry.updatedAt,
+          deletedAt: entry.deletedAt || null,
+          revision: entry.revision,
+          resolutionSource: null,
+          resolutionAt: null,
+          __manifestStub: true
+        });
+      } else {
+        fetchKeys.push(entry.recordKey);
+      }
+    }
+    let fetchedRecords = [];
+    if (fetchKeys.length) {
+      const recordsResult = await client.getRecords(appKey, fetchKeys);
+      if (!recordsResult.ok) return snapshotFallback();
+      fetchedRecords = Array.isArray(recordsResult.data.records) ? recordsResult.data.records : [];
+    }
+    const map = new Map(stubRecords);
+    for (const record of fetchedRecords) map.set(record.recordKey, record);
+    if (since) {
+      // Since-mode: a baseline key missing from the manifest did not
+      // change after the watermark (records are never hard-deleted), so
+      // carry it as a baseline stub. Baselines without a recorded remote
+      // hash/revision are left absent, which keeps the existing
+      // remote-missing handling for them.
+      for (const [recordKey, base] of Object.entries(baseline)) {
+        if (map.has(recordKey)) continue;
+        if (typeof base.remoteHash === 'string' && Number.isInteger(base.remoteRevision)) {
+          map.set(recordKey, {
+            recordKey,
+            payloadHash: base.remoteHash,
+            source: 'unknown',
+            updatedAt: base.remoteUpdatedAt || null,
+            deletedAt: base.remoteDeletedAt || null,
+            revision: base.remoteRevision,
+            resolutionSource: null,
+            resolutionAt: null,
+            __manifestStub: true
+          });
+        }
+      }
+    }
+    return { ok: true, viaManifest: true, watermark, fullReconcile, map };
+  }
+
   async function syncApp(appKey, storage = root.localStorage) {
     const settings = config(appKey, storage);
     if (!settings || !root.DTSyncGatewayClient?.createLive) return { ok: false, reason: 'not_enabled' };
     if (isRecoveryHeld(storage, appKey)) return { ok: false, reason: 'recovery_hold' };
     const client = root.DTSyncGatewayClient.createLive({ baseUrl: settings.baseUrl, syncKey: settings.syncKey, timeoutMs: 7000, retries: 1 });
-    const remoteResult = await client.getSnapshot(appKey);
+    const current = await collectCurrent(storage, appKey);
+    const remoteResult = await fetchRemoteRecords(client, storage, appKey, current);
     if (!remoteResult.ok) return remoteResult;
 
-    const remote = new Map((remoteResult.data.records || []).map(record => [record.recordKey, record]));
-    const current = await collectCurrent(storage, appKey);
+    const remote = remoteResult.map;
     const previous = readSyncState(storage, appKey);
     const forcePull = readForcePullState(storage, appKey);
     const remainingForcePull = { ...(forcePull.records || {}) };
@@ -995,7 +1144,9 @@
         nextRecords[recordKey] = {
           localHash: remoteDescriptor.hash,
           remoteHash: remoteDescriptor.hash,
-          remoteRevision: remoteDescriptor.revision
+          remoteRevision: remoteDescriptor.revision,
+          remoteUpdatedAt: remoteDescriptor.updatedAt || null,
+          remoteDeletedAt: remoteRecord.deletedAt || null
         };
         continue;
       }
@@ -1031,7 +1182,9 @@
         nextRecords[recordKey] = {
           localHash: localDescriptor.hash,
           remoteHash: remoteDescriptor.hash,
-          remoteRevision: remoteDescriptor.revision
+          remoteRevision: remoteDescriptor.revision,
+          remoteUpdatedAt: remoteDescriptor.updatedAt || null,
+          remoteDeletedAt: remoteRecord.deletedAt || null
         };
       }
     }
@@ -1134,7 +1287,9 @@
         nextRecords[change.recordKey] = {
           localHash: result.payloadHash || await sha256(result.payload),
           remoteHash: result.payloadHash || await sha256(result.payload),
-          remoteRevision: result.revision
+          remoteRevision: result.revision,
+          remoteUpdatedAt: result.updatedAt || null,
+          remoteDeletedAt: result.deletedAt || null
         };
         acceptedPushKeys.push(change.recordKey);
         continue;
@@ -1143,7 +1298,11 @@
         ? result.revision
         : (Number.isInteger(change.expectedRevision) ? change.expectedRevision + 1 : 1);
       const hash = await sha256(change.payload);
-      nextRecords[change.recordKey] = { localHash: hash, remoteHash: hash, remoteRevision: revision };
+      nextRecords[change.recordKey] = {
+        localHash: hash, remoteHash: hash, remoteRevision: revision,
+        remoteUpdatedAt: change.updatedAt || null,
+        remoteDeletedAt: change.deletedAt || null
+      };
       pushedCount += 1;
       acceptedPushKeys.push(change.recordKey);
     }
@@ -1155,6 +1314,24 @@
     for (const [recordKey, updatedAt] of stalePullUpdatedAt) writeLocalUpdatedAt(storage, appKey, recordKey, updatedAt);
 
     writeSyncState(storage, appKey, nextRecords);
+    if (remoteResult.viaManifest && remoteResult.watermark && conflicts.length === 0) {
+      // Advance the diff-sync watermark only now that the sync state is
+      // durably written; an abort anywhere above leaves the old watermark
+      // in place and the next sync re-reads the same window.
+      // Review R1 (G2): parked conflicts also block the advance. A
+      // conflicted record's baseline still holds the pre-conflict remote
+      // hash/revision, so once its updatedAt leaves the since window the
+      // baseline-stub path would misread the remote as unchanged and the
+      // real payload would not be re-fetched (nor auto-resolution
+      // retried) until the daily full reconcile. Keeping the watermark
+      // back re-reads the window — and fetches the conflicted records in
+      // full, because their local side no longer matches the baseline —
+      // until the conflicts clear.
+      writeManifestWatermark(storage, appKey, {
+        watermark: remoteResult.watermark,
+        ...(remoteResult.fullReconcile ? { fullAt: Date.now() } : {})
+      });
+    }
     clearPendingChanges(storage, appKey, acceptedPushKeys);
     writeForcePullState(storage, appKey, remainingForcePull);
     writeConflictState(storage, appKey, conflicts);
@@ -1207,9 +1384,21 @@
     if (!pending.length) return { ok: true, status: 'unchanged', changed: 0, conflicts: [] };
 
     const client = root.DTSyncGatewayClient.createLive({ baseUrl: settings.baseUrl, syncKey: settings.syncKey, timeoutMs: 7000, retries: 1 });
-    const remoteResult = await client.getSnapshot(appKey);
-    if (!remoteResult.ok) return remoteResult;
-    const remote = new Map((remoteResult.data.records || []).map(record => [record.recordKey, record]));
+    // Round16: conflict resolution only needs the pending records, so
+    // fetch those by key (one PK lookup each) instead of the whole app
+    // snapshot. Any failure falls back to the snapshot path.
+    let remote = null;
+    if (typeof client.getRecords === 'function') {
+      const recordsResult = await client.getRecords(appKey, pending.map(conflict => conflict.recordKey));
+      if (recordsResult.ok) {
+        remote = new Map((recordsResult.data.records || []).map(record => [record.recordKey, record]));
+      }
+    }
+    if (!remote) {
+      const remoteResult = await client.getSnapshot(appKey);
+      if (!remoteResult.ok) return remoteResult;
+      remote = new Map((remoteResult.data.records || []).map(record => [record.recordKey, record]));
+    }
     const unresolved = [];
     const sourceSnapshotKeys = [];
     for (const conflict of pending) {
@@ -1259,7 +1448,9 @@
       nextRecords[recordKey] = {
         localHash: null,
         remoteHash: result.payloadHash,
-        remoteRevision: result.revision
+        remoteRevision: result.revision,
+        remoteUpdatedAt: result.updatedAt || null,
+        remoteDeletedAt: null
       };
       nextForcePull[recordKey] = result.revision;
     }

@@ -1487,13 +1487,33 @@
           return;
         }
         const client = window.DTSyncGatewayClient.createLive({ baseUrl, syncKey, timeoutMs: 7000, retries: 1 });
-        const result = await client.getSnapshot(appKey);
-        const records = result && result.ok !== false
-          ? ((result.data && result.data.records) || result.records || []) : null;
+        // Round16: the revision list only needs recordKey / revision /
+        // deletedAt, which the manifest carries without any payloads.
+        // Fall back to the snapshot when the manifest endpoint is not
+        // available (older Worker or older client).
+        let records = null;
+        if (typeof client.getManifest === 'function') {
+          const manifest = await client.getManifest(appKey);
+          if (manifest && manifest.ok && manifest.data && Array.isArray(manifest.data.entries)) {
+            records = manifest.data.entries;
+          }
+        }
+        if (!records) {
+          const result = await client.getSnapshot(appKey);
+          records = result && result.ok !== false
+            ? ((result.data && result.data.records) || result.records || []) : null;
+        }
         if (!records) {
           box.innerHTML = '<p class="dtsp-note" style="margin:0">取得に失敗しました。通信状態を確認してください。</p>';
           return;
         }
+        // Review R1 (G2): the manifest orders by record_key while the
+        // snapshot orders by updated_at DESC. Normalise here so the list
+        // (and its first-12 window) shows the most recently updated
+        // records first regardless of which source served it.
+        records = [...records].sort((a, b) =>
+          String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+          || String(a.recordKey || '').localeCompare(String(b.recordKey || '')));
         revisionsLoaded = true;
         const rows = records.slice(0, 12).map(r =>
           `<div class="dtsp-rev"><span class="k">${shortKey(r.recordKey)}${r.deletedAt ? '（削除済み）' : ''}</span><span class="v">rev ${r.revision}</span></div>`).join('');
