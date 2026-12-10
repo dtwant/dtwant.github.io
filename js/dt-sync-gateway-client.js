@@ -319,6 +319,25 @@
       return result;
     }
 
+<<<<<<< HEAD
+=======
+    // Round16 diff-sync stage 1 (live client). See the management client's
+    // getManifest for the contract; an empty entries list is legitimate
+    // here too. Any !ok result (including http_404 from a Worker that
+    // predates the endpoint) means the caller should fall back to
+    // getSnapshot.
+    async function getManifest(appKey, { since = null } = {}) {
+      if (!APP_KEY.test(String(appKey || ''))) return { ok: false, reason: 'invalid_app', data: null };
+      const query = since ? `?since=${encodeURIComponent(since)}` : '';
+      const result = await requestJson(`/v1/apps/${encodeURIComponent(appKey)}/manifest${query}`);
+      if (!result.ok) return result;
+      if (!result.data || result.data.schema !== 'dt-world-sync-manifest' || result.data.appKey !== appKey || !Array.isArray(result.data.entries)) {
+        return { ok: false, reason: 'invalid_remote', data: null };
+      }
+      return result;
+    }
+
+>>>>>>> 09641cab (Source update 2026-12-10 19:03:34)
     // Round16 diff-sync stage 2 (live client): full records for an
     // explicit key list, chunked at 100 keys per request (server cap 200).
     async function getRecords(appKey, recordKeys) {

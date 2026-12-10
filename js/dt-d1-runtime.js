@@ -54,7 +54,11 @@
   // D1 migration history: 2026-10-20. JSONBin remains readable only through
   // explicit recovery tooling; normal tool execution must never contact it.
   const LEGACY_JSONBIN_RETIRED = true;
+<<<<<<< HEAD
   const RUNTIME_METADATA_KEY = /^(?:dt_d1_(?:sync_state|sync_conflict|pre_cutover_backup|recovery_backup|recovery_hold|local_updated|force_pull|pending|last_sync|last_success|degraded|runtime_backup|auto_resolutions|conflict_copies|manifest_wm)_|dt_sync_provider_|dt_sync_gateway_(?:url|key)$|dt_sync_device_id$)/i;
+=======
+  const RUNTIME_METADATA_KEY = /^(?:dt_d1_(?:sync_state|sync_conflict|pre_cutover_backup|recovery_backup|recovery_hold|local_updated|force_pull|pending|last_sync|runtime_backup|auto_resolutions|conflict_copies|manifest_wm)_|dt_sync_provider_|dt_sync_gateway_(?:url|key)$|dt_sync_device_id$)/i;
+>>>>>>> 09641cab (Source update 2026-12-10 19:03:34)
   const LIFECYCLE_SYNC_EVENTS = new Set(['pageshow', 'focus', 'visibilitychange']);
   let suppressLocalTracking = false;
   const patchedStorageInstances = new WeakSet();
@@ -1060,6 +1064,7 @@
     if (!settings || !root.DTSyncGatewayClient?.createLive) return { ok: false, reason: 'not_enabled' };
     if (isRecoveryHeld(storage, appKey)) return { ok: false, reason: 'recovery_hold' };
     const client = root.DTSyncGatewayClient.createLive({ baseUrl: settings.baseUrl, syncKey: settings.syncKey, timeoutMs: 7000, retries: 1 });
+<<<<<<< HEAD
     // Quota suppression (§3.4/§4.1): while a previously observed quota
     // exhaustion is still inside its suppression window, do not spend
     // reads re-confirming it. Local data stays fully usable; the stored
@@ -1083,6 +1088,11 @@
       writeDegradedState(storage, appKey, info, 'read');
       return { ...remoteResult, ...info, errorKind: info.kind, pendingCount: readPendingChanges(storage, appKey).changes.length };
     }
+=======
+    const current = await collectCurrent(storage, appKey);
+    const remoteResult = await fetchRemoteRecords(client, storage, appKey, current);
+    if (!remoteResult.ok) return remoteResult;
+>>>>>>> 09641cab (Source update 2026-12-10 19:03:34)
 
     const remote = remoteResult.map;
     const previous = readSyncState(storage, appKey);
