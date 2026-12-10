@@ -9,6 +9,77 @@
 
   const APP_KEY = /^[a-z][a-z0-9_-]{0,63}$/;
 
+  /* Fallback (受け皿) error classification.
+   *
+   * Historically a failed request was flattened to reason `http_<status>`
+   * and the response body was discarded (`data: null`), so callers could
+   * not tell a D1 quota exhaustion (code 7500 / DB_*_QUOTA_EXCEEDED) from
+   * an ordinary failure and the UI ended up showing a guessed reason.
+   * requestJson now keeps the parsed body on failure and adds:
+   *   errorKind: 'quota' | 'auth' | 'server_error' | 'network' | 'timeout'
+   *              | 'http_error' | 'unknown'
+   *   errorCode: the structured code from the body, when present
+   *   retryAfter: ISO timestamp from the body, when present
+   * The legacy fields (ok / reason / statusCode) are unchanged, and `data`
+   * on failure is the parsed body (previously always null), so existing
+   * callers keep working. */
+  function bodyErrorCode(data) {
+    if (!data || typeof data !== 'object') return null;
+    const candidates = [
+      data.error && typeof data.error === 'object' ? data.error.code : null,
+      typeof data.error === 'string' ? data.error : null,
+      data.code, data.errorCode, data.error_code
+    ];
+    for (const candidate of candidates) {
+      if (typeof candidate === 'string' && candidate) return candidate;
+      if (typeof candidate === 'number' && Number.isFinite(candidate)) return String(candidate);
+    }
+    return null;
+  }
+
+  function bodyRetryAfter(data) {
+    if (!data || typeof data !== 'object') return null;
+    const raw = data.retryAfter ?? data.retry_after
+      ?? (data.error && typeof data.error === 'object' ? (data.error.retryAfter ?? data.error.retry_after) : null);
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      // Small numbers cannot be epoch timestamps (900 as epoch is 1970); treat
+      // them as a wait duration in seconds (review r1). Epoch seconds start
+      // around 1e9 (2001-), epoch milliseconds around 1e12.
+      if (raw < 1e9) return new Date(Date.now() + raw * 1000).toISOString();
+      return new Date(raw < 1e12 ? raw * 1000 : raw).toISOString();
+    }
+    if (typeof raw === 'string' && raw) {
+      const parsed = Date.parse(raw);
+      if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
+      const asNumber = Number(raw);
+      if (Number.isFinite(asNumber) && asNumber > 0) return bodyRetryAfter({ retryAfter: asNumber });
+    }
+    return null;
+  }
+
+  function classifyHttpFailure(status, data) {
+    const errorCode = bodyErrorCode(data);
+    const retryAfter = bodyRetryAfter(data);
+    const codeText = String(errorCode || '').toUpperCase();
+    let errorKind = 'unknown';
+    // Auth status wins over a QUOTA-looking code (review r1): a 401/403 whose
+    // body happens to mention quota must not trigger quota suppression.
+    if (status === 401 || status === 403 || codeText === 'UNAUTHENTICATED' || codeText === 'UNAUTHORIZED') errorKind = 'auth';
+    else if (/QUOTA/.test(codeText) || codeText === '7500') errorKind = 'quota';
+    // A bare 429 is NOT classified as quota (review r1): generic rate limiting
+    // is not D1 quota exhaustion, and misclassification would suppress sync
+    // (snapshot AND push) for the whole suppression window. Only a structured
+    // quota code (handled above) earns the quota kind.
+    else if (status === 429) errorKind = 'http_error';
+    else if (Number.isInteger(status) && status >= 500) errorKind = 'server_error';
+    else if (Number.isInteger(status)) errorKind = 'http_error';
+    return { errorKind, errorCode, retryAfter };
+  }
+
+  function classifyTransportFailure(reason) {
+    return { errorKind: reason === 'timeout' ? 'timeout' : 'network', errorCode: null, retryAfter: null };
+  }
+
   function create({ baseUrl, fetchImpl = root.fetch, timeoutMs = 8000, retries = 1 } = {}) {
     const endpoint = String(baseUrl || '').replace(/\/+$/, '');
     if (!endpoint) throw new Error('sync gateway URL is required');
@@ -16,6 +87,8 @@
 
     async function requestJson(path, options = {}) {
       let lastReason = 'network';
+      let lastFailure = classifyTransportFailure('network');
+      let lastData = null;
       for (let attempt = 0; attempt <= retries; attempt += 1) {
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
         const timer = controller ? root.setTimeout(() => controller.abort(), timeoutMs) : null;
@@ -32,15 +105,21 @@
           try { data = await response.json(); } catch (_) { data = null; }
           if (response.ok) return { ok: true, data };
           lastReason = `http_${response.status}`;
-          if (response.status < 500 || attempt >= retries) return { ok: false, reason: lastReason, statusCode: response.status, data: null };
+          lastFailure = classifyHttpFailure(response.status, data);
+          lastData = data;
+          if (response.status < 500 || attempt >= retries) {
+            return { ok: false, reason: lastReason, statusCode: response.status, data: lastData, ...lastFailure };
+          }
         } catch (error) {
           lastReason = error && error.name === 'AbortError' ? 'timeout' : 'network';
-          if (attempt >= retries) return { ok: false, reason: lastReason, data: null };
+          lastFailure = classifyTransportFailure(lastReason);
+          lastData = null;
+          if (attempt >= retries) return { ok: false, reason: lastReason, data: null, ...lastFailure };
         } finally {
           if (timer) root.clearTimeout(timer);
         }
       }
-      return { ok: false, reason: lastReason, statusCode: null, data: null };
+      return { ok: false, reason: lastReason, statusCode: null, data: lastData, ...lastFailure };
     }
 
     async function getSnapshot(appKey) {
@@ -49,12 +128,12 @@
         const result = await requestJson(`/v1/apps/${encodeURIComponent(appKey)}/snapshot`);
         if (!result.ok) return result;
         if (!result.data || result.data.schema !== 'dt-world-sync-records' || !Array.isArray(result.data.records)) {
-          return { ok: false, reason: 'invalid_remote', data: null };
+          return { ok: false, reason: 'invalid_remote', errorKind: 'invalid_remote', errorCode: null, retryAfter: null, data: null };
         }
         if (result.data.records.length > 0) return result;
-        if (attempt >= retries) return { ok: false, reason: 'empty_remote', data: null };
+        if (attempt >= retries) return { ok: false, reason: 'empty_remote', errorKind: 'empty_remote', errorCode: null, retryAfter: null, data: null };
       }
-      return { ok: false, reason: 'empty_remote', data: null };
+      return { ok: false, reason: 'empty_remote', errorKind: 'empty_remote', errorCode: null, retryAfter: null, data: null };
     }
 
     async function pushChanges(appKey, changes, { deviceId = 'browser', clientVersion = 'gateway-client-v1' } = {}) {
@@ -155,6 +234,8 @@
 
     async function requestJson(path, options = {}) {
       let lastReason = 'network';
+      let lastFailure = classifyTransportFailure('network');
+      let lastData = null;
       for (let attempt = 0; attempt <= retries; attempt += 1) {
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
         let timer = null;
@@ -195,15 +276,21 @@
           const { response, data } = await Promise.race([request, deadline]);
           if (response.ok) return { ok: true, data };
           lastReason = `http_${response.status}`;
-          if (response.status < 500 || attempt >= retries) return { ok: false, reason: lastReason, statusCode: response.status, data: null };
+          lastFailure = classifyHttpFailure(response.status, data);
+          lastData = data;
+          if (response.status < 500 || attempt >= retries) {
+            return { ok: false, reason: lastReason, statusCode: response.status, data: lastData, ...lastFailure };
+          }
         } catch (error) {
           lastReason = error && error.name === 'AbortError' ? 'timeout' : 'network';
-          if (attempt >= retries) return { ok: false, reason: lastReason, data: null };
+          lastFailure = classifyTransportFailure(lastReason);
+          lastData = null;
+          if (attempt >= retries) return { ok: false, reason: lastReason, data: null, ...lastFailure };
         } finally {
           if (timer) root.clearTimeout(timer);
         }
       }
-      return { ok: false, reason: lastReason, statusCode: null, data: null };
+      return { ok: false, reason: lastReason, statusCode: null, data: lastData, ...lastFailure };
     }
 
     async function getSnapshot(appKey) {
@@ -211,7 +298,7 @@
       const result = await requestJson(`/v1/apps/${encodeURIComponent(appKey)}/snapshot`);
       if (!result.ok) return result;
       if (!result.data || result.data.schema !== 'dt-world-sync-records' || result.data.appKey !== appKey || !Array.isArray(result.data.records)) {
-        return { ok: false, reason: 'invalid_remote', data: null };
+        return { ok: false, reason: 'invalid_remote', errorKind: 'invalid_remote', errorCode: null, retryAfter: null, data: null };
       }
       return result;
     }
@@ -320,5 +407,5 @@
     return { getSnapshot, getManifest, getRecords, pushChanges, createDailyBackup, resolveRecords, resolveFromSourceSnapshot, addConflictCopies, listConflictCopies };
   }
 
-  root.DTSyncGatewayClient = { create, createLive };
+  root.DTSyncGatewayClient = { create, createLive, classifyHttpFailure, classifyTransportFailure, bodyErrorCode, bodyRetryAfter };
 })(typeof window !== 'undefined' ? window : globalThis);

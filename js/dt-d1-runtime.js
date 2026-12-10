@@ -43,6 +43,8 @@
   const RECOVERY_HOLD_PREFIX = 'dt_d1_recovery_hold_';
   const PENDING_PREFIX = 'dt_d1_pending_';
   const LAST_SYNC_PREFIX = 'dt_d1_last_sync_';
+  const LAST_SUCCESS_PREFIX = 'dt_d1_last_success_';
+  const DEGRADED_PREFIX = 'dt_d1_degraded_';
   const AUTO_RESOLUTIONS_PREFIX = 'dt_d1_auto_resolutions_';
   const CONFLICT_COPIES_PREFIX = 'dt_d1_conflict_copies_';
   // Stage 4 Wave 1: apps whose conflicts may auto-resolve. Diary is excluded
@@ -52,7 +54,7 @@
   // D1 migration history: 2026-10-20. JSONBin remains readable only through
   // explicit recovery tooling; normal tool execution must never contact it.
   const LEGACY_JSONBIN_RETIRED = true;
-  const RUNTIME_METADATA_KEY = /^(?:dt_d1_(?:sync_state|sync_conflict|pre_cutover_backup|recovery_backup|recovery_hold|local_updated|force_pull|pending|last_sync|runtime_backup|auto_resolutions|conflict_copies|manifest_wm)_|dt_sync_provider_|dt_sync_gateway_(?:url|key)$|dt_sync_device_id$)/i;
+  const RUNTIME_METADATA_KEY = /^(?:dt_d1_(?:sync_state|sync_conflict|pre_cutover_backup|recovery_backup|recovery_hold|local_updated|force_pull|pending|last_sync|last_success|degraded|runtime_backup|auto_resolutions|conflict_copies|manifest_wm)_|dt_sync_provider_|dt_sync_gateway_(?:url|key)$|dt_sync_device_id$)/i;
   const LIFECYCLE_SYNC_EVENTS = new Set(['pageshow', 'focus', 'visibilitychange']);
   let suppressLocalTracking = false;
   const patchedStorageInstances = new WeakSet();
@@ -646,6 +648,98 @@
     writePendingChanges(storage, appKey, pending.changes.filter(change => !accepted.has(change.recordKey)));
   }
 
+  /* Fallback (受け皿) degraded-state bookkeeping.
+   *
+   * Invariants (fallback-design-final §4.1 / §5.5):
+   * - A failed snapshot never touches local data and never advances the
+   *   baseline (writeSyncState is only reached after a successful read).
+   * - A failed push parks the changes in the pending list; because the
+   *   baseline was not advanced, the next sync re-derives and re-sends
+   *   them. Pending entries are removed only for server-accepted keys.
+   * The records below only *observe* failures/successes so the UI can
+   * report the state honestly; they never gate local editing. */
+  const QUOTA_DEFAULT_SUPPRESS_MS = 15 * 60 * 1000;
+
+  function failureInfo(result) {
+    const kind = typeof result?.errorKind === 'string' && result.errorKind
+      ? result.errorKind
+      : result?.reason === 'timeout' ? 'timeout'
+        : result?.reason === 'network' ? 'network'
+          : Number.isInteger(result?.statusCode) && result.statusCode >= 500 ? 'server_error'
+            : Number.isInteger(result?.statusCode) && (result.statusCode === 401 || result.statusCode === 403) ? 'auth'
+              : typeof result?.reason === 'string' && result.reason ? result.reason : 'unknown';
+    return {
+      kind,
+      reason: typeof result?.reason === 'string' ? result.reason : null,
+      errorCode: typeof result?.errorCode === 'string' ? result.errorCode : null,
+      statusCode: Number.isInteger(result?.statusCode) ? result.statusCode : null,
+      retryAfter: typeof result?.retryAfter === 'string' ? result.retryAfter : null
+    };
+  }
+
+  function readDegradedState(storage, appKey) {
+    try {
+      const parsed = JSON.parse(storage.getItem(`${DEGRADED_PREFIX}${appKey}`) || '');
+      if (parsed?.version === 1 && typeof parsed.kind === 'string') return parsed;
+    } catch (_) { /* invalid degraded record is treated as no degradation */ }
+    return null;
+  }
+
+  function writeDegradedState(storage, appKey, info, axis) {
+    // Do not let a later non-quota failure erase an active quota suppression
+    // (review r1): the degraded record is a single slot, so overwriting it
+    // with e.g. a server_error would lift the suppression early and resume
+    // spending reads against an exhausted quota. The quota observation stays
+    // authoritative until its window passes or a sync succeeds.
+    if (info.kind !== 'quota') {
+      const existing = readDegradedState(storage, appKey);
+      if (existing && existing.kind === 'quota' && existing.suppressUntil
+        && Date.parse(existing.suppressUntil) > Date.now()) return;
+    }
+    const at = new Date();
+    let suppressUntil = null;
+    if (info.kind === 'quota') {
+      const retryAt = info.retryAfter ? Date.parse(info.retryAfter) : NaN;
+      suppressUntil = new Date(Number.isNaN(retryAt) ? at.getTime() + QUOTA_DEFAULT_SUPPRESS_MS : retryAt).toISOString();
+    }
+    try {
+      storage.setItem(`${DEGRADED_PREFIX}${appKey}`, JSON.stringify({
+        version: 1, appKey, at: at.toISOString(), axis: axis || 'read',
+        kind: info.kind, reason: info.reason, errorCode: info.errorCode,
+        statusCode: info.statusCode, retryAfter: info.retryAfter, suppressUntil
+      }));
+    } catch (_) { /* observation only; sync behaviour is unaffected */ }
+  }
+
+  function clearDegradedState(storage, appKey) {
+    try { storage.removeItem(`${DEGRADED_PREFIX}${appKey}`); } catch (_) { /* ignore */ }
+  }
+
+  function quotaSuppressed(storage, appKey, now = Date.now()) {
+    const degraded = readDegradedState(storage, appKey);
+    if (!degraded || degraded.kind !== 'quota' || !degraded.suppressUntil) return null;
+    const until = Date.parse(degraded.suppressUntil);
+    if (Number.isNaN(until) || until <= now) return null;
+    return degraded;
+  }
+
+  function readLastSuccess(storage, appKey) {
+    try {
+      const parsed = JSON.parse(storage.getItem(`${LAST_SUCCESS_PREFIX}${appKey}`) || '');
+      if (parsed?.version === 1 && typeof parsed.at === 'string') return parsed;
+    } catch (_) { /* no success recorded yet */ }
+    return null;
+  }
+
+  function writeLastSuccess(storage, appKey, result) {
+    try {
+      storage.setItem(`${LAST_SUCCESS_PREFIX}${appKey}`, JSON.stringify({
+        version: 1, appKey, at: new Date().toISOString(),
+        status: typeof result?.status === 'string' ? result.status : 'synced'
+      }));
+    } catch (_) { /* diagnostic only */ }
+  }
+
   function connectionSettings(appKey, storage) {
     const provider = storage.getItem(`dt_sync_provider_${appKey}`);
     const baseUrl = storage.getItem('dt_sync_gateway_url') || '';
@@ -966,9 +1060,29 @@
     if (!settings || !root.DTSyncGatewayClient?.createLive) return { ok: false, reason: 'not_enabled' };
     if (isRecoveryHeld(storage, appKey)) return { ok: false, reason: 'recovery_hold' };
     const client = root.DTSyncGatewayClient.createLive({ baseUrl: settings.baseUrl, syncKey: settings.syncKey, timeoutMs: 7000, retries: 1 });
+    // Quota suppression (§3.4/§4.1): while a previously observed quota
+    // exhaustion is still inside its suppression window, do not spend
+    // reads re-confirming it. Local data stays fully usable; the stored
+    // observation is returned so the UI can state the reason honestly.
+    const suppressed = quotaSuppressed(storage, appKey);
+    if (suppressed) {
+      return {
+        ok: false, reason: 'quota_wait', errorKind: 'quota',
+        errorCode: suppressed.errorCode, statusCode: suppressed.statusCode,
+        retryAfter: suppressed.retryAfter, suppressUntil: suppressed.suppressUntil,
+        pendingCount: readPendingChanges(storage, appKey).changes.length
+      };
+    }
     const current = await collectCurrent(storage, appKey);
     const remoteResult = await fetchRemoteRecords(client, storage, appKey, current);
-    if (!remoteResult.ok) return remoteResult;
+    if (!remoteResult.ok) {
+      // Remote fetch failure (manifest/diff or snapshot fallback): local
+      // data is untouched and the baseline is not advanced (writeSyncState
+      // below is unreachable from here).
+      const info = failureInfo(remoteResult);
+      writeDegradedState(storage, appKey, info, 'read');
+      return { ...remoteResult, ...info, errorKind: info.kind, pendingCount: readPendingChanges(storage, appKey).changes.length };
+    }
 
     const remote = remoteResult.map;
     const previous = readSyncState(storage, appKey);
@@ -1240,10 +1354,16 @@
         deviceId: settings.deviceId, clientVersion: 'dt-d1-runtime-v2'
       });
       if (!result.ok) {
+        // Push failure: park every unaccepted change in the pending list.
+        // The baseline is not advanced (writeSyncState is below), so the
+        // next sync re-derives the same changes from local data and
+        // re-sends them; nothing is dropped silently.
         const byRecordKey = new Map();
         for (const change of [...pendingBeforePush, ...pushChanges]) byRecordKey.set(change.recordKey, change);
         writePendingChanges(storage, appKey, [...byRecordKey.values()]);
-        return result;
+        const info = failureInfo(result);
+        writeDegradedState(storage, appKey, info, 'write');
+        return { ...result, ...info, errorKind: info.kind, pendingCount: byRecordKey.size };
       }
       pushResults.push(result.data || {});
     }
@@ -1337,11 +1457,21 @@
     writeConflictState(storage, appKey, conflicts);
     const pulledCount = pullEntries.length + stalePullEntries.length;
     const changed = pulledCount + pushedCount;
-    if (conflicts.length) return { ok: true, status: 'conflict', changed, pulled: pulledCount, pushed: pushedCount, conflicts, autoResolved };
-    if (pulledCount && pushedCount) return { ok: true, status: 'synced', changed, pulled: pulledCount, pushed: pushedCount, autoResolved };
-    if (pulledCount) return { ok: true, status: 'pulled', changed: pulledCount, pulled: pulledCount, pushed: 0, autoResolved };
-    if (pushedCount) return { ok: true, status: 'pushed', changed: pushedCount, pulled: 0, pushed: pushedCount, autoResolved };
-    return { ok: true, status: 'unchanged', changed: 0, pulled: 0, pushed: 0, autoResolved };
+    // A completed read (even one ending in conflicts) proves the server is
+    // reachable again: record the success and lift any degraded marker.
+    // pendingCount is attached so callers never have to guess whether
+    // unaccepted changes remain; the panel must not show "synced" while
+    // it is non-zero.
+    const finishOk = (result) => {
+      writeLastSuccess(storage, appKey, result);
+      clearDegradedState(storage, appKey);
+      return { ...result, pendingCount: readPendingChanges(storage, appKey).changes.length };
+    };
+    if (conflicts.length) return finishOk({ ok: true, status: 'conflict', changed, pulled: pulledCount, pushed: pushedCount, conflicts, autoResolved });
+    if (pulledCount && pushedCount) return finishOk({ ok: true, status: 'synced', changed, pulled: pulledCount, pushed: pushedCount, autoResolved });
+    if (pulledCount) return finishOk({ ok: true, status: 'pulled', changed: pulledCount, pulled: pulledCount, pushed: 0, autoResolved });
+    if (pushedCount) return finishOk({ ok: true, status: 'pushed', changed: pushedCount, pulled: 0, pushed: pushedCount, autoResolved });
+    return finishOk({ ok: true, status: 'unchanged', changed: 0, pulled: 0, pushed: 0, autoResolved });
   }
 
   function readConflictState(storage, appKey) {
@@ -1362,11 +1492,28 @@
 
   function writeLastSync(storage, appKey, result) {
     try {
+      const info = result?.ok === true
+        ? { kind: null, errorCode: null, statusCode: null, retryAfter: null }
+        : failureInfo(result || {});
+      const lastSuccess = readLastSuccess(storage, appKey);
       storage.setItem(`${LAST_SYNC_PREFIX}${appKey}`, JSON.stringify({
         version: 1, appKey, at: new Date().toISOString(),
         ok: result?.ok === true,
         status: typeof result?.status === 'string' ? result.status : (result?.ok ? 'unknown' : 'error'),
         reason: typeof result?.reason === 'string' ? result.reason : null,
+        // Fallback additions (additive; older readers ignore them): the
+        // classified failure kind/code, how many changes are still
+        // unaccepted on this device, and when a sync last fully succeeded.
+        // The panel uses these to avoid ever showing "synced" while
+        // pending changes remain.
+        errorKind: info.kind,
+        errorCode: info.errorCode,
+        statusCode: info.statusCode,
+        retryAfter: info.retryAfter,
+        pendingCount: Number.isInteger(result?.pendingCount)
+          ? result.pendingCount
+          : readPendingChanges(storage, appKey).changes.length,
+        lastSuccessAt: lastSuccess ? lastSuccess.at : null,
         pulled: Number.isInteger(result?.pulled) ? result.pulled : 0,
         pushed: Number.isInteger(result?.pushed) ? result.pushed : 0,
         changed: Number.isInteger(result?.changed) ? result.changed : 0,
@@ -1555,7 +1702,12 @@
         : typeof error?.message === 'string' ? error.message : '';
     const reason = /^[a-z][a-z0-9_-]{1,63}$/.test(candidate) ? candidate : 'runtime_error';
     const statusCode = Number.isInteger(error?.statusCode) ? error.statusCode : null;
-    return { ok: false, reason, statusCode };
+    const info = failureInfo(error || {});
+    return {
+      ok: false, reason, statusCode,
+      errorKind: info.kind === 'unknown' ? null : info.kind,
+      errorCode: info.errorCode, retryAfter: info.retryAfter
+    };
   }
 
   const appRunLocks = new Map();
@@ -1834,6 +1986,9 @@
       syncAppNow: key => syncAppNow(key, root.localStorage),
       resolveConflicts: (key, source) => resolveConflicts(key, source, root.localStorage),
       pendingConflicts: key => readConflictState(root.localStorage, key).conflicts,
+      pendingChanges: key => readPendingChanges(root.localStorage, key).changes,
+      degradedState: key => readDegradedState(root.localStorage, key),
+      lastSuccess: key => readLastSuccess(root.localStorage, key),
       lastSync: key => readLastSync(root.localStorage, key),
       enabledAppKeys: () => enabledAppKeys(root.localStorage),
       isLegacySyncDisabled: key => isLegacySyncDisabled(key, root.localStorage),
@@ -1845,8 +2000,8 @@
     };
   }
 
-  root.DTSyncRuntimeCore = { appKeyFromPath, stableStringify, classifyRecord, mergeCalendarPayloads, explicitResolutionDecision, autoResolveDecision, normalizeRuntimeError, enabledAppKeys, automaticAppKeys, isLegacySyncDisabled, isRecoveryHeld, shouldBlockLegacyJsonBin, shouldScheduleStorageKey, shouldSyncOnLifecycle, shouldReloadAfterPull };
-  root.DTD1Runtime = root.DTD1Runtime || { appKeyFromPath, syncApp, syncEnabledApps, classifyRecord, resolveConflicts, pendingConflicts: (key, storage = root.localStorage) => readConflictState(storage, key).conflicts, autoResolutions: (key, storage = root.localStorage) => readAutoResolutions(storage, key), conflictCopies: (key, storage = root.localStorage) => readConflictCopies(storage, key), enabledAppKeys };
+  root.DTSyncRuntimeCore = { appKeyFromPath, stableStringify, classifyRecord, mergeCalendarPayloads, explicitResolutionDecision, autoResolveDecision, normalizeRuntimeError, failureInfo, enabledAppKeys, automaticAppKeys, isLegacySyncDisabled, isRecoveryHeld, shouldBlockLegacyJsonBin, shouldScheduleStorageKey, shouldSyncOnLifecycle, shouldReloadAfterPull };
+  root.DTD1Runtime = root.DTD1Runtime || { appKeyFromPath, syncApp, syncEnabledApps, classifyRecord, resolveConflicts, pendingConflicts: (key, storage = root.localStorage) => readConflictState(storage, key).conflicts, pendingChanges: (key, storage = root.localStorage) => readPendingChanges(storage, key).changes, degradedState: (key, storage = root.localStorage) => readDegradedState(storage, key), lastSuccess: (key, storage = root.localStorage) => readLastSuccess(storage, key), autoResolutions: (key, storage = root.localStorage) => readAutoResolutions(storage, key), conflictCopies: (key, storage = root.localStorage) => readConflictCopies(storage, key), enabledAppKeys };
   // Legacy shortcodes remain responsible for rendering their UI, but their
   // JSONBin routines must stop at the provider cutover boundary.
   root.DTD1LegacySync = {

@@ -39,7 +39,31 @@
     remote_newer: 'D1の方が新しい',
     not_enabled: '同期が有効になっていない',
     network_error: '通信エラー',
-    runtime_error: '実行時エラー'
+    runtime_error: '実行時エラー',
+    quota_wait: 'サーバーの読み取り上限に達している',
+    http_400: 'サーバーからエラー応答が返った',
+    http_401: 'ログインの有効期限が切れている',
+    http_403: 'ログインの有効期限が切れている',
+    http_429: 'サーバーの上限に達している',
+    http_500: 'サーバーからエラー応答が返った',
+    http_502: 'サーバーからエラー応答が返った',
+    http_503: 'サーバーからエラー応答が返った',
+    network: 'インターネットに接続されていない',
+    timeout: 'サーバーからの応答が時間切れになった'
+  };
+  /* 失敗の種別（gateway が返す errorKind）ごとの短ラベル。理由が判別できない
+     失敗は推測せず「同期エラー（原因不明）」として出す（受け皿設計 §3.1/§6）。 */
+  const ERROR_KIND_JA = {
+    quota: '上限待機',
+    offline: 'オフライン',
+    network: 'オフライン',
+    timeout: '応答なし',
+    server_error: 'サーバーエラー',
+    auth: '要再ログイン',
+    http_error: '同期エラー',
+    invalid_remote: '同期エラー',
+    empty_remote: '同期エラー',
+    unknown: '同期エラー'
   };
   const SETTINGS_URL = '/project-x/sync-settings/';
   /* ツール自身のヘッダー内同期表示（dt-d1-tool-bridge の STATUS_TARGETS と同じ実物）。
@@ -133,22 +157,63 @@
     return s.length > 44 ? `${s.slice(0, 20)}…${s.slice(-18)}` : s;
   }
 
+  function readPending(appKey) {
+    try {
+      if (window.DTD1Runtime && typeof window.DTD1Runtime.pendingChanges === 'function') {
+        const list = window.DTD1Runtime.pendingChanges(appKey);
+        if (Array.isArray(list)) return list;
+      }
+      const parsed = JSON.parse(window.localStorage.getItem(`dt_d1_pending_${appKey}`) || '');
+      if (parsed && parsed.version === 1 && Array.isArray(parsed.changes)) return parsed.changes;
+    } catch (_) { /* no pending record */ }
+    return [];
+  }
+
+  /* 状態の優先順位（受け皿設計 §6.2）:
+     要行動（競合・認証失効）＞ 理由つき劣化（上限/オフライン/応答なし/
+     サーバーエラー）＋未送信件数 ＞ 保存待ち ＞ 同期済み。
+     未送信が1件でもある間は「同期済み」とは出さない。 */
   function currentState(appKey) {
     const enabled = readEnabled(appKey);
     const conflicts = readConflicts(appKey);
+    const pending = readPending(appKey);
     const last = readLastSync(appKey);
-    if (!enabled) return { kind: 'off', label: 'SYNC OFF', conflicts, last };
-    if (conflicts.length) return { kind: 'conflict', label: `競合 ${conflicts.length}件`, conflicts, last };
-    if (last && last.ok === false) return { kind: 'error', label: '同期エラー', conflicts, last };
-    if (last) return { kind: 'ok', label: '同期OK', conflicts, last };
-    return { kind: 'unknown', label: '未確認', conflicts, last };
+    const pendingCount = Math.max(
+      pending.length,
+      last && Number.isInteger(last.pendingCount) ? last.pendingCount : 0
+    );
+    const base = { conflicts, pending, pendingCount, last };
+    if (!enabled) return { kind: 'off', label: 'SYNC OFF', ...base };
+    if (conflicts.length) return { kind: 'conflict', label: `競合 ${conflicts.length}件`, ...base };
+    if (last && last.ok === false) {
+      const errorKind = typeof last.errorKind === 'string' && last.errorKind
+        ? last.errorKind
+        : last.reason === 'quota_wait' ? 'quota'
+          : last.reason === 'network' ? 'network'
+            : last.reason === 'timeout' ? 'timeout' : 'unknown';
+      const suffix = pendingCount ? ` · 未送信${pendingCount}` : '';
+      if (errorKind === 'auth') return { kind: 'error', label: `要再ログイン${suffix}`, errorKind, ...base };
+      return { kind: 'degraded', label: `${ERROR_KIND_JA[errorKind] || '同期エラー'}${suffix}`, errorKind, ...base };
+    }
+    if (pendingCount) return { kind: 'pending', label: `保存待ち ${pendingCount}件`, ...base };
+    if (last) return { kind: 'ok', label: `同期済み ${fmtTime(last.lastSuccessAt || last.at)}`, ...base };
+    return { kind: 'unknown', label: '未確認', ...base };
   }
 
   function lastSummary(last) {
     if (!last) return 'この端末ではまだ同期記録がありません';
     const parts = [];
-    if (last.ok === false) parts.push(`エラー${last.reason ? `（${REASON_JA[last.reason] || last.reason}）` : ''}`);
-    else if (last.status === 'unchanged') parts.push('変更なし');
+    if (last.ok === false) {
+      parts.push(`エラー${last.reason ? `（${REASON_JA[last.reason] || last.reason}）` : ''}`);
+      if (last.errorKind === 'quota') {
+        // The gateway quota kind does not distinguish read vs write quota;
+        // do not assert 読み取り上限 specifically (review r1).
+        parts.push(last.retryAfter
+          ? `サーバーの利用上限は ${fmtTime(last.retryAfter)} ごろにリセットされる予定`
+          : 'サーバーの利用上限に達しています');
+      }
+      if (last.lastSuccessAt) parts.push(`表示中: ${fmtTime(last.lastSuccessAt)} 時点の端末データ`);
+    } else if (last.status === 'unchanged') parts.push('変更なし');
     else {
       if (last.pushed) parts.push(`送信 ${last.pushed}`);
       if (last.pulled) parts.push(`受信 ${last.pulled}`);
@@ -911,8 +976,32 @@
   animation: dtsp-pulse 1.1s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
-/* 競合: requires user attention (pulsing ringed ◆) */
+/* 競合: 要行動のため赤（受け皿設計 §6.1: 赤は「今すぐ行動できて、行動が
+   必要な」ものだけ。競合・保存失敗・オンラインで解消できる認証失効） */
 .dtsp-chip.dtsp-chip[data-kind="conflict"] {
+  --_dot-bg: #f87171;
+  --_dot-glow: rgba(239, 68, 68, 0.64);
+  --_chip-bg: rgba(31, 10, 14, 0.86);
+  --_chip-bg-hover: rgba(44, 14, 20, 0.94);
+  --_chip-bg-active: rgba(24, 8, 11, 0.92);
+  --_chip-ring: rgba(248, 113, 113, 0.54);
+  --_chip-ring-hover: rgba(252, 165, 165, 0.84);
+  --_chip-glow: rgba(239, 68, 68, 0.30);
+  --_chip-ink: #fee2e2;
+  --_chip-ink-hover: #fff1f2;
+}
+
+.dtsp-chip.dtsp-chip[data-kind="conflict"] .dtsp-dot {
+  box-shadow:
+    0 0 0 2px rgba(248, 113, 113, 0.28),
+    0 0 10px var(--_dot-glow) !important;
+  animation: dtsp-pulse 1.8s ease-in-out infinite;
+}
+
+/* 劣化（上限待機・オフライン・応答なし・サーバーエラー）: アンバー。
+   障害に起因して今は解消できない状態は赤にしない（受け皿設計 §6.1） */
+.dtsp-chip.dtsp-chip[data-kind="degraded"],
+.dtsp-chip.dtsp-chip[data-kind="pending"] {
   --_dot-bg: #fbbf24;
   --_dot-glow: rgba(251, 191, 36, 0.64);
   --_chip-bg: rgba(28, 20, 8, 0.84);
@@ -925,11 +1014,11 @@
   --_chip-ink-hover: #fff8e1;
 }
 
-.dtsp-chip.dtsp-chip[data-kind="conflict"] .dtsp-dot {
+.dtsp-chip.dtsp-chip[data-kind="degraded"] .dtsp-dot,
+.dtsp-chip.dtsp-chip[data-kind="pending"] .dtsp-dot {
   box-shadow:
     0 0 0 2px rgba(251, 191, 36, 0.28),
     0 0 10px var(--_dot-glow) !important;
-  animation: dtsp-pulse 1.8s ease-in-out infinite;
 }
 
 /* エラー: static high-clarity alert (static ringed ◆) */
@@ -1434,7 +1523,7 @@
 
     let revisionsLoaded = false;
 
-    const SHORT_LABEL = { ok: 'OK', conflict: '競合', error: 'エラー', off: 'OFF', unknown: '未確認', syncing: 'SYNC' };
+    const SHORT_LABEL = { ok: 'OK', conflict: '競合', error: '要再ログイン', degraded: '同期エラー', pending: '保存待ち', off: 'OFF', unknown: '未確認', syncing: 'SYNC' };
     function renderChip(state) {
       chip.dataset.kind = state.kind;
       chip.querySelector('.dtsp-chip-label').textContent = compactChip() ? (SHORT_LABEL[state.kind] || state.label) : `SYNC · ${state.label}`;
@@ -1444,7 +1533,7 @@
 
     function renderPanel(state) {
       const tool = TOOL_NAMES[appKey] || appKey;
-      const statusText = { ok: '正常', conflict: '競合あり', error: 'エラー', off: 'オフ', unknown: '未確認' }[state.kind];
+      const statusText = { ok: '正常', conflict: '競合あり', error: '要再ログイン', degraded: '同期できていない（端末データで継続中）', pending: '保存待ち', off: 'オフ', unknown: '未確認' }[state.kind];
       let html = `
       <div class="dtsp-head">
         <div><div class="dtsp-title">SYNC STATUS</div><div class="dtsp-tool">${tool}</div></div>
@@ -1454,8 +1543,11 @@
         <div class="dtsp-row"><dt>同期先</dt><dd>${state.kind === 'off' ? 'オフ（この端末のみ）' : 'D1（Cloudflare）'}</dd></div>
         <div class="dtsp-row"><dt>状態</dt><dd>${statusText}</dd></div>
         <div class="dtsp-row"><dt>前回同期</dt><dd>${state.last ? `${fmtTime(state.last.at)}${fmtRelative(state.last.at)}` : '記録なし'}</dd></div>
+        <div class="dtsp-row"><dt>最終成功</dt><dd>${state.last && state.last.lastSuccessAt ? `${fmtTime(state.last.lastSuccessAt)}${fmtRelative(state.last.lastSuccessAt)}` : '記録なし'}</dd></div>
+        <div class="dtsp-row"><dt>未送信</dt><dd>${state.pendingCount ? `${state.pendingCount}件（この端末に保存済み・回復後にこの端末で開くと自動で送信を試みます）` : 'なし'}</dd></div>
         <div class="dtsp-row"><dt>結果</dt><dd>${lastSummary(state.last)}</dd></div>
-      </dl>`;
+      </dl>
+      ${state.pendingCount ? '<p class="dtsp-note">ブラウザのデータを消去すると、未送信の変更は失われます。</p>' : ''}`;
       if (state.conflicts.length) {
         html += '<div class="dtsp-sec"><h4>保留中の競合</h4>';
         for (const c of state.conflicts) {
@@ -1578,6 +1670,10 @@
     window.setTimeout(refresh, 4000);
     window.setTimeout(refresh, 12000);
   }
+
+  /* 状態計算だけを切り出して公開する（他ツールへの段階展開とテスト用）。
+     描画は従来どおり init() 側が担う。 */
+  window.DTSyncPanelCore = { currentState, readLastSync, readPending, readConflicts, lastSummary, ERROR_KIND_JA };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
   else init();
