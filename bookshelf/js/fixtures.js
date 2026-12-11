@@ -29,15 +29,15 @@
 
   // direction: "rtl" = 右開き（漫画）, "ltr" = 左開き
   const BOOKS = [
-    { file_id: "bk-kando04", created_at: now - 86400 * 8, folder_id: "fld-kando", title: "数学のかんどころ04 大学数学の基礎", series_name: "数学のかんどころ", volume_no: 4, file_size: 11816, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 5, hidden_pages: [], direction: "ltr", cover_hue: 222, publisher: "共立出版" },
-    { file_id: "bk-kando02", created_at: now - 86400 * 3, folder_id: "fld-kando", title: "数学のかんどころ02 理系のための行列・行列式", series_name: "数学のかんどころ", volume_no: 2, file_size: 11816, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 5, hidden_pages: [], direction: "ltr", cover_hue: 205, publisher: "共立出版" },
+    { file_id: "bk-kando04", created_at: now - 86400 * 8, folder_id: "fld-kando", title: "数学のかんどころ04 大学数学の基礎", series_name: "数学のかんどころ", volume_no: 4, file_size: 11816, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 5, hidden_pages: [], direction: "ltr", cover_hue: 222, publisher: "共立出版", text_status: "ready" },
+    { file_id: "bk-kando02", created_at: now - 86400 * 3, folder_id: "fld-kando", title: "数学のかんどころ02 理系のための行列・行列式", series_name: "数学のかんどころ", volume_no: 2, file_size: 11816, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 5, hidden_pages: [], direction: "ltr", cover_hue: 205, publisher: "共立出版", text_status: "empty" },
     { file_id: "bk-kando27", created_at: now - 86400 * 12, folder_id: "fld-kando", title: "数学のかんどころ27 コンパスと定規の幾何学", series_name: "数学のかんどころ", volume_no: 27, file_size: 11816, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 5, hidden_pages: [], direction: "ltr", cover_hue: 160, publisher: "共立出版" },
     { file_id: "bk-kando37", created_at: now - 86400 * 5, folder_id: "fld-kando", title: "数学のかんどころ37 有理型関数", series_name: "数学のかんどころ", volume_no: 37, file_size: 11816, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 5, hidden_pages: [], direction: "ltr", cover_hue: 262, publisher: "共立出版" },
     { file_id: "bk-kando38", created_at: now - 86400 * 1, folder_id: "fld-kando", title: "数学のかんどころ38 多変数の微積分", series_name: "数学のかんどころ", volume_no: 38, file_size: 11816, total_pages: null, cover_aspect: 0.707, cover_page: 1, start_page: null, hidden_pages: [], direction: "ltr", cover_hue: 18, publisher: "共立出版" },
     { file_id: "bk-biseki", created_at: now - 86400 * 2, folder_id: "fld-kosen", title: "新微分積分I問題集 改訂版", series_name: null, volume_no: null, file_size: 11816, total_pages: 30, cover_aspect: 0.794, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 210, publisher: "大日本図書" },
-    { file_id: "bk-ronri", created_at: now - 86400 * 4, folder_id: "fld-kosen", title: "論理回路入門", series_name: null, volume_no: null, file_size: 11816, total_pages: 30, cover_aspect: 0.794, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 96, publisher: "" },
-    { file_id: "bk-suuchi", created_at: now - 86400 * 6, folder_id: "fld-kosen", title: "数値計算", series_name: null, volume_no: null, file_size: 11816, total_pages: 30, cover_aspect: 0.794, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 36, publisher: "" },
-    { file_id: "bk-manga01", created_at: now - 86400 * 7, folder_id: "fld-manga", title: "サンプル漫画01 はじまりの巻", series_name: "サンプル漫画", volume_no: 1, file_size: 13720, total_pages: 24, pdf: "fixtures/manga.pdf", cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "rtl", cover_hue: 348, publisher: "" },
+    { file_id: "bk-ronri", created_at: now - 86400 * 4, folder_id: "fld-kosen", title: "論理回路入門", series_name: null, volume_no: null, file_size: 11816, total_pages: 30, cover_aspect: 0.794, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 96, publisher: "", text_status: "pending" },
+    { file_id: "bk-suuchi", created_at: now - 86400 * 6, folder_id: "fld-kosen", title: "数値計算", series_name: null, volume_no: null, file_size: 11816, total_pages: 30, cover_aspect: 0.794, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 36, publisher: "", text_status: "failed" },
+    { file_id: "bk-manga01", created_at: now - 86400 * 7, folder_id: "fld-manga", title: "サンプル漫画01 はじまりの巻", series_name: "サンプル漫画", volume_no: 1, file_size: 13720, total_pages: 24, pdf: "fixtures/manga.pdf", cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "rtl", cover_hue: 348, publisher: "", text_status: "ready" },
     { file_id: "bk-manga02", created_at: now - 86400 * 1, folder_id: "fld-manga", title: "サンプル漫画02 つづきの巻", series_name: "サンプル漫画", volume_no: 2, file_size: 13720, total_pages: 24, pdf: "fixtures/manga.pdf", cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "rtl", cover_hue: 318, publisher: "" },
     { file_id: "bk-bunko01", created_at: now - 86400 * 10, folder_id: "fld-bunko-a", title: "文庫シリーズ01 はじまり", series_name: "文庫シリーズ", volume_no: 1, file_size: 11816, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 200, publisher: "" },
     { file_id: "bk-bunko02", created_at: now - 86400 * 9, folder_id: "fld-bunko-a", title: "文庫シリーズ02 ひろがり", series_name: "文庫シリーズ", volume_no: 2, file_size: 11816, total_pages: 30, cover_aspect: 0.707, cover_page: 1, start_page: 3, hidden_pages: [], direction: "ltr", cover_hue: 230, publisher: "" },
@@ -72,11 +72,144 @@
     partner: {},
   };
 
+  // 本文検索（ラウンド17 Phase 2）: 索引フィクスチャ。sha256 は生成時に正準形で計算済み。
+  // bk-biseki は意図的に sha256 が壊れており、検証不合格→自動取り直し→失敗表示の検証用。
+  const TEXT_INDEXES = {
+ "bk-kando04": {
+  "v": 1,
+  "file_id": "bk-kando04",
+  "content_version": "fixture-v1",
+  "source_md5": "0123456789abcdef0123456789abcdef",
+  "spec": "pymupdf-1.28/txt-v1",
+  "generation": 1,
+  "pages": 30,
+  "pages_with_text": 30,
+  "pages_failed": 0,
+  "sha256": "3d0c2371d69722a3a3dbd611dc6ad835e6b8d0f80f412af444e6c3bbfee80af9",
+  "texts": [
+   "第1ページ 大学数学の基礎として行列の計算を練習する。",
+   "第2ページ 大学数学の基礎として行列の計算を練習する。",
+   "第3ページ 大学数学の基礎として行列の計算を練習する。",
+   "第4ページ 大学数学の基礎として行列の計算を練習する。",
+   "第1章 行列の基本 行列の加法と乗法について学ぶ。行列の積は順序に注意する。",
+   "第6ページ 大学数学の基礎として行列の計算を練習する。",
+   "第7ページ 大学数学の基礎として行列の計算を練習する。",
+   "第8ページ 大学数学の基礎として行列の計算を練習する。",
+   "第9ページ 大学数学の基礎として行列の計算を練習する。",
+   "第10ページ 大学数学の基礎として行列の計算を練習する。",
+   "第11ページ 大学数学の基礎として行列の計算を練習する。",
+   "固有値と固有ベクトル 行列の対角化を考える。",
+   "第13ページ 大学数学の基礎として行列の計算を練習する。",
+   "第14ページ 大学数学の基礎として行列の計算を練習する。",
+   "第15ページ 大学数学の基礎として行列の計算を練習する。",
+   "第16ページ 大学数学の基礎として行列の計算を練習する。",
+   "第17ページ 大学数学の基礎として行列の計算を練習する。",
+   "固有値の求め方 固有方程式を解くと固有値が得られ、固有値から固有ベクトルが決まる。",
+   "第19ページ 大学数学の基礎として行列の計算を練習する。",
+   "第20ページ 大学数学の基礎として行列の計算を練習する。",
+   "第21ページ 大学数学の基礎として行列の計算を練習する。",
+   "第22ページ 大学数学の基礎として行列の計算を練習する。",
+   "第23ページ 大学数学の基礎として行列の計算を練習する。",
+   "第24ページ 大学数学の基礎として行列の計算を練習する。",
+   "行列式の性質 行列式は行列の重要な不変量である。",
+   "第26ページ 大学数学の基礎として行列の計算を練習する。",
+   "第27ページ 大学数学の基礎として行列の計算を練習する。",
+   "第28ページ 大学数学の基礎として行列の計算を練習する。",
+   "第29ページ 大学数学の基礎として行列の計算を練習する。",
+   "第30ページ 大学数学の基礎として行列の計算を練習する。"
+  ]
+ },
+ "bk-manga01": {
+  "v": 1,
+  "file_id": "bk-manga01",
+  "content_version": "fixture-v1",
+  "source_md5": "fedcba9876543210fedcba9876543210",
+  "spec": "pymupdf-1.28/txt-v1",
+  "generation": 1,
+  "pages": 24,
+  "pages_with_text": 6,
+  "pages_failed": 0,
+  "sha256": "544a3f85fea125d44fc2bc932454360f24ecfc0d9bb9af7cb4a05e54daec9dec",
+  "texts": [
+   "",
+   "",
+   "冒険の始まりだ 行くぞ",
+   "まって わたしも行く",
+   "",
+   "",
+   "",
+   "",
+   "冒険はまだ始まったばかりだ 冒険の地図を広げる",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "つよい敵が現れた",
+   "",
+   "",
+   "",
+   "",
+   "仲間が増えた",
+   "",
+   "",
+   "",
+   "次の冒険へつづく"
+  ]
+ },
+ "bk-kando27": {
+  "v": 1,
+  "file_id": "bk-kando27",
+  "content_version": "fixture-v1",
+  "source_md5": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "spec": "pymupdf-1.28/txt-v1",
+  "generation": 1,
+  "pages": 30,
+  "pages_with_text": 30,
+  "pages_failed": 0,
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "texts": [
+   "幾何学の問題 1 コンパスと定規で作図する。",
+   "幾何学の問題 2 コンパスと定規で作図する。",
+   "幾何学の問題 3 コンパスと定規で作図する。",
+   "幾何学の問題 4 コンパスと定規で作図する。",
+   "幾何学の問題 5 コンパスと定規で作図する。",
+   "幾何学の問題 6 コンパスと定規で作図する。",
+   "幾何学の問題 7 コンパスと定規で作図する。",
+   "幾何学の問題 8 コンパスと定規で作図する。",
+   "幾何学の問題 9 コンパスと定規で作図する。",
+   "幾何学の問題 10 コンパスと定規で作図する。",
+   "幾何学の問題 11 コンパスと定規で作図する。",
+   "幾何学の問題 12 コンパスと定規で作図する。",
+   "幾何学の問題 13 コンパスと定規で作図する。",
+   "幾何学の問題 14 コンパスと定規で作図する。",
+   "幾何学の問題 15 コンパスと定規で作図する。",
+   "幾何学の問題 16 コンパスと定規で作図する。",
+   "幾何学の問題 17 コンパスと定規で作図する。",
+   "幾何学の問題 18 コンパスと定規で作図する。",
+   "幾何学の問題 19 コンパスと定規で作図する。",
+   "幾何学の問題 20 コンパスと定規で作図する。",
+   "幾何学の問題 21 コンパスと定規で作図する。",
+   "幾何学の問題 22 コンパスと定規で作図する。",
+   "幾何学の問題 23 コンパスと定規で作図する。",
+   "幾何学の問題 24 コンパスと定規で作図する。",
+   "幾何学の問題 25 コンパスと定規で作図する。",
+   "幾何学の問題 26 コンパスと定規で作図する。",
+   "幾何学の問題 27 コンパスと定規で作図する。",
+   "幾何学の問題 28 コンパスと定規で作図する。",
+   "幾何学の問題 29 コンパスと定規で作図する。",
+   "幾何学の問題 30 コンパスと定規で作図する。"
+  ]
+ }
+};
+  const TEXT_STATES = { "bk-kando02": "empty", "bk-ronri": "pending", "bk-suuchi": "failed" };
+
   const state = {
     reader_id: "kaneko",
     generation: 1,
     synced_at: now - 600,
     consultations: {}, // id -> record
+    textFetches: {}, // file_id -> 索引取得の回数（検証用）
   };
 
   const bookById = (id) => BOOKS.find((b) => b.file_id === id) || null;
@@ -157,6 +290,18 @@
       }
       items.sort((a, b2) => (b2.progress.last_read_at || 0) - (a.progress.last_read_at || 0));
       return { status: 200, data: { items } };
+    }
+    if (seg[1] === "books" && seg[3] === "text" && method === "GET") {
+      const book = bookById(seg[2]);
+      if (!book) return err(404, "NOT_FOUND");
+      state.textFetches[book.file_id] = (state.textFetches[book.file_id] || 0) + 1;
+      const st = TEXT_STATES[book.file_id];
+      if (st === "empty") return { status: 200, data: { state: "empty", text_version: "fixture-text-empty" } };
+      if (st === "pending") return { status: 404, data: { state: "pending", error: { code: "TEXT_NOT_READY", message: "fixture error" } } };
+      if (st === "failed") return { status: 404, data: { state: "failed", error: { code: "TEXT_FAILED", message: "fixture error" } } };
+      const idx = TEXT_INDEXES[book.file_id];
+      if (!idx) return { status: 404, data: { state: "pending", error: { code: "TEXT_NOT_READY", message: "fixture error" } } };
+      return { status: 200, data: idx };
     }
     if (seg[1] === "books" && seg[3] === "open" && method === "POST") {
       const book = bookById(seg[2]);

@@ -7,8 +7,8 @@
 // 取得中の file エンドポイントの 409（版変更）で行う。
 // 完成処理（data＋meta＋parts 後片付け）と削除は単一トランザクションで原子的に行う
 // （片方だけ書けて版と本体がずれる事故を防ぐ。Codex r6 1周目・致命的指摘への対応）。
-import { api } from "./api.js?build=20261209042453917-677b87d6";
-import { planChunks, missingChunks, OFFLINE_LIMIT_BYTES } from "./offline-core.js?build=20261209042453917-677b87d6";
+import { api } from "./api.js?build=20261211093610166-f8f16608";
+import { planChunks, missingChunks, OFFLINE_LIMIT_BYTES, createSaveJobTracker } from "./offline-core.js?build=20261211093610166-f8f16608";
 
 const DB_NAME = "bookshelf-offline";
 const DB_VERSION = 1;
@@ -93,6 +93,28 @@ function withLock(fileId, fn) {
   return run;
 }
 
+/* 保存ジョブの状態（ラウンド18）。ジョブはシートの開閉・本の開閉から切り離して保持する：
+   シートを閉じても、本を閉じて棚に戻っても、アプリが生きている限り裏で続く。
+   進捗・完了・失敗はここを正として、シートは開くたびに読み直し＋購読で追う。 */
+const jobTracker = createSaveJobTracker();
+export function getSaveJob(fileId) { return jobTracker.get(fileId); }
+export function subscribeSaveJob(fileId, cb) { return jobTracker.subscribe(fileId, cb); }
+export function onSaveSettled(cb) { return jobTracker.onSettled(cb); }
+
+/* 描画側との帯域調整ゲート（ラウンド18）。リーダーが「描画が落ち着くまで待つ」関数を
+   差し込むと、保存側はチャンク取得の前にそれを待つ（読書中のページ取得・描画を優先する）。
+   ゲート未設定の環境では何もしない。ゲートの失敗で保存自体は止めない。 */
+let fetchGate = null;
+export function setOfflineFetchGate(fn) { fetchGate = typeof fn === "function" ? fn : null; }
+async function passFetchGate() {
+  if (!fetchGate) return;
+  try { await fetchGate(); } catch { /* ゲートの失敗で保存を止めない */ }
+}
+
+/* 同一書籍の保存の二重起動防止（裏で実行中なら同じ Promise を返す。
+   「続きを保存」の再押下やシート開き直しで二重に走らせないため） */
+const inflight = new Map();
+
 // ---- 公開 API ----
 export async function listSaved() {
   const metas = await idbGetAll("meta");
@@ -143,10 +165,25 @@ export async function storageEstimate() {
 // 本を端末に保存する。onProgress(percent) を進捗のたびに呼ぶ。
 // 失敗時は parts を残して投げる（呼び出し側は再開できる旨を表示する）。
 // エラーの code: SIZE_LIMIT / SIZE_UNKNOWN / VERSION_CHANGED / RANGE_MISMATCH / NETWORK
+// ジョブの成否・進捗は jobTracker にも記録される（シートを閉じていても追える。ラウンド18）。
 export function saveBook(fileId, { onProgress } = {}) {
-  return withLock(fileId, () => saveBookInner(fileId, onProgress));
+  const existing = inflight.get(fileId);
+  if (existing) return existing;
+  const p = withLock(fileId, () => saveBookInner(fileId, onProgress));
+  inflight.set(fileId, p);
+  const clear = () => { if (inflight.get(fileId) === p) inflight.delete(fileId); };
+  p.then(clear, clear);
+  return p;
 }
 async function saveBookInner(fileId, onProgress) {
+  try {
+    return await saveBookInnerImpl(fileId, onProgress);
+  } catch (e) {
+    jobTracker.fail(fileId, (e && e.code) || "NETWORK");
+    throw e;
+  }
+}
+async function saveBookInnerImpl(fileId, onProgress) {
   const manifest = await api.getOfflineManifest(fileId);
   const size = manifest.file_size;
   if (!Number.isSafeInteger(size) || size <= 0) { const e = new Error("file size unknown"); e.code = "SIZE_UNKNOWN"; throw e; }
@@ -169,11 +206,18 @@ async function saveBookInner(fileId, onProgress) {
   await deletePartKeys(invalidKeys);
   let receivedBytes = 0;
   for (const idx of done) { const c = planByIndex.get(idx); receivedBytes += c.end - c.start + 1; }
-  const report = () => onProgress?.(Math.min(100, Math.floor((receivedBytes / size) * 100)));
+  // ジョブ記録を開始する（再開時は既存の受信量を引き継ぐ）。以降の進捗はシート無しでも追える
+  jobTracker.start(fileId, { size, version, title: manifest.book?.title || null, receivedBytes });
+  const report = () => {
+    onProgress?.(Math.min(100, Math.floor((receivedBytes / size) * 100)));
+    jobTracker.progress(fileId, receivedBytes, size);
+  };
   report();
 
   const url = api.fileSource(fileId, version).url;
   for (const chunk of missingChunks(plan, done)) {
+    // 描画が活発な間はチャンク取得を譲る（読書中のページ取得・描画を優先。ラウンド18）
+    await passFetchGate();
     const headers = { ...api.authHeaders(), "X-Content-Version": version, Range: `bytes=${chunk.start}-${chunk.end}` };
     let res;
     try { res = await fetch(url, { headers }); }
@@ -189,6 +233,7 @@ async function saveBookInner(fileId, onProgress) {
       if (blob.size !== size) { const e = new Error("range ignored with unexpected size"); e.code = "RANGE_MISMATCH"; throw e; }
       await completeSave(fileId, manifest, blob);
       onProgress?.(100);
+      jobTracker.done(fileId);
       return manifest;
     }
     if (res.status !== 206 || !res.ok) { const e = new Error(`download failed: ${res.status}`); e.code = "NETWORK"; throw e; }
@@ -214,6 +259,7 @@ async function saveBookInner(fileId, onProgress) {
   if (blob.size !== size) { const e = new Error("assembled size mismatch"); e.code = "RANGE_MISMATCH"; throw e; }
   await completeSave(fileId, manifest, blob);
   onProgress?.(100);
+  jobTracker.done(fileId);
   return manifest;
 }
 

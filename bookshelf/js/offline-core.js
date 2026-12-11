@@ -40,3 +40,84 @@ export function savedState(meta, shelfBook) {
   if (shelfBook.content_version !== meta.content_version) return "stale";
   return "ready";
 }
+
+/* ---------- 保存ジョブの状態管理（ラウンド18） ----------
+   保存の実働（offline.js）がシートの開閉・本の開閉に左右されず裏で続くための状態記録。
+   DOM・IDB・通信には触れない（記録と通知だけ）ので node テスト対象にできる。
+   状態は running → done / failed の一方向。failed は理由コードを保持し、
+   シートを開き直した時に「なぜ止まったか＋続きから保存できる」ことを示せるようにする。
+   購読コールバックの例外は握りつぶす（表示側の失敗で保存自体を止めないため）。 */
+export function createSaveJobTracker() {
+  const jobs = new Map();      // fileId -> job record
+  const listeners = new Map(); // fileId -> Set<cb>
+  const settledListeners = new Set();
+  const snapshot = (fileId) => {
+    const j = jobs.get(fileId);
+    return j ? { ...j } : null;
+  };
+  const emit = (fileId) => {
+    const snap = snapshot(fileId);
+    for (const cb of [...(listeners.get(fileId) || [])]) { try { cb(snap); } catch { /* 表示側の失敗で保存を止めない */ } }
+  };
+  const emitSettled = (fileId, ok, errorCode) => {
+    const snap = snapshot(fileId);
+    for (const cb of [...settledListeners]) { try { cb({ fileId, ok, errorCode: errorCode || null, job: snap }); } catch { /* 同上 */ } }
+  };
+  const percentOf = (receivedBytes, size) => (size > 0 ? Math.min(100, Math.floor((receivedBytes / size) * 100)) : 0);
+  return {
+    get: snapshot,
+    start(fileId, { size = null, version = null, title = null, receivedBytes = 0 } = {}) {
+      jobs.set(fileId, {
+        fileId, status: "running", size, version, title,
+        receivedBytes, percent: percentOf(receivedBytes, size),
+        errorCode: null, updatedAt: Date.now(),
+      });
+      emit(fileId);
+    },
+    progress(fileId, receivedBytes, size) {
+      const j = jobs.get(fileId);
+      if (!j || j.status !== "running") return;
+      j.receivedBytes = receivedBytes;
+      if (size) j.size = size;
+      j.percent = percentOf(receivedBytes, j.size);
+      j.updatedAt = Date.now();
+      emit(fileId);
+    },
+    done(fileId) {
+      const j = jobs.get(fileId);
+      if (!j) return;
+      j.status = "done";
+      j.percent = 100;
+      if (j.size) j.receivedBytes = j.size;
+      j.errorCode = null;
+      j.updatedAt = Date.now();
+      emit(fileId);
+      emitSettled(fileId, true, null);
+    },
+    fail(fileId, errorCode, meta = {}) {
+      let j = jobs.get(fileId);
+      if (!j) {
+        j = {
+          fileId, status: "failed",
+          size: meta.size ?? null, version: meta.version ?? null, title: meta.title ?? null,
+          receivedBytes: 0, percent: 0, errorCode: null, updatedAt: 0,
+        };
+        jobs.set(fileId, j);
+      }
+      j.status = "failed";
+      j.errorCode = errorCode || "NETWORK";
+      j.updatedAt = Date.now();
+      emit(fileId);
+      emitSettled(fileId, false, j.errorCode);
+    },
+    subscribe(fileId, cb) {
+      if (!listeners.has(fileId)) listeners.set(fileId, new Set());
+      listeners.get(fileId).add(cb);
+      return () => { listeners.get(fileId)?.delete(cb); };
+    },
+    onSettled(cb) {
+      settledListeners.add(cb);
+      return () => settledListeners.delete(cb);
+    },
+  };
+}

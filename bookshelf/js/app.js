@@ -1,16 +1,18 @@
 /* 本棚アプリ Phase 1 フロント骨格 — メインコントローラ。
    作法: 同期状態の表示はヘッダー内バッジのみ。書名は全ての本に常時表示。
    データ取得は API 優先、無ければ fixtures.js へフォールバック（api.js が判定）。 */
-import { api, apiUrl, ApiError } from "./api.js?build=20261209042453917-677b87d6";
-import * as pages from "./pages.js?build=20261209042453917-677b87d6";
-import { openSheet, toast } from "./sheet.js?build=20261209042453917-677b87d6";
-import { openConsultSheet, deviceLabel } from "./consult.js?build=20261209042453917-677b87d6";
-import { watchCover } from "./covers.js?build=20261209042453917-677b87d6";
-import { installUpdateUI } from "./update.js?build=20261209042453917-677b87d6";
+import { api, apiUrl, ApiError } from "./api.js?build=20261210135214956-fc676f5d";
+import * as fb from "./fallback.js?build=20261210135214956-fc676f5d";
+import { classifyFailure, axisStatus, reasonPanelText, quotaOutlookText, fmtDayTime } from "./fallback-core.js?build=20261210135214956-fc676f5d";
+import * as pages from "./pages.js?build=20261210135214956-fc676f5d";
+import { openSheet, toast } from "./sheet.js?build=20261210135214956-fc676f5d";
+import { openConsultSheet, deviceLabel } from "./consult.js?build=20261210135214956-fc676f5d";
+import { watchCover } from "./covers.js?build=20261210135214956-fc676f5d";
+import { installUpdateUI } from "./update.js?build=20261210135214956-fc676f5d";
 import {
   ImagePdfStreamWriter, canvasToBlobChecked, checkCompressLimits,
   isExportLimitError, isVersionChangedError, makeVersionChangedError, throwIfAborted,
-} from "./export-pdf.js?build=20261209042453917-677b87d6";
+} from "./export-pdf.js?build=20261210135214956-fc676f5d";
 
 const state = {
   readers: [],
@@ -20,7 +22,12 @@ const state = {
   folderId: null,
   searchQuery: "",
   unseenDone: 0,
+  // 受け皿（fallback-design-final 確定版）: ローカルモードと端末保存の状態
+  localMode: null, // { reader_id, saved_at, kind, code, status, retryAfter }
+  savedIds: new Set(), // 端末にオフライン保存済みの本（平常時から見えるようにする。§4.4）
+  savedOnly: false, // ローカルモード中の「保存済みだけ表示」絞り込み（§4.2-6）
 };
+let readerModRef = null; // reader.js の遅延 import 結果（未送信オーバーレイ用）
 
 const TABS = [
   { id: "shelf", label: "本棚", icon: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5V5.5"/><path d="M8 7h8"/>' },
@@ -38,8 +45,20 @@ const SYNC_TEXT = {
   failed: "<b>保存失敗</b>",
   syncfailed: "<b>同期失敗</b>",
   conflict: "<b>競合</b> があります",
+  // 受け皿（§6.2）: 理由を実態のまま短く出す。色は CSS 側（劣化=アンバー、要行動=赤）
+  quota: "<b>上限待機</b>",
+  offline: "<b>オフライン</b>",
+  timeout: "<b>応答なし</b>",
+  auth: "<b>要再ログイン</b>",
+  server_error: "<b>サーバーエラー</b>",
+  // 理由を特定できない失敗を「サーバーエラー」と断定しないための受け皿（レビュー r2 指摘）
+  unknown: "<b>同期できません</b>",
+  reader_not_selected: "<b>読み手未選択</b>",
+  local: "<b>端末データ</b>で表示中",
+  storage_failed: "<b>保存できません</b>",
+  sent: "<b>送信済み</b>",
 };
-export function setSync(s, timeText) {
+export function setSync(s, timeText, count) {
   const badge = document.getElementById("syncBadge");
   const text = document.getElementById("syncBadgeText");
   if (!badge || !text) return;
@@ -50,7 +69,59 @@ export function setSync(s, timeText) {
     return;
   }
   badge.dataset.state = s;
+  if (s === "sent" && count) { text.innerHTML = `<b>${count}件送信済み</b>`; return; }
   text.innerHTML = SYNC_TEXT[s] + (s === "synced" && timeText ? ` <span class="num">${timeText}</span>` : "");
+}
+
+/* 劣化観測の記録（§3.4）: 状態の詳細は設定タブの「同期の状態」で出す */
+function recordHealthFailure(kind, err) {
+  fb.saveHealthObservation({
+    read: axisStatus(kind), write: axisStatus(kind),
+    auth: kind === "auth" ? "expired" : "unknown",
+    kind, code: err?.code || null, status: err?.status || null, retryAfter: err?.retryAfter || null,
+  });
+}
+/* 同期成功の観測（§3.4）: 失敗だけを記録すると、復旧した後も設定タブに
+   過去の障害が残り続けてヘッダー表示と矛盾する（レビュー r3 指摘）。
+   読み取りの成功で戻してよいのは read 軸と認証（成功した読み取りは認証が
+   通った証拠でもある）。write 軸は実際に送信が成功した時だけ戻す。
+   軸ごとの観測分離そのものは差し戻し論点 D-5 として残る */
+function recordHealthReadSuccess() {
+  const obs = fb.loadHealthObservation();
+  if (!obs) {
+    // 障害未経験でも、成功した読み取りは観測として残す（「確認できていません」
+    // のままにしない。レビュー r4 指摘）
+    fb.saveHealthObservation({ read: "online", write: "unknown", auth: "unknown", kind: null, code: null, status: null, retryAfter: null });
+    return;
+  }
+  // write 軸の旧エラー（オフライン/上限/サーバーエラー）を、読み取り成功の
+  // 観測時刻で「今も失敗中」のように見せ続けない（レビュー r4 指摘）:
+  // 書き込みの成否は未確認に戻す。online だった場合はそのまま
+  const write = obs.write === "offline" || obs.write === "quota" || obs.write === "server_error" ? "unknown" : obs.write;
+  fb.saveHealthObservation({
+    read: "online", write,
+    auth: obs.auth === "expired" ? "unknown" : obs.auth,
+    kind: null, code: null, status: null, retryAfter: null,
+  });
+}
+function recordHealthWriteSuccess() {
+  fb.markWriteHealthy();
+}
+
+function badgeKindKey(kind) {
+  // timeout をサーバーエラーと言い換えない（応答なしは応答なしとして出す。レビュー r1 指摘）。
+  // 汎用の "failed"（保存失敗）は読み取り・認証の失敗にも付いて実態とずれるため、
+  // 保存系以外の失敗は理由別のキーへ寄せる。
+  // 特定できない理由（unknown / validation）を「サーバーエラー」と断定しない
+  // （レビュー r2 指摘）: 競合は競合として出し、それ以外は中立な「同期できません」にする
+  return kind === "quota_read" || kind === "quota_write" ? "quota"
+    : kind === "offline" ? "offline"
+    : kind === "server_error" ? "server_error"
+    : kind === "timeout" ? "timeout"
+    : kind === "auth" ? "auth"
+    : kind === "conflict" ? "conflict"
+    : kind === "reader_not_selected" ? "reader_not_selected"
+    : "unknown";
 }
 
 /* ---------- 同期 ---------- */
@@ -69,19 +140,40 @@ export function syncRetryable(e) {
   }
   return true; // fetch 自体の失敗（通信エラー）
 }
-async function syncOnceRetry() {
-  try { return await api.sync(); }
+async function syncOnceRetry(force = false) {
+  try { return await api.sync(force); }
   catch (e) {
     if (!syncRetryable(e)) throw e;
     await new Promise((r) => setTimeout(r, 1500));
-    return await api.sync();
+    return await api.sync(force);
   }
 }
-async function syncFully() {
-  let r = await syncOnceRetry();
-  let guard = 0;
-  while (r && r.status === "partial" && guard++ < 40) r = await syncOnceRetry();
+async function syncFully(force = false) {
+  // 手動同期（force）はサーバー側クールダウンを迂回する（round16）。
+  // 継続（partial）分は走査継続状態がクールダウン対象外のため非強制でよい。
+  // 走査中（running: 別端末・別タブが実行中）は完了を待ってから返す。
+  // 以前は running をそのまま返し、呼び出し側が「成功」と誤表示していた
+  // （ラウンド23: クールダウンも含め、結果の表示は呼び出し側が status で分ける）。
+  let r = await syncOnceRetry(force);
+  let partialGuard = 0;
+  let runningWaits = 0;
+  while (r) {
+    if (r.status === "partial" && partialGuard++ < 40) { r = await syncOnceRetry(); continue; }
+    if (r.status === "running" && runningWaits++ < 8) {
+      await new Promise((res) => setTimeout(res, 2000));
+      r = await syncOnceRetry();
+      continue;
+    }
+    break;
+  }
   return r;
+}
+/* 同期結果をそのまま言葉にする（成功でない結果を成功と言わない）。 */
+function syncResultToast(r) {
+  if (r && r.status === "partial") return "同期が途中です。もう一度押すと続きます";
+  if (r && r.status === "running") return "別の同期が進行中です。少し待ってもう一度お試しください";
+  if (r && r.status === "cooldown") return `直前に同期済みのため見送りました（最終同期 ${timeOf(r.synced_at)}）`;
+  return "✓ 最新の情報に更新しました";
 }
 
 /* ヘッダーの手動再取得（Kaneko 依頼 2026-12-08）: 同期バッジの左の ↻ ボタン。
@@ -93,15 +185,18 @@ async function syncFully() {
 let refreshing = false;
 async function manualRefresh() {
   if (refreshing) return;
+  // ローカルモード中・入場不可の間は復旧試行（§8）を通す: sync 直叩きでは
+  // セッション再確定ができず無言失敗するため
+  if (state.localMode || !state.shelf) { await retryOnline(); return; }
   refreshing = true;
   const btn = document.getElementById("syncRefreshBtn");
   if (btn) { btn.disabled = true; btn.classList.add("is-refreshing"); btn.setAttribute("aria-busy", "true"); }
   setSync("syncing");
   try {
-    const r = await syncFully();
+    const r = await syncFully(true);
     await loadShelf();
     if (btn) { btn.classList.remove("is-refreshing"); btn.classList.add("is-done"); setTimeout(() => btn.classList.remove("is-done"), 900); }
-    toast(r && r.status === "partial" ? "同期が途中です。もう一度押すと続きます" : "✓ 最新の情報に更新しました");
+    toast(syncResultToast(r));
   } catch (_) {
     setSync("syncfailed");
     toast("再取得に失敗しました");
@@ -120,13 +215,18 @@ async function boot() {
   navInit();
   document.getElementById("readerBadge").addEventListener("click", () => openReaderSwitchSheet());
   document.getElementById("syncRefreshBtn").addEventListener("click", manualRefresh);
+  // 同期バッジのタップで状態の詳細（設定タブの「同期の状態」）へ（§6.2 パネル）
+  document.getElementById("syncBadge").addEventListener("click", () => switchTab("settings"));
   let session = null;
+  let bootError = null;
   try {
     session = await api.init();
     state.readers = session.readers || [];
     state.reader = state.readers.find((r) => r.reader_id === session.reader_id) || null;
-  } catch (_) {
-    setSync("syncfailed");
+  } catch (e) {
+    bootError = e; // 理由は潰さず保持する（受け皿 §3.1。表示は loadShelf／ローカルモード側で出す）
+    state.bootError = e;
+    recordHealthFailure(classifyFailure(e), e);
     // ゲートトークン失効などで入場材料が無い時は、ランチャー再入場を案内する（ラウンド11 Phase 3）
     if (api.gateReentryNeeded) toast("入場の有効期限が切れました。ランチャー（0723）から本棚を開き直してください");
   }
@@ -141,17 +241,34 @@ async function boot() {
     }
   }
   updateReaderBadge();
+  // セッション自体が取れなかった時は、端末スナップショットがあればローカルモードで入場する
+  // （セッション確定を入場の前提にしない。受け皿 §4.2-2）。スナップショットが無い場合は
+  // シートで塞がず、loadShelf 側で理由つきの入場不可画面を出す。
+  let localEntered = false;
+  if (!state.reader && bootError) {
+    localEntered = await enterLocalModeFromSnapshot(bootError);
+    if (localEntered) updateReaderBadge();
+  }
   // それでも未確定なら、選択が終わるまで棚取得へ進まない（閉じられないシートで待つ）。
   // 例外（ラウンド6）：圏外の冷起動などでセッション自体が取れなかった時は、端末保存がある場合に限り
-  // 選択シートで塞がずに棚フォールバック（保存した本だけ開ける）へ進む。読み手はスナップショット側を使う。
-  if (!state.reader) {
-    const hasOffline = !session && await import("./offline.js?build=20261209042453917-677b87d6").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
+  // 選択シートで塞がずに棚フォールバック（保存した本だけ開ける）へ進む。
+  if (!state.reader && !localEntered && !bootError) {
+    const hasOffline = !session && await import("./offline.js?build=20261210135214956-fc676f5d").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
     if (!hasOffline) await openReaderSwitchSheet(true);
   }
-  // 復帰順序: セッション確認 → ローカル退避の再送 → 棚取得
-  const readerMod = await import("./reader.js?build=20261209042453917-677b87d6");
-  await readerMod.flushPendingProgress().catch(() => {});
-  await loadShelf();
+  // 復帰順序: セッション確認 → 未送信進捗の再送 → 棚取得（§8-3）
+  const readerMod = await import("./reader.js?build=20261210135214956-fc676f5d");
+  readerModRef = readerMod;
+  let flushRes = { sent: 0 };
+  if (!state.localMode) flushRes = await readerMod.flushPendingProgress().catch(() => ({ sent: 0 }));
+  if (state.localMode) { buildTabbar(); renderShelf(); }
+  else await loadShelf();
+  if (flushRes.sent > 0 && !state.localMode && !(flushRes.remaining > 0)) {
+    recordHealthWriteSuccess();
+    // 再送完了は一時バッジで伝える（§6.3）。未送信が残る場合は「送信済み」を出さない
+    setSync("sent", null, flushRes.sent);
+    setTimeout(() => { if (!state.localMode && state.shelf) setSyncAfterShelfLoad(); }, 5000);
+  }
   // 再読み込みで採用した履歴エントリがあれば、画面（タブ・フォルダ・リーダー・スクロール）を復元する（#7）
   if (bootNavState) {
     const bs = bootNavState;
@@ -161,11 +278,13 @@ async function boot() {
     if (bs.reader) openBook(bs.reader, { fromPop: true });
     else if (bs.scroll) restoreMainScroll(bs.scroll);
   }
-  // 起動時 sync（自動実行のクールダウンはサーバー側契約）
-  syncFully().then(async (r) => {
-    if (state.shelf && r.generation !== state.shelf.generation) await loadShelf();
-    else setSync("synced", timeOf(r.synced_at));
-  }).catch(() => setSync("syncfailed"));
+  // 起動時 sync（自動実行のクールダウンはサーバー側契約。ローカルモード中はサーバーへ行かない）
+  if (!state.localMode) {
+    syncFully().then(async (r) => {
+      if (state.shelf && r.generation !== state.shelf.generation) await loadShelf();
+      else if (state.shelf) await setSyncAfterShelfLoad();
+    }).catch((e) => { recordHealthFailure(classifyFailure(e), e); setSync(badgeKindKey(classifyFailure(e))); });
+  }
 
   // 他タブの読み手切替通知で状態系キャッシュを破棄して再取得
   const onExternalReaderChange = async () => {
@@ -201,11 +320,22 @@ async function boot() {
     if (document.visibilityState !== "visible") return;
     if (Date.now() - lastVisCheck < 60000) return;
     lastVisCheck = Date.now();
+    // 上限待機中・入場不可のまま開き直された場合は、まず復旧を試みる
+    // （「リセット後にこの端末で開くと自動で再開を試みます」の約束どおりに。
+    // 入場不可画面は quota の場合に再試行ボタンが無いため、この経路が無いと
+    // 開き直しても行き止まりになる。レビュー r2 指摘）
+    if ((state.localMode && (state.localMode.kind === "quota_read" || state.localMode.kind === "quota_write")) || (!state.shelf && !state.localMode)) {
+      await retryOnline({ auto: true });
+      return;
+    }
+    // ローカルモード中はサーバーへ新規取得しない（§4.2-3。未読件数の補助取得も
+    // 例外にしない。レビュー r3 指摘）
+    if (state.localMode) return;
     try {
       const shelf = await api.getShelf();
       state.unseenDone = shelf.consultation_unseen_done || 0;
       buildTabbar();
-    } catch (_) {}
+    } catch (e) { recordHealthFailure(classifyFailure(e), e); /* 復帰時の補助取得の失敗では表示を差し替えない */ }
   });
   try {
     const bc = new BroadcastChannel("bookshelf");
@@ -431,33 +561,196 @@ async function applyNavState(s) {
 }
 
 /* ---------- 本棚 ---------- */
+/* 未送信の進捗を棚表示へ重ねる（表示 = スナップショット + 未送信 op。§4.3）。
+   端末に保存済みと表示した編集が、再起動で表示から消えないための規則。 */
+function overlayPendingProgress(shelf) {
+  if (!shelf || !state.reader || !readerModRef) return;
+  for (const p of readerModRef.listPending()) {
+    if (p.reader_id !== state.reader.reader_id) continue;
+    const book = (shelf.books || []).find((b) => b.file_id === p.file_id);
+    if (!book) continue;
+    const base = book.my_progress || {};
+    book.my_progress = { ...base, page: p.page, through_page: p.through_page ?? p.page, last_read_at: base.last_read_at ?? Math.floor(Date.now() / 1000) };
+  }
+}
+
+function enterLocalMode(snap, kind, err) {
+  state.localMode = {
+    reader_id: snap.reader_id, saved_at: snap.saved_at, kind,
+    code: err?.code || null, status: err?.status || null, retryAfter: err?.retryAfter || null,
+  };
+  state.readers = snap.readers || [];
+  state.reader = state.readers.find((r) => r.reader_id === snap.reader_id)
+    || { reader_id: snap.reader_id, display_name: "読み手", badge_color: "#999" };
+  state.shelf = snap.shelf;
+  state.unseenDone = state.shelf?.consultation_unseen_done || 0;
+  overlayPendingProgress(state.shelf);
+  setSync("local");
+}
+async function enterLocalModeFromSnapshot(err) {
+  const kind = classifyFailure(err);
+  const preferred = localStorage.getItem("bookshelf.preferredReaderId");
+  let snap = null;
+  if (preferred) snap = await fb.loadShelfSnapshot(preferred).catch(() => null);
+  if (!snap) snap = await fb.loadLatestShelfSnapshot().catch(() => null);
+  if (!snap) return false;
+  enterLocalMode(snap, kind, err);
+  return true;
+}
+
+/* 入場不可画面（端末に何も無い初回＋不達時。§4.2-7 の5要素）:
+   見出し／実態の理由／この端末で開けない理由／回復見込み＋データは消えていないこと／理由別 CTA。
+   quota の時は再試行ボタンを置かない（押しても回復しないため）。 */
+function renderEntryBlocked(view, kind, err) {
+  const isQuota = kind === "quota_read" || kind === "quota_write";
+  const outlook = isQuota ? ""
+    : kind === "offline" ? "接続が回復すると開けます"
+    : kind === "auth" ? "入口から開き直してログインし直すと開けます"
+    : kind === "reader_not_selected" ? "読み手を選ぶと開けます"
+    : kind === "server_error" || kind === "timeout" ? "サーバーの復旧後に開けます"
+    : "原因が解消すると開けます"; // 原因不明をサーバー障害と断定しない
+  const showRetry = !isQuota;
+  view.innerHTML = `<div class="empty entry-blocked">
+    <p class="eb-head">いま本棚を開けません</p>
+    <p>${escapeHtml(reasonPanelText(kind, { retryAfter: err?.retryAfter, status: err?.status, code: err?.code, noData: true }))}</p>
+    <p>この端末には、まだ本棚のデータが保存されていません。</p>
+    <p>${outlook ? `${escapeHtml(outlook)}。` : ""}サーバー上のデータは消えていません。</p>
+    ${showRetry ? `<button type="button" class="clear-btn" id="retryShelf">${kind === "reader_not_selected" ? "読み手を選ぶ" : "もう一度読み込む"}</button>` : ""}
+  </div>`;
+  const btn = document.getElementById("retryShelf");
+  // 再試行は棚取得のやり直しではなく、セッション再確定から始める:
+  // 起動時にセッション自体が取れていない場合、loadShelf の再実行は未認証のまま
+  // 401 を繰り返して永遠に入場できない
+  if (btn) btn.addEventListener("click", retryOnline);
+}
+
+/* 「同期済み」と出してよいかの判定（§3.2）:
+   棚の読み取りが成功しても、未送信の進捗が残っていれば「同期済み」とは言わない。 */
+async function setSyncAfterShelfLoad() {
+  let pendingTotal = 0;
+  let countsOk = true;
+  if (state.reader) {
+    // 件数が取れなかった場合は「0件」とみなさない: 未送信の有無が確認できないのに
+    // 「同期済み」と出すのは嘘表示になるため、確認できない時点で pending 側に倒す
+    try { pendingTotal = (await fb.pendingCounts(state.reader.reader_id)).total; } catch (_) { countsOk = false; }
+    // localStorage 退避（pagehide 着地分など IDB へ未移行の分）も未送信として数える
+    if (readerModRef) {
+      const legacyMine = readerModRef.listPending().filter((p) => p.reader_id === state.reader.reader_id).length;
+      pendingTotal = Math.max(pendingTotal, legacyMine);
+    }
+  }
+  if (pendingTotal > 0 || !countsOk) setSync("pending");
+  else setSync("synced", timeOf(state.shelf.synced_at));
+}
+
+// 戻り値: "ok"（取得成功）/ "local"（ローカルモード表示）/ "blocked"（入場不可画面）。
+// 呼び出し側が「同期しました」と出してよいか判断するために使う
 async function loadShelf() {
+  if (state.localMode) { renderShelf(); return "local"; } // ローカルモード中はサーバーへ新規取得しない（§4.2-3）
   setSync("syncing");
   try {
-    state.shelf = await api.getShelf();
+    const data = await api.getShelf();
+    // 世代が後退する応答は差し替えない（§4.3）
+    if (!state.shelf || (data.generation ?? 0) >= (state.shelf.generation ?? 0)) state.shelf = data;
     state.unseenDone = state.shelf.consultation_unseen_done || 0;
     buildTabbar();
-    setSync("synced", timeOf(state.shelf.synced_at));
+    overlayPendingProgress(state.shelf);
+    // 棚スナップショットを読み手別に端末保存する（受け皿の土台。§4.2-1）
+    if (state.reader) {
+      fb.saveShelfSnapshot(state.reader.reader_id, state.shelf, state.readers).catch(() => {});
+      try { localStorage.setItem("bookshelf.lastReadAt", String(state.shelf.synced_at || Math.floor(Date.now() / 1000))); } catch (_) {}
+    }
+    await setSyncAfterShelfLoad();
+    recordHealthReadSuccess();
     renderShelf();
     // ラウンド12 Phase 1: 棚表示中のアイドル時間に pdf.js 資産を先読みしておく
-    // （開封時の pdf.js 読込を直列待ちから外すため。reader.js と同じモジュール
-    //  URL を使うので、読み込めば reader 側の loadPdfjs もキャッシュに乗る。
-    //  失敗しても棚には影響しない）
     schedulePdfjsPrewarm();
     scheduleWarmShelf(); // ラウンド12 Phase 3 項目8: 候補1冊の温め（warm.js）
-  } catch (_) {
-    setSync("syncfailed");
+    return "ok";
+  } catch (err) {
+    const kind = classifyFailure(err);
+    recordHealthFailure(kind, err);
+    // 端末スナップショットがあればローカルモードへ（入場を塞がない。§4.2-2）
+    if (state.reader) {
+      const snap = await fb.loadShelfSnapshot(state.reader.reader_id).catch(() => null);
+      if (snap) { enterLocalMode(snap, kind, err); buildTabbar(); renderShelf(); return "local"; }
+    }
+    // 読み手未確定のまま棚取得が失敗した場合は、起動時の失敗理由を正とする
+    // （棚取得は未認証で 401 になり、実態と違う理由を出してしまうため）
+    const dispErr = (!state.reader && state.bootError) ? state.bootError : err;
+    const dispKind = classifyFailure(dispErr);
+    setSync(badgeKindKey(dispKind));
     const view = document.getElementById("view-shelf");
-    view.innerHTML = `<div class="empty">棚を読み込めませんでした。<br><button type="button" class="clear-btn" id="retryShelf">再試行</button></div>`;
-    document.getElementById("retryShelf").addEventListener("click", loadShelf);
-    renderOfflineShelfFallback(view); // 圏外でも、端末保存した本だけは開ける導線を残す（ラウンド6）
+    renderEntryBlocked(view, dispKind, dispErr);
+    renderOfflineShelfFallback(view); // 端末保存した本だけは開ける導線を残す（ラウンド6）
+    return "blocked";
+  }
+}
+
+/* ローカルモードからの復旧試行（手動同期・再試行用。§8）:
+   セッション再確定 → 未送信の再送 → 棚の取り直し、の順で自動回復する。
+   opts.auto: フォアグラウンド復帰時の自動試行。失敗トーストを出さない。 */
+async function retryOnline(opts = {}) {
+  const quiet = !!opts.auto;
+  setSync("syncing");
+  try {
+    const session = await api.init();
+    state.readers = session.readers || state.readers;
+    state.reader = state.readers.find((r) => r.reader_id === session.reader_id) || state.reader;
+    state.bootError = null; // セッションが取り直せた以上、起動時の失敗理由は古い
+    if (!session.reader_id) {
+      // 読み手未選択が入場できない実態の理由である場合、棚取得を繰り返しても
+      // READER_NOT_SELECTED になるだけで永遠に入れない。再試行ではまず読み手選択を開く
+      if (quiet) {
+        // 自動試行では閉じられないシートを勝手に開かない。バッジと画面を実態へ寄せる
+        if (state.localMode) setSync("local");
+        else {
+          setSync("reader_not_selected");
+          const view = document.getElementById("view-shelf");
+          if (view && !state.shelf) { renderEntryBlocked(view, "reader_not_selected", null); renderOfflineShelfFallback(view); }
+        }
+        return;
+      }
+      // 手動経路: 端末側の状態を壊さずにシートを開く（forceBind で実切替を行い、
+      // dismissible で閉じ込めを防ぐ。レビュー r5/r6 指摘）
+      setSync("reader_not_selected");
+      await openReaderSwitchSheet(true, { forceBind: true, dismissible: true });
+      if (state.localMode) { setSync("local"); return; }
+      if (!state.reader) {
+        setSync("reader_not_selected");
+        const view = document.getElementById("view-shelf");
+        if (view && !state.shelf) { renderEntryBlocked(view, "reader_not_selected", null); renderOfflineShelfFallback(view); }
+        return;
+      }
+      // 選択完了後は溜まっていた未送信進捗も送る（シート側は flush を行わないため）
+      if (readerModRef) {
+        const fr = await readerModRef.flushPendingProgress().catch(() => ({ sent: 0, remaining: 1 }));
+        if ((fr.sent ?? 0) > 0 && (fr.remaining ?? 0) === 0) recordHealthWriteSuccess();
+        if ((fr.sent ?? 0) > 0) await loadShelf();
+        else if ((fr.remaining ?? 0) > 0) setSync("pending");
+      }
+      return;
+    }
+    state.localMode = null;
+    updateReaderBadge();
+    let flushRes = { sent: 0, remaining: 0 };
+    if (readerModRef) flushRes = await readerModRef.flushPendingProgress().catch(() => ({ sent: 0, remaining: 1 }));
+    if (flushRes.sent > 0 && !(flushRes.remaining > 0)) recordHealthWriteSuccess();
+    const res = await loadShelf();
+    if (state.localMode || res !== "ok") { if (!quiet) toast("まだ接続できません"); }
+    else if (flushRes.remaining > 0) toast("接続は回復しましたが、未送信の変更が残っています");
+    else toast("同期しました");
+  } catch (e) {
+    recordHealthFailure(classifyFailure(e), e);
+    setSync(state.localMode ? "local" : badgeKindKey(classifyFailure(e)));
+    if (!quiet) toast(classifyFailure(e) === "auth" ? "ログインの確認ができません" : "まだ接続できません");
   }
 }
 
 /* 棚が読めない時（圏外起動など）のフォールバック：端末保存の一覧を棚ビューに出す */
 async function renderOfflineShelfFallback(view) {
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js?build=20261209042453917-677b87d6"), import("./offline-core.js?build=20261209042453917-677b87d6")]); } catch { return; }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261210135214956-fc676f5d"), import("./offline-core.js?build=20261210135214956-fc676f5d")]); } catch { return; }
   const saved = await offline.listSaved().catch(() => []);
   if (!saved.length || !document.body.contains(view)) return;
   const box = document.createElement("div");
@@ -555,6 +848,14 @@ function cellEl(book) {
   const meta = document.createElement("div");
   meta.className = "cell-meta num";
   fillCellMeta(meta, book);
+  // 端末保存済みは平常時から見えるようにする（受け皿 §4.4。ローカルモードの実効条件）
+  if (state.savedIds.has(book.file_id)) {
+    wrap.classList.add("is-saved");
+    const chip = document.createElement("span");
+    chip.className = "saved-chip";
+    chip.textContent = "保存済み";
+    meta.append(document.createTextNode(" ・ "), chip);
+  }
   wrap.append(btn, title, meta);
   return wrap;
 }
@@ -592,6 +893,14 @@ function shelfRowsEl(books) {
       const m = document.createElement("div");
       m.className = "book-caption-meta num";
       fillCellMeta(m, b);
+      // 端末保存済みは平常時から見えるようにする（受け皿 §4.4。ローカルモードの実効条件）
+      if (state.savedIds.has(b.file_id)) {
+        c.classList.add("is-saved");
+        const chip = document.createElement("span");
+        chip.className = "saved-chip";
+        chip.textContent = "保存済み";
+        m.append(document.createTextNode(" ・ "), chip);
+      }
       // タイトルブロック右端の縦3点メニュー（Kaneko 依頼 2026-12-05、追記15）。
       // キャプションは表紙ボタンとは別要素だが、伝播で本が開かないよう明示的に止める。
       const menuBtn = document.createElement("button");
@@ -758,13 +1067,41 @@ function boardEl() { const b = document.createElement("div"); b.className = "boa
 function gridOf(cells, cls = "") { const g = document.createElement("div"); g.className = "grid" + (cls ? " " + cls : ""); cells.forEach((c) => g.appendChild(c)); return g; }
 
 let shelfRenderSeq = 0;
+async function refreshSavedIds() {
+  try {
+    const off = await import("./offline.js?build=20261210135214956-fc676f5d");
+    const saved = await off.listSaved();
+    state.savedIds = new Set(saved.map((m) => m.file_id));
+  } catch (_) { /* 取れない時は前回値を維持する */ }
+}
 async function renderShelf() {
   const seq = ++shelfRenderSeq;
   const view = document.getElementById("view-shelf");
   view.innerHTML = "";
   const shelf = state.shelf;
   if (!shelf) return;
-  const books = shelf.books || [];
+  await refreshSavedIds();
+  if (seq !== shelfRenderSeq) return;
+  const allBooks = shelf.books || [];
+  // ローカルモード中の「保存済みだけ表示」絞り込み（§4.2-6）。フォルダ件数は全冊で数える
+  const books = state.savedOnly ? allBooks.filter((b) => state.savedIds.has(b.file_id)) : allBooks;
+
+  // ローカルモードのインライン通知（棚グリッド直上・スクロールで流れる1行。固定表示ではない。§6.2）
+  if (state.localMode) {
+    view.classList.add("local-dim");
+    const n = document.createElement("div");
+    n.className = "local-notice";
+    const label = document.createElement("span");
+    label.textContent = `端末データで表示中（${fmtDayTime(state.localMode.saved_at)} 時点）｜最後に同期した読み手: ${state.reader ? state.reader.display_name : ""}`;
+    const t = document.createElement("button");
+    t.type = "button"; t.className = "mini-btn";
+    t.textContent = state.savedOnly ? "すべての本を表示" : "保存済みだけ表示";
+    t.addEventListener("click", () => { state.savedOnly = !state.savedOnly; renderShelf(); });
+    n.append(label, t);
+    view.appendChild(n);
+  } else {
+    view.classList.remove("local-dim");
+  }
 
   // フォルダ内表示（子フォルダを先に、次に直下の本。戻るは親フォルダへ）
   if (state.folderId) {
@@ -814,7 +1151,7 @@ async function renderShelf() {
   // 続きから読む（横スクロールレーン・複数冊）を最上段に置く（Tier 1：まず続きから手が伸びる導線）。
   // 端末引き継ぎの注記は独立バナーにせず、先頭カードの中に統合する（同じ本が二重に出ないように）。
   let cont = null;
-  try { cont = await api.getContinueReading(); } catch (_) {}
+  if (!state.localMode) { try { cont = await api.getContinueReading(); } catch (_) {} } // ローカルモード中はサーバーへ行かない（§4.2-3）
   if (seq !== shelfRenderSeq) return; // 描画競合: 新しい描画が始まっていたら中断
   const contItems = (cont && cont.items) || [];
   if (contItems.length) {
@@ -832,7 +1169,7 @@ async function renderShelf() {
   }
 
   // 相手からのおすすめ段（相手が読了・自分は未読了／相手の付箋つき。§30）
-  try {
+  if (!state.localMode) try {
     const rec = await api.getRecommendations();
     if (seq !== shelfRenderSeq) return;
     const pf = (rec && rec.partner_finished) || [];
@@ -916,10 +1253,15 @@ async function renderShelf() {
     view.appendChild(sectionEl(label, `${list.length}冊`));
     view.appendChild(shelfRowsEl(sorted));
   }
-  if (!books.length) {
+  if (!allBooks.length) {
     const e = document.createElement("div");
     e.className = "empty";
     e.innerHTML = `本がまだありません。<br>Drive の棚フォルダに本を入れるとここに並びます。`;
+    view.appendChild(e);
+  } else if (state.savedOnly && !books.length) {
+    const e = document.createElement("div");
+    e.className = "empty";
+    e.innerHTML = `この端末に保存済みの本はありません。`;
     view.appendChild(e);
   }
 }
@@ -1391,15 +1733,15 @@ function schedulePdfjsPrewarm() {
    失敗しても棚には影響しない）。 */
 let warmModPromise = null;
 function scheduleWarmShelf() {
-  if (!warmModPromise) warmModPromise = import("./warm.js?build=20261209042453917-677b87d6").catch(() => null);
+  if (!warmModPromise) warmModPromise = import("./warm.js?build=20261210135214956-fc676f5d").catch(() => null);
   warmModPromise.then((m) => { if (m && state.shelf) m.scheduleWarm(state.shelf); }).catch(() => {});
 }
 
 let sharePdfjsPromise = null;
 function loadSharePdfjs() {
   if (!sharePdfjsPromise) {
-    sharePdfjsPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261209042453917-677b87d6").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261209042453917-677b87d6", import.meta.url).href;
+    sharePdfjsPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261210135214956-fc676f5d").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261210135214956-fc676f5d", import.meta.url).href;
       return lib;
     });
   }
@@ -1503,6 +1845,14 @@ async function compressBookPdf(book, { signal, onProgress, onPhase } = {}) {
 /* ---------- 本を開く ---------- */
 async function openBook(fileId, opts = {}) {
   if (readerOpenId === fileId) return; // 同じ本の二重オープン（連打）では履歴を積まない
+  // ローカルモード中は端末保存済みの本だけが開ける（§4.2-3／§4.2-6）。
+  // 未保存の本のタップは無反応にせず、理由を返す
+  if (state.localMode && !opts.offlineManifest) {
+    const off = await import("./offline.js?build=20261210135214956-fc676f5d");
+    const meta = await off.getSaved(fileId).catch(() => null);
+    if (!meta) { toast("この本は端末に保存されていないため、いまは開けません"); return; }
+    opts = { ...opts, offlineManifest: meta };
+  }
   // ラウンド12 Phase 3 項目7: 棚データが持つ版を reader へ渡し、タップと同時に
   // 文書取得を先行開始できるようにする（採用は openBook の版一致が条件。reader.js）
   if (!opts.offlineManifest && opts.expectedVersion == null && state.shelf && Array.isArray(state.shelf.books)) {
@@ -1514,7 +1864,7 @@ async function openBook(fileId, opts = {}) {
   readerOpenId = fileId;
   if (!opts.fromPop) navPush();
   readerEntryGen = navGenSeq;
-  const readerMod = await import("./reader.js?build=20261209042453917-677b87d6");
+  const readerMod = await import("./reader.js?build=20261210135214956-fc676f5d");
   await readerMod.openReader(fileId, {
     readerName: state.reader ? state.reader.display_name : "",
     readerColor: state.reader ? state.reader.badge_color : "#999",
@@ -1536,7 +1886,7 @@ async function openBook(fileId, opts = {}) {
 /* ---------- 読み手切替シート ---------- */
 async function pendingForCurrentReader() {
   // 退避は読み手×本のキーで分かれている（reader.js）。旧形式の単一キーが残っていれば読み手一致分だけ拾う
-  const readerMod = await import("./reader.js?build=20261209042453917-677b87d6");
+  const readerMod = await import("./reader.js?build=20261210135214956-fc676f5d");
   const mine = readerMod.listPending().filter((p) => state.reader && p.reader_id === state.reader.reader_id);
   const legacyRaw = localStorage.getItem("bookshelf.pendingProgress");
   if (legacyRaw) {
@@ -1545,10 +1895,16 @@ async function pendingForCurrentReader() {
   return mine;
 }
 
-function openReaderSwitchSheet(firstTime = false) {
+function openReaderSwitchSheet(firstTime = false, opts = {}) {
   return new Promise(async (resolve) => {
-    const pendings = state.reader ? await pendingForCurrentReader() : [];
+    // forceBind（セッション再紐付け）では読み手そのものは変わらないため、
+    // 未送信退避の破棄/保存の選択は出さない（レビュー r6 指摘: 既定の
+    // 「保存せず切替」が、再紐付けのつもりのタップで退避を消してしまう）
+    const pendings = (!opts.forceBind && state.reader) ? await pendingForCurrentReader() : [];
     const hasUnsaved = pendings.length > 0;
+    let completed = false; // 選択完了まで進んだか（dismiss での resolve と区別する）
+    let settled = false;
+    const settle = () => { if (!settled) { settled = true; resolve(); } };
   const { el, close } = openSheet(`
     <h3>読み手を選ぶ</h3>
     <p class="sheet-sub">進捗・しおり・履歴は読み手ごとに記録されます。</p>
@@ -1558,7 +1914,14 @@ function openReaderSwitchSheet(firstTime = false) {
         <button type="button" data-pc="save">保存して切替</button>
       </div></div>` : ""}
     <div class="reader-options"></div>
-  `, "読み手の切り替え", { dismissible: !firstTime });
+  `, "読み手の切り替え", {
+    // opts.dismissible: 復旧経路（retryOnline）では、切替が失敗し続ける場合に
+    // シートから抜けられるようにする（閉じられないシートへの閉じ込め防止。
+    // レビュー r6 指摘）。閉じた場合は onClose 経由で settle し、呼び出し側が
+    // 「選択されなかった」状態として扱えるようにする
+    dismissible: opts.dismissible ? true : !firstTime,
+    onClose: () => { if (!completed) settle(); },
+  });
   let pendingChoice = "discard";
   el.querySelectorAll("[data-pc]").forEach((b) => b.addEventListener("click", () => {
     pendingChoice = b.dataset.pc;
@@ -1578,11 +1941,13 @@ function openReaderSwitchSheet(firstTime = false) {
       ${state.reader && state.reader.reader_id === r.reader_id ? '<span class="ro-now">選択中</span>' : ""}`;
     b.addEventListener("click", async () => {
       if (b.disabled) return;
-      if (state.reader && state.reader.reader_id === r.reader_id) { close(); resolve(); return; }
+      // forceBind（セッション側が読み手未選択の復旧経路）では、端末側の
+      // 「選択中」と一致しても、セッションへ紐づける実切替を行う（レビュー r5 指摘）
+      if (!opts.forceBind && state.reader && state.reader.reader_id === r.reader_id) { completed = true; close(); settle(); return; }
       // 連打で複数の切替が並行しないよう、処理中は全選択肢を無効化する
       list.querySelectorAll(".reader-option").forEach((x) => { x.disabled = true; });
       if (hasUnsaved && pendingChoice === "save") {
-        const readerMod = await import("./reader.js?build=20261209042453917-677b87d6");
+        const readerMod = await import("./reader.js?build=20261210135214956-fc676f5d");
         await readerMod.flushPendingProgress().catch(() => {});
       } else if (hasUnsaved) {
         // 既定は破棄：現在の読み手の退避キーだけを消す（他人の退避には触れない）
@@ -1592,11 +1957,17 @@ function openReaderSwitchSheet(firstTime = false) {
       try {
         await api.switchReader(r.reader_id);
         state.reader = r;
+        // 切替が成功した＝サーバーと通信できている。ローカルモードのまま
+        // loadShelf へ入ると旧読み手のスナップショットを新読み手の名前で
+        // 出してしまうため、切替時はローカルモードを解除して実棚を取り直す
+        // （取得に失敗すれば loadShelf 側でスナップショットへ戻る。レビュー r5 指摘）
+        state.localMode = null;
         state.folderId = null;
         localStorage.setItem("bookshelf.preferredReaderId", r.reader_id);
         try { new BroadcastChannel("bookshelf").postMessage({ type: "reader-changed" }); } catch (_) {}
         window.dispatchEvent(new CustomEvent("bookshelf:reader-changed"));
         updateReaderBadge();
+        completed = true; // ここから先は選択完了後の処理。onClose で settle しない
         close();
         await loadShelf();
         // 棚以外のタブを見ている場合も、そのタブを新しい読み手で描き直す（前の人の表示を残さない）
@@ -1605,11 +1976,11 @@ function openReaderSwitchSheet(firstTime = false) {
         else if (state.tab === "search") renderSearch();
         else if (state.tab === "settings") renderSettings();
         toast(`${r.display_name} に切り替えました`);
-        resolve();
+        settle();
       } catch (_) {
         toast("切り替えに失敗しました");
         list.querySelectorAll(".reader-option").forEach((x) => { x.disabled = false; });
-        if (!firstTime) resolve();
+        if (!firstTime) settle();
       }
     });
     list.appendChild(b);
@@ -1716,10 +2087,27 @@ async function renderHistory() {
   view.appendChild(statsBox);
   renderStats(statsBox);
   view.appendChild(sectionEl("履歴", "最近開いた順"));
+  // タブ別キャッシュ（§4.2-5）: 取得できなければ端末キャッシュを出し、取得時刻を局所表示する
   let data = null;
-  try { data = await api.getHistory(); } catch (_) {}
+  let cacheAt = null;
+  try {
+    data = await api.getHistory();
+    if (data && state.reader) fb.saveTabCache(state.reader.reader_id, "history", data).catch(() => {});
+  } catch (_) {
+    const cache = state.reader ? await fb.loadTabCache(state.reader.reader_id, "history").catch(() => null) : null;
+    if (cache) { data = cache.data; cacheAt = cache.saved_at; }
+  }
+  if (cacheAt) {
+    const note = document.createElement("div");
+    note.className = "tab-cache-note";
+    note.textContent = `端末に保存した履歴を表示中（${fmtDayTime(cacheAt)} 時点）`;
+    view.appendChild(note);
+  }
   const items = (data && data.items) || [];
-  if (!items.length) {
+  if (!items.length && !data && state.localMode) {
+    // キャッシュが無いタブは空のふりをせず、理由を表示する（§4.2-5）
+    view.innerHTML += `<div class="empty">${escapeHtml(reasonPanelText(state.localMode.kind, { dataAt: state.localMode.saved_at, code: state.localMode.code, status: state.localMode.status, retryAfter: state.localMode.retryAfter, noData: true }))}<br>このタブの端末データはまだありません。</div>`;
+  } else if (!items.length) {
     view.innerHTML += `<div class="empty">まだ読んだ本がありません。<br>本を開くと、ここに履歴が残ります。<br><button type="button" class="clear-btn" data-go="shelf">本棚へ戻る</button></div>`;
   } else {
     for (const it of items) {
@@ -1753,8 +2141,25 @@ async function renderBookmarks() {
   view.innerHTML = "";
   view.appendChild(sectionEl("しおり", ""));
   let data = null;
-  try { data = await api.getBookmarks(); } catch (_) {}
+  let cacheAt = null;
+  try {
+    data = await api.getBookmarks();
+    if (data && state.reader) fb.saveTabCache(state.reader.reader_id, "bookmarks", data).catch(() => {});
+  } catch (_) {
+    const cache = state.reader ? await fb.loadTabCache(state.reader.reader_id, "bookmarks").catch(() => null) : null;
+    if (cache) { data = cache.data; cacheAt = cache.saved_at; }
+  }
+  if (cacheAt) {
+    const note = document.createElement("div");
+    note.className = "tab-cache-note";
+    note.textContent = `端末に保存したしおりを表示中（${fmtDayTime(cacheAt)} 時点）`;
+    view.appendChild(note);
+  }
   const items = (data && data.items) || [];
+  if (!items.length && !data && state.localMode) {
+    view.innerHTML += `<div class="empty">${escapeHtml(reasonPanelText(state.localMode.kind, { dataAt: state.localMode.saved_at, code: state.localMode.code, status: state.localMode.status, retryAfter: state.localMode.retryAfter, noData: true }))}<br>このタブの端末データはまだありません。</div>`;
+    return;
+  }
   if (!items.length) {
     // 空状態は線画アイコン＋CTA で「次の一手」を示す（ラウンド11 U-10）
     view.innerHTML += `<div class="empty empty-cta">
@@ -1830,6 +2235,8 @@ function renderSettings() {
       <div class="settings-row">この端末の名前<span class="sr-note"><input id="deviceLabelInput" type="text" value="${escapeAttr(deviceLabel())}" placeholder="例：iPhone" aria-label="この端末の名前" style="font-size:16px;background:var(--surface-2);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:4px 8px;width:130px"></span></div>
       <button type="button" class="settings-row" id="setSync">今すぐ同期する<span class="sr-note">手動実行</span><span class="sr-chev" aria-hidden="true">›</span></button>
     </div>
+    <div class="sec-label"><h2>同期の状態</h2></div>
+    <div id="settingsSyncState"><p class="offline-empty">読み込み中…</p></div>
     <div class="sec-label"><h2>相談</h2></div>
     <div class="settings-list">
       <button type="button" class="settings-row" id="setConsult">うみに相談する${state.unseenDone > 0 ? `<span class="sr-note">完了 ${state.unseenDone} 件</span>` : ""}<span class="sr-chev" aria-hidden="true">›</span></button>
@@ -1863,9 +2270,37 @@ function renderSettings() {
     toast("端末名を保存しました");
   });
   view.querySelector("#setSync").addEventListener("click", async () => {
+    // ローカルモード中・入場不可の間は復旧試行（§8）を通す: sync 直叩きでは
+    // セッション再確定ができず無言失敗するため
+    if (state.localMode || !state.shelf) { await retryOnline(); renderSettings(); return; }
     setSync("syncing");
-    try { const r = await syncFully(); await loadShelf(); toast(r && r.status === "partial" ? "同期が途中です。もう一度押すと続きます" : "同期しました"); } catch (_) { setSync("failed"); }
+    try {
+      // 未送信の進捗も送ってから棚を取り直す。トーストは実際の結果で分ける:
+      // 取得が入場不可に終わった場合や未送信が残る場合に「同期しました」と言わない
+      let remaining = 0;
+      if (readerModRef) {
+        const fr = await readerModRef.flushPendingProgress().catch(() => ({ remaining: 1 }));
+        remaining = fr.remaining ?? 0;
+        if ((fr.sent ?? 0) > 0 && remaining === 0) recordHealthWriteSuccess();
+      }
+      const r = await syncFully(true);
+      const res = await loadShelf();
+      if (state.localMode || res !== "ok") toast("まだ接続できません");
+      else if (remaining > 0) toast("未送信の変更が残っています");
+      else if (r && r.status === "partial") toast("同期が途中です。もう一度押すと続きます");
+      else if (r && r.status === "running") toast("別の同期が進行中です。少し待ってもう一度お試しください");
+      else if (r && r.status === "cooldown") toast(`直前に同期済みのため見送りました（最終同期 ${timeOf(r.synced_at)}）`);
+      else toast("同期しました");
+      renderSettings(); // 「同期の状態」表示もその場で更新する
+    } catch (e) {
+      // 失敗を無言で終わらせない: 理由をバッジとトーストで示す
+      recordHealthFailure(classifyFailure(e), e);
+      setSync(badgeKindKey(classifyFailure(e)));
+      toast("同期できませんでした");
+      renderSettings();
+    }
   });
+  renderSyncStateSettings(view.querySelector("#settingsSyncState"));
   view.querySelector("#setConsult").addEventListener("click", () => openConsultSheet({ screen: "settings", readerName: state.reader ? state.reader.display_name : "" }));
   view.querySelector("#setExport").addEventListener("click", async () => {
     if (api.mode !== "live") { toast("モック表示中は書き出せません（実 API: GET /api/export）"); return; }
@@ -1891,11 +2326,46 @@ function renderSettings() {
   renderOfflineSettings(view.querySelector("#settingsOffline"));
 }
 
+/* 設定タブの「同期の状態」（受け皿 §6.2 パネル）: 軸ごとの状態と最終成功時刻、
+   未送信の内訳を出す。「同期済み」と出せるのは read/write とも正常で未送信0の時だけ。 */
+async function renderSyncStateSettings(box) {
+  if (!box) return;
+  const obs = fb.loadHealthObservation();
+  let counts = { queued: 0, unknown: 0, held: 0, attribution: 0, total: 0 };
+  if (state.reader) { try { counts = await fb.pendingCounts(state.reader.reader_id); } catch (_) {} }
+  if (!document.body.contains(box)) return;
+  const axisText = (v) => ({ online: "正常", quota: "上限に達しています", offline: "オフライン", server_error: "サーバーエラー", unknown: "確認できていません" }[v] || "確認できていません");
+  // 軸の値が unknown でも、観測した kind が timeout なら「応答なし」と理由を残す
+  // （ヘッダーで「応答なし」と出ているのに詳細で理由が消えないように。レビュー r2 指摘）
+  const axisDisp = (v) => (v === "unknown" && obs?.kind === "timeout") ? "応答なし" : axisText(v);
+  const lastRead = localStorage.getItem("bookshelf.lastReadAt");
+  const rows = [];
+  if (state.localMode) {
+    rows.push(`<div class="settings-row"><span class="sr-label">表示</span><span class="sr-note">端末データで表示中（${escapeHtml(fmtDayTime(state.localMode.saved_at))} 時点）</span></div>`);
+    rows.push(`<div class="settings-row"><span class="sr-label">理由</span><span class="sr-note">${escapeHtml(reasonPanelText(state.localMode.kind, { retryAfter: state.localMode.retryAfter, code: state.localMode.code, status: state.localMode.status }))}</span></div>`);
+  }
+  rows.push(`<div class="settings-row"><span class="sr-label">読み取り</span><span class="sr-note">${state.localMode ? "停止中（端末データ表示）" : axisDisp(obs?.read)}${lastRead ? `<br>最終成功: ${escapeHtml(fmtDayTime(Number(lastRead)))}` : ""}</span></div>`);
+  rows.push(`<div class="settings-row"><span class="sr-label">書き込み</span><span class="sr-note">${axisDisp(obs?.write)}${obs?.observed_at && obs?.write !== "unknown" ? `<br>最終確認: ${escapeHtml(fmtDayTime(obs.observed_at))}` : ""}</span></div>`);
+  rows.push(`<div class="settings-row"><span class="sr-label">認証</span><span class="sr-note">${obs?.auth === "expired" ? "再ログインが必要です" : state.reader ? "ログイン中" : "未確認"}</span></div>`);
+  const breakdown = [
+    counts.queued ? `未送信 ${counts.queued}件` : null,
+    counts.unknown ? `結果確認中 ${counts.unknown}件` : null,
+    counts.held ? `保留 ${counts.held}件` : null,
+    counts.attribution ? `帰属確認待ち ${counts.attribution}件` : null,
+  ].filter(Boolean).join(" ・ ");
+  rows.push(`<div class="settings-row"><span class="sr-label">未送信の変更</span><span class="sr-note">${counts.total ? escapeHtml(breakdown) : "ありません"}</span></div>`);
+  let html = `<div class="settings-list">${rows.join("")}</div>`;
+  if (counts.total > 0) {
+    html += `<p style="font-size:11px;color:var(--faint)">回復後にこの端末で開くと自動で送信を試みます。ブラウザのデータを消去すると、未送信の変更は失われます。</p>`;
+  }
+  box.innerHTML = html;
+}
+
 /* 設定タブのオフライン保存節（ラウンド6）：保存済み一覧・容量・状態・開く・削除 */
 async function renderOfflineSettings(box) {
   if (!box) return;
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js?build=20261209042453917-677b87d6"), import("./offline-core.js?build=20261209042453917-677b87d6")]); }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261210135214956-fc676f5d"), import("./offline-core.js?build=20261210135214956-fc676f5d")]); }
   catch { box.innerHTML = ""; return; }
   const draw = async () => {
     const saved = await offline.listSaved().catch(() => []);

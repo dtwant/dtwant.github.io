@@ -17,24 +17,29 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl } from "./api.js?build=20261209042453917-677b87d6";
-import * as pages from "./pages.js?build=20261209042453917-677b87d6";
-import { openSheet, toast } from "./sheet.js?build=20261209042453917-677b87d6";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261209042453917-677b87d6";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261209042453917-677b87d6";
+import { api, ApiError, apiUrl, deviceId } from "./api.js?build=20261211093610166-f8f16608";
+import * as fb from "./fallback.js?build=20261211093610166-f8f16608";
+import { classifyFailure, planFlush } from "./fallback-core.js?build=20261211093610166-f8f16608";
+import * as pages from "./pages.js?build=20261211093610166-f8f16608";
+import { openSheet, toast } from "./sheet.js?build=20261211093610166-f8f16608";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261211093610166-f8f16608";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261211093610166-f8f16608";
 import {
   assembleImagePdf, canvasToBlobChecked, isAbortError, isToBlobNullError,
   isVersionChangedError, throwIfAborted,
-} from "./export-pdf.js?build=20261209042453917-677b87d6";
-import { recordOpenFailure, recordOpenTiming, recordScrollTiming, newCorrelationId } from "./openlog.js?build=20261209042453917-677b87d6";
-import { startRangeDocument } from "./range-doc.js?build=20261209042453917-677b87d6";
-import { takeWarm, discardWarmEntry } from "./warm.js?build=20261209042453917-677b87d6";
+} from "./export-pdf.js?build=20261211093610166-f8f16608";
+import { recordOpenFailure, recordOpenTiming, recordScrollTiming, newCorrelationId } from "./openlog.js?build=20261211093610166-f8f16608";
+import { ensureTextIndex, textSearchStopped } from "./textindex.js?build=20261211093610166-f8f16608";
+import { normQuery, searchPages } from "./textsearch-core.js?build=20261211093610166-f8f16608";
+import { logSearchEvent } from "./searchlog.js?build=20261211093610166-f8f16608";
+import { startRangeDocument } from "./range-doc.js?build=20261211093610166-f8f16608";
+import { takeWarm, discardWarmEntry } from "./warm.js?build=20261211093610166-f8f16608";
 import {
   ACTUAL_SCALE, MIN_PCT, MAX_PCT, pctOfScale, scaleOfPct, fitScale, maxScaleForPages,
   outputDensity, clampManualScale, clampPan, zoomStorageKey, parseZoomPref,
   serializeZoomPref, effectiveMode as effectiveZoomMode, zoomAfterStep, zoomCacheKey, fracSignature,
   FIT_LABELS, FIT_SHORT,
-} from "./zoom.js?build=20261209042453917-677b87d6";
+} from "./zoom.js?build=20261211093610166-f8f16608";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -51,8 +56,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 export function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261209042453917-677b87d6").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261209042453917-677b87d6", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261211093610166-f8f16608").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261211093610166-f8f16608", import.meta.url).href;
       return lib;
     });
   }
@@ -87,7 +92,9 @@ function pdfjsFontParams() {
 /* ---------- ローカル退避（読み手×本で分離） ---------- */
 function pendingKey(readerId, fileId) { return PENDING_PREFIX + readerId + "." + fileId; }
 function stashPending(snap) {
-  try { localStorage.setItem(pendingKey(snap.reader_id, snap.file_id), JSON.stringify(snap)); } catch (_) {}
+  // 成否を返す: 退避できたことを確認してから元レコードを消す経路があるため
+  // （レビュー r3 指摘。失敗を握りつぶすだけだと、消去側が成功前提で進んでしまう）
+  try { localStorage.setItem(pendingKey(snap.reader_id, snap.file_id), JSON.stringify(snap)); return true; } catch (_) { return false; }
 }
 function clearPending(readerId, fileId, snap) {
   const key = pendingKey(readerId, fileId);
@@ -110,34 +117,105 @@ export function listPending() {
   return out;
 }
 
-/* 起動時のローカル退避の再送（復帰時: セッション確認 → 退避再送 → open の順）。
-   版が変わっている退避は再送しない。競合時はサーバー側が同じページなら解消済みとして消す。 */
+/* 起動時の未送信進捗の再送（復帰時: セッション確認 → 再送 → open の順。受け皿 §5／§8）。
+   正は IndexedDB の write-ahead キュー（fallback.js）。localStorage 退避は
+   pagehide の着地と表示オーバーレイ用に残し、ここで決定的 op_id でキューへ移行してから送る
+   （移行の再実行で二重化しない。§5.1）。版が変わっている op は送らず held にする。
+   競合時はサーバー側が同じページなら解消済みとして消す。
+   戻り値: { sent, remaining, skipped }（バッジの「n件送信済み」表示に使う） */
 export async function flushPendingProgress() {
-  for (const p of listPending()) {
-    if (p.reader_id !== api.readerId) continue; // 別の読み手の退避は送らない
-    try {
-      const open = await api.openBook(p.file_id);
-      if (open.content_version !== p.content_version) continue; // 版違いは再送しない（退避は残す）
-      // 土台の revision は open で得た最新のものを使う（退避時点の値は古くなっていることがある）
-      const payload = { page: p.page, through_page: p.through_page, base_revision: open.my_progress?.revision ?? p.base_revision ?? 0, content_version: p.content_version, device_label: deviceLabel() };
-      if (p.prev_page != null) payload.prev_page = p.prev_page;
-      await api.saveProgress(p.file_id, payload, { "X-Expected-Reader-Id": p.reader_id });
-      clearPending(p.reader_id, p.file_id, p);
-    } catch (err) {
-      if (err instanceof ApiError && err.code === "REVISION_CONFLICT" && err.server && err.server.page === p.page
-        && (err.server.through_page == null || p.through_page == null || err.server.through_page === p.through_page)) {
-        clearPending(p.reader_id, p.file_id, p); // サーバーに同位置が保存済みなら退避は解消済み
-      }
-      /* それ以外は退避を残す（次回 open のピル等で解決する） */
+  const result = { sent: 0, remaining: 0, skipped: 0 };
+  if (!api.readerId) return result;
+  const legacy = listPending().filter((p) => p.reader_id === api.readerId);
+  try { await fb.migrateLegacyPending(legacy, deviceId()); } catch (_) { /* 移行できなくても旧経路の退避は残る */ }
+  let flushFailKind = null; // この flush 内で最後に観測した書き込み失敗の種別
+  const lock = await fb.withSendLock(async () => {
+    let ops = [];
+    try { ops = await fb.listProgressOps(api.readerId); } catch (_) { return; }
+    // 状態の回収（レビュー r1 指摘）: sending のまま残った op は「送信途中で終了した」
+    // ものとして結果不明（unknown）に倒す。同じ op_id の再送はサーバー側の重複排除で
+    // 二重適用されない。blocked_by_prior の held は、先行 op が片付いていれば queued へ
+    // 解放する（解放しなければ後続の進捗が永久に送れない）。attribution は、現在の
+    // 読み手と帰属が一致するものだけ queued へ戻す。
+    const rawOps = ops;
+    for (const op of rawOps) {
+      if (op.state === "sending") { await fb.updateProgressOp(op.op_id, { state: "unknown", last_error_kind: "interrupted" }).catch(() => {}); op.state = "unknown"; }
     }
-  }
+    for (const op of rawOps) {
+      const priorBlocking = rawOps.some((o) => o.seq < op.seq && o.reader_id === op.reader_id && o.file_id === op.file_id
+        && (o.state === "unknown" || o.state === "sending" || o.state === "attribution" || o.state === "held"));
+      if (op.state === "held" && op.hold_reason === "blocked_by_prior" && !priorBlocking) {
+        await fb.updateProgressOp(op.op_id, { state: "queued", hold_reason: null }).catch(() => {}); op.state = "queued"; op.hold_reason = null;
+      }
+      if (op.state === "attribution" && op.reader_id === api.readerId) {
+        await fb.updateProgressOp(op.op_id, { state: "queued" }).catch(() => {}); op.state = "queued";
+      }
+    }
+    const { sendable, skipped } = planFlush(ops, Math.floor(Date.now() / 1000));
+    result.skipped += skipped.length;
+    for (const op of sendable) {
+      try {
+        const open = await api.openBook(op.file_id);
+        if (open.content_version !== op.content_version) {
+          await fb.updateProgressOp(op.op_id, { state: "held", hold_reason: "version_changed" });
+          result.skipped += 1;
+          continue; // 版違いは再送しない（op は残す）
+        }
+        // 土台の revision は open で得た最新のものを使う（退避時点の値は古くなっていることがある）
+        const payload = { page: op.page, through_page: op.through_page, base_revision: open.my_progress?.revision ?? op.base_revision ?? 0, content_version: op.content_version, device_label: op.device_label, op_id: op.op_id };
+        if (op.prev_page != null) payload.prev_page = op.prev_page;
+        await fb.updateProgressOp(op.op_id, { state: "sending", attempts: (op.attempts || 0) + 1 });
+        await api.saveProgress(op.file_id, payload, { "X-Expected-Reader-Id": op.reader_id });
+        await fb.removeProgressOp(op.op_id);
+        fb.markWriteHealthy();
+        // 圧縮で取り込まれた実レコードも一緒に消す（代表だけ消すと隠れていた
+        // 古い op が次回再出現して巻き戻しを送る。レビュー r1 指摘）
+        for (const mid of op.merged_ids || []) await fb.removeProgressOp(mid).catch(() => {});
+        clearPending(op.reader_id, op.file_id, op);
+        result.sent += 1;
+      } catch (err) {
+        if (err instanceof ApiError && err.code === "OP_PAYLOAD_MISMATCH") {
+          // 同じ op_id で内容が違う＝再送しても永遠に受理されない。queued に戻すと
+          // 起動のたびに再送を繰り返すため、終端の保留にする（レビュー r1 指摘）
+          await fb.updateProgressOp(op.op_id, { state: "held", hold_reason: "payload_mismatch" }).catch(() => {});
+          result.skipped += 1;
+          continue;
+        }
+        if (err instanceof ApiError && err.code === "REVISION_CONFLICT" && err.server && err.server.page === op.page
+          && (err.server.through_page == null || op.through_page == null || err.server.through_page === op.through_page)) {
+          await fb.removeProgressOp(op.op_id).catch(() => {});
+          clearPending(op.reader_id, op.file_id, op); // サーバーに同位置が保存済みなら解消済み
+          result.sent += 1;
+          continue;
+        }
+        const kind = classifyFailure(err);
+        flushFailKind = kind;
+        fb.markWriteUnhealthy(kind); // 書き込み失敗も観測に残す（成功だけ残すと表示が逆に嘘になる。レビュー r5 指摘）
+        // 構造化 401 は認証失効として送信を止める（§3.3）。それ以外は種別を記録して次へ
+        const nextState = (kind === "offline" || kind === "timeout") ? "unknown" : "queued";
+        await fb.updateProgressOp(op.op_id, { state: nextState, last_error_kind: kind }).catch(() => {});
+        if (kind === "auth") break;
+      }
+    }
+  });
+  if (lock.skipped) result.skipped += 1; // 他タブが送信中。そのタブの結果に委ねる
+  // 件数が取れなかった場合は remaining=0 とみなさない（レビュー r2 指摘）:
+  // 呼び出し側が「未送信なし」と誤認して「同期しました」と出すのを防ぐため、
+  // 未確認の間は保守的に残件ありとして返す
+  try { result.remaining = (await fb.pendingCounts(api.readerId)).total; }
+  catch (_) { result.remaining = Math.max(1, result.skipped); }
+  // flush 内で失敗と成功が混ざった場合、逐次の markWriteHealthy が失敗記録を
+  // 上書きして「書き込み: 正常」に戻してしまうため、未送信が残る間は最後の
+  // 失敗で締める（レビュー r7 指摘）
+  if (flushFailKind && result.remaining > 0) fb.markWriteUnhealthy(flushFailKind);
+  return result;
 }
 
 /* 端末保存（オフライン）から open ペイロード相当を組み立てる（ラウンド6、design-v3 §37）。
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261209042453917-677b87d6");
+  const offline = await import("./offline.js?build=20261211093610166-f8f16608");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -838,8 +916,9 @@ export async function openReader(fileId, hooks, opts = {}) {
       try {
         open = await startOpen();
       } catch (openErr) {
-        if (openErr instanceof ApiError) throw openErr; // 認可・版などの確定エラーは保存で誤魔化さない
-        const saved = await import("./offline.js?build=20261209042453917-677b87d6").then((m) => m.getSaved(fileId)).catch(() => null);
+        // 認可・版などの確定エラーは保存で誤魔化さない。通信不達（NETWORK）は端末保存へ落とす
+        if (openErr instanceof ApiError && openErr.code !== "NETWORK") throw openErr;
+        const saved = await import("./offline.js?build=20261211093610166-f8f16608").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -855,7 +934,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261209042453917-677b87d6").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261211093610166-f8f16608").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -2652,78 +2731,358 @@ function scrollToPhys(R, phys) {
   updateDisplay(R, root);
 }
 
-/* ---------- 本文検索（ラウンド7 追加機能） ----------
-   検索モードとして開く専用シート。PDF のテキスト層（スキャンの OCR 文字）を
-   全ページ分まとめて索引化し、ヒットしたページへ跳べる。常駐 UI にはしない。 */
-function normText(t) { return (t || "").replace(/\s+/g, "").toLowerCase(); }
-
-async function buildSearchIndex(R, onProgress) {
-  if (R.searchIndex) return R.searchIndex;
-  const token = (R.searchToken = (R.searchToken || 0) + 1);
-  const idx = [];
-  const total = R.pdf.numPages;
-  for (let p = 1; p <= total; p++) {
-    if (R.searchToken !== token || R.closed) return null;
-    try {
-      const page = await R.pdf.getPage(p);
-      const tc = await page.getTextContent();
-      idx[p] = tc.items.map((i) => i.str).join(" ");
-    } catch (_) { idx[p] = ""; }
-    if (p % 8 === 0) {
-      if (onProgress) onProgress(p, total);
-      await new Promise((r) => setTimeout(r, 0));
-    }
-  }
-  R.searchIndex = idx;
-  return idx;
-}
+/* ---------- 本文検索（ラウンド17 Phase 2 で差し替え、design-final.md §7） ----------
+   索引はサーバー側で事前に抽出され、検索シートを開いた時だけ1回取得して
+   IndexedDB に確定する（textindex.js）。端末での全ページ走査は廃止したため、
+   旧実装の「8ページずつ数分待つ」「途中で検索画面が消える」経路は構造的に無い。
+   開封・描画の経路には一切載せない（この関数と textindex.js 以外から索引取得を
+   呼ばない）。状態の文言・出し分けは §7 の表が正本。 */
+const SEARCH_PAGE_SIZE = 60;
+let searchSheetGen = 0; // シート世代（古いシートの非同期結果が新しい表示を上書きしない）
 
 function openTextSearch(R) {
+  const gen = ++searchSheetGen;
+  /* ロールバックの既定（§10）: 停止フラグの間は検索のみ停止し、読書は無影響 */
+  if (textSearchStopped()) {
+    const { el, close } = openSheet(`
+      <div class="rsheet-head"><h3>本文を検索</h3></div>
+      <div class="search-state">
+        <p class="search-state-msg">本文検索は現在停止しています。</p>
+        <button type="button" class="seg-btn seg-wide" data-act="back">読書に戻る</button>
+      </div>
+    `, "本文を検索");
+    el.querySelector('[data-act="back"]').addEventListener("click", () => close());
+    return;
+  }
+
+  const saved = R.searchUi || null; // { inputValue, query, shown, scrollTop, tapped:Set }
+  const tapped = new Set(saved && saved.tapped ? [...saved.tapped] : []);
+  const visible = new Set(R.ctx.V);
+  const totalPages = R.pdf ? R.pdf.numPages : (R.book.total_pages || 0);
+  const contentVersion = R.contentVersion || (R.book && R.book.content_version) || null;
+
   const { el, close } = openSheet(`
     <div class="rsheet-head"><h3>本文を検索</h3></div>
     <div class="search-bar">
-      <input type="search" class="search-input" placeholder="検索する言葉" aria-label="検索する言葉">
+      <div class="search-input-wrap">
+        <input type="search" class="search-input" placeholder="この本の中を検索…" aria-label="この本の中を検索">
+        <button type="button" class="search-clear" aria-label="入力を消す" hidden>×</button>
+      </div>
       <button type="button" class="seg-btn search-go">検索</button>
     </div>
-    <p class="search-status">この本の全ページの文字から探します。</p>
+    <p class="search-prep" hidden>検索の準備をしています…</p>
+    <div class="search-errline" hidden>
+      <p class="search-state-msg">通信できなかったため、検索の準備ができませんでした</p>
+      <button type="button" class="seg-btn seg-wide" data-act="retry">もう一度試す</button>
+    </div>
+    <div class="search-state" hidden></div>
+    <p class="search-status" role="status"></p>
+    <p class="search-note" hidden>一部のページは文字が読み取れず、検索に含まれていません</p>
     <div class="search-results"></div>
   `, "本文を検索");
-  const input = el.querySelector(".search-input");
-  const status = el.querySelector(".search-status");
-  const results = el.querySelector(".search-results");
-  const run = async () => {
-    const q = normText(input.value);
-    if (!q) return;
-    results.innerHTML = "";
-    status.textContent = "本文を読み取っています…";
-    const idx = await buildSearchIndex(R, (done, total) => { status.textContent = `本文を読み取っています… ${done} / ${total} ページ`; });
-    if (!idx) return;
-    const hits = [];
-    for (let p = 1; p < idx.length; p++) {
-      if (!R.ctx.V.includes(p)) continue; // 隠しページは対象外（跳んでも表示できないため）
-      const pos = normText(idx[p]).indexOf(q);
-      if (pos >= 0) hits.push({ page: p, raw: idx[p] || "", pos });
-    }
-    if (!hits.length) { status.textContent = `「${input.value}」は見つかりませんでした。`; return; }
-    status.textContent = `${hits.length} ページで見つかりました`;
-    for (const h of hits.slice(0, 60)) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "search-hit";
-      const d = pages.pageDisplay(R.book, h.page, R.ctx.V, R.ctx.S);
-      const flat = h.raw.replace(/\s+/g, " ");
-      const approx = Math.max(0, h.pos - 8);
-      const snip = flat.slice(Math.max(0, approx - 26), approx + q.length + 36);
-      btn.innerHTML = `<span class="search-hit-page num">${escapeHtml(d.text)}</span><span class="search-hit-text">${escapeHtml(snip)}</span>`;
-      btn.addEventListener("click", () => { close(); goTo(R, h.page, { explicit: true }); });
-      results.appendChild(btn);
-    }
-  };
-  el.querySelector(".search-go").addEventListener("click", run);
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
-  setTimeout(() => { try { input.focus(); } catch (_) {} }, 80);
-}
 
+  const bar = el.querySelector(".search-bar");
+  const input = el.querySelector(".search-input");
+  const clearBtn = el.querySelector(".search-clear");
+  const prepLine = el.querySelector(".search-prep");
+  const errLine = el.querySelector(".search-errline");
+  const statePanel = el.querySelector(".search-state");
+  const status = el.querySelector(".search-status");
+  const note = el.querySelector(".search-note");
+  const results = el.querySelector(".search-results");
+
+  let alive = true;
+  let phase = "loading"; // loading | ready | empty | pending | failed | error
+  let normPages = null;
+  let meta = null;
+  let hits = null; // 実行済み検索の結果（未検索は null）
+  let totalOcc = 0;
+  let curQuery = ""; // 最後に実行した検索語（入力原文）
+  let shown = SEARCH_PAGE_SIZE;
+  let renderedCount = 0; // 描画済みのヒット行数（divider は数えない）
+  let wantSearch = false; // 準備完了と同時に検索する予約
+  let composing = false;
+  let debounceTimer = null;
+  let prepTimer = null;
+
+  /* openSheet が先行フォーカスするが、状態が確定するまではキーボードを上げない
+     （§7 のフリッカー対策）。フォーカスはこの関数が状態を見て自分で行う */
+  if (document.activeElement === input) { try { input.blur(); } catch (_) {} }
+
+  const isCurrent = () => alive && gen === searchSheetGen && !R.closed;
+  function closeSearch() {
+    if (!alive) return;
+    alive = false;
+    persist();
+    close();
+  }
+  /* バックドロップ／×／Esc で閉じられた場合の検知（状態保持のため） */
+  {
+    const sheetRoot = document.getElementById("sheetRoot");
+    if (sheetRoot) {
+      const observer = new MutationObserver(() => {
+        if (!el.isConnected) { alive = false; observer.disconnect(); }
+      });
+      observer.observe(sheetRoot, { childList: true });
+    }
+  }
+  function persist() {
+    if (gen !== searchSheetGen) return;
+    R.searchUi = {
+      inputValue: input.value, query: curQuery, shown,
+      scrollTop: el.scrollTop || 0, tapped,
+    };
+  }
+
+  /* ---------- 結果リストの描画 ---------- */
+  function dividerIndex() {
+    // 現在ページがヒットに無い場合に区切りを入れる位置（ヒット列への挿入位置）
+    if (!hits) return -1;
+    if (hits.some((h) => h.page === R.current)) return -1;
+    let i = 0;
+    while (i < hits.length && hits[i].page < R.current) i++;
+    return i;
+  }
+  function makeDivider() {
+    const d = pages.pageDisplay(R.book, R.current, R.ctx.V, R.ctx.S);
+    const div = document.createElement("div");
+    div.className = "search-divider";
+    div.textContent = `── いま読んでいるページ（${d.text}） ──`;
+    return div;
+  }
+  function makeHitRow(h) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "search-hit";
+    const d = pages.pageDisplay(R.book, h.page, R.ctx.V, R.ctx.S);
+    const pageSpan = document.createElement("span");
+    pageSpan.className = "search-hit-page num";
+    pageSpan.textContent = d.text;
+    btn.appendChild(pageSpan);
+    const main = document.createElement("span");
+    main.className = "search-hit-main";
+    const txt = document.createElement("span");
+    txt.className = "search-hit-text";
+    txt.appendChild(document.createTextNode(h.snippet.pre));
+    const b = document.createElement("b");
+    b.className = "search-hl";
+    b.textContent = h.snippet.hit;
+    txt.appendChild(b);
+    txt.appendChild(document.createTextNode(h.snippet.post));
+    main.appendChild(txt);
+    const metaBits = [];
+    if (h.count > 1) metaBits.push(`<span class="search-hit-count">ほか${h.count - 1}か所</span>`);
+    if (h.page === R.current) metaBits.push(`<span class="search-hit-current">いま読んでいるページ</span>`);
+    if (tapped.has(h.page)) metaBits.push(`<span class="search-hit-seen">✓ 閲覧済み</span>`);
+    if (metaBits.length) {
+      const meta = document.createElement("span");
+      meta.className = "search-hit-meta";
+      meta.innerHTML = metaBits.join("");
+      main.appendChild(meta);
+    }
+    btn.appendChild(main);
+    btn.addEventListener("click", () => {
+      tapped.add(h.page);
+      persist();
+      closeSearch();
+      goTo(R, h.page, { explicit: true });
+    });
+    return btn;
+  }
+  function renderRows(to) {
+    // hits の [renderedCount, to) を追記する（divider の挿入位置を跨ぐ場合は併せて出す）
+    const di = dividerIndex();
+    const frag = document.createDocumentFragment();
+    let moreBtn = results.querySelector(".search-more");
+    if (moreBtn) moreBtn.remove();
+    for (let i = renderedCount; i < to && i < hits.length; i++) {
+      if (i === di) frag.appendChild(makeDivider());
+      frag.appendChild(makeHitRow(hits[i]));
+    }
+    renderedCount = Math.min(to, hits.length);
+    if (di === hits.length && renderedCount >= hits.length && hits.length > 0) {
+      frag.appendChild(makeDivider()); // 現在ページが全ヒットより後ろにある場合の末尾区切り
+    }
+    results.appendChild(frag);
+    if (renderedCount < hits.length) {
+      moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "seg-btn seg-wide search-more";
+      moreBtn.textContent = `さらに${SEARCH_PAGE_SIZE}ページを表示（残り${hits.length - renderedCount}ページ）`;
+      moreBtn.addEventListener("click", () => {
+        shown = Math.min(hits.length, shown + SEARCH_PAGE_SIZE);
+        renderRows(shown);
+        persist();
+      });
+      results.appendChild(moreBtn);
+    }
+  }
+  function renderResults() {
+    results.innerHTML = "";
+    renderedCount = 0;
+    if (!hits) { status.textContent = ""; note.hidden = true; return; }
+    const partial = meta && (meta.pagesFailed > 0 || meta.pagesWithText < meta.pages);
+    note.hidden = !partial;
+    if (!hits.length) {
+      status.innerHTML = "";
+      const main = document.createElement("span");
+      main.textContent = `『${curQuery}』は見つかりませんでした`;
+      const sub = document.createElement("span");
+      sub.className = "search-status-sub";
+      sub.textContent = "別の言い回しや短い言葉でも試してみてください";
+      status.append(main, document.createElement("br"), sub);
+      return;
+    }
+    status.textContent = `${hits.length}ページ（計${totalOcc}か所）`;
+    renderRows(shown);
+  }
+
+  /* ---------- 状態パネル（入力欄を出さない状態） ---------- */
+  function showStatePanel(html) {
+    bar.hidden = true;
+    prepLine.hidden = true;
+    errLine.hidden = true;
+    status.textContent = "";
+    note.hidden = true;
+    results.innerHTML = "";
+    renderedCount = 0;
+    statePanel.innerHTML = html;
+    statePanel.hidden = false;
+    const back = statePanel.querySelector('[data-act="back"]');
+    if (back) back.addEventListener("click", () => closeSearch());
+    const recheck = statePanel.querySelector('[data-act="recheck"]');
+    if (recheck) recheck.addEventListener("click", () => { statePanel.hidden = true; bar.hidden = false; ensure(true); });
+  }
+  function renderPending() {
+    showStatePanel(`
+      <p class="search-state-msg">この本はまだ検索の準備ができていません。新しく追加した本は、通常しばらくすると（目安：最大1時間ほどで）検索できるようになります。</p>
+      <button type="button" class="seg-btn seg-wide" data-act="recheck">もう一度確認する</button>
+      <button type="button" class="seg-btn seg-wide" data-act="back">読書に戻る</button>
+    `);
+  }
+  function renderFailed() {
+    showStatePanel(`
+      <p class="search-state-msg">この本は検索の準備に失敗したため、現在検索できません</p>
+      <button type="button" class="seg-btn seg-wide" data-act="back">読書に戻る</button>
+    `);
+  }
+  function renderEmpty() {
+    showStatePanel(`
+      <h4 class="search-state-head">この本は本文検索ができません</h4>
+      <p class="search-state-msg">検索できる文字の情報が含まれていないため、キーワードで探すことができません。</p>
+      <button type="button" class="seg-btn seg-wide" data-act="back">読書に戻る</button>
+    `);
+  }
+
+  /* ---------- 検索の実行 ---------- */
+  function runSearch(isRestore = false, queryOverride = null) {
+    if (phase !== "ready" || !normPages) { wantSearch = true; return; }
+    const rawQuery = queryOverride != null ? queryOverride : input.value;
+    const q = normQuery(rawQuery);
+    if (!q) return;
+    const t0 = performance.now();
+    const out = searchPages(normPages, q, visible);
+    logSearchEvent(R.fileId, "search", { ms: performance.now() - t0, hits: out.hits.length });
+    hits = out.hits;
+    totalOcc = out.totalOccurrences;
+    curQuery = rawQuery;
+    shown = isRestore && saved && saved.shown ? Math.max(SEARCH_PAGE_SIZE, saved.shown) : SEARCH_PAGE_SIZE;
+    renderResults();
+    persist();
+    if (isRestore && saved && saved.scrollTop) {
+      requestAnimationFrame(() => { if (isCurrent()) el.scrollTop = saved.scrollTop; });
+    }
+  }
+
+  /* ---------- 索引の調達 ---------- */
+  async function ensure(force) {
+    phase = "loading";
+    errLine.hidden = true;
+    clearTimeout(prepTimer);
+    prepTimer = setTimeout(() => { if (isCurrent() && phase === "loading") prepLine.hidden = false; }, 300);
+    const res = await ensureTextIndex({ fileId: R.fileId, contentVersion, totalPages, force });
+    clearTimeout(prepTimer);
+    if (!isCurrent()) return;
+    prepLine.hidden = true;
+    if (res.state === "ready") {
+      normPages = res.normPages;
+      meta = res.meta;
+      phase = "ready";
+      statePanel.hidden = true;
+      bar.hidden = false;
+      // 復元時（前回の結果がある時）は自動フォーカスしない（§7）。
+      // 検索結果なし／入力が空の初回だけキーボードを開く
+      const hasRestore = !!(saved && saved.query);
+      if (!hasRestore) { try { input.focus(); } catch (_) {} }
+      if (hasRestore) {
+        input.value = saved.inputValue != null ? saved.inputValue : saved.query;
+        updateClear();
+        runSearch(true, saved.query);
+      } else if (wantSearch || input.value.trim()) {
+        runSearch(false);
+      }
+      updateClear();
+    } else if (res.state === "empty") {
+      phase = "empty";
+      renderEmpty();
+    } else if (res.state === "pending") {
+      phase = "pending";
+      renderPending();
+    } else if (res.state === "failed") {
+      phase = "failed";
+      renderFailed();
+    } else {
+      phase = "error";
+      bar.hidden = false;
+      statePanel.hidden = true;
+      errLine.hidden = false;
+    }
+  }
+
+  /* ---------- 入力まわり ---------- */
+  function updateClear() { clearBtn.hidden = !input.value; }
+  function queueSearch() {
+    if (composing) return;
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => { if (isCurrent()) runSearch(false); }, 200);
+  }
+  input.addEventListener("input", () => {
+    updateClear();
+    persist();
+    if (phase !== "ready") { wantSearch = true; return; }
+    queueSearch();
+  });
+  input.addEventListener("compositionstart", () => { composing = true; });
+  input.addEventListener("compositionend", () => { composing = false; queueSearch(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing && !composing) { e.preventDefault(); runSearch(false); }
+  });
+  clearBtn.addEventListener("click", () => {
+    input.value = "";
+    hits = null;
+    curQuery = "";
+    updateClear();
+    renderResults();
+    persist();
+    try { input.focus(); } catch (_) {}
+  });
+  el.querySelector(".search-go").addEventListener("click", () => runSearch(false));
+  errLine.querySelector('[data-act="retry"]').addEventListener("click", () => {
+    wantSearch = !!input.value.trim();
+    ensure(true);
+  });
+  /* リストをスクロールし始めたらキーボードを閉じる（§7）。スクロール位置は復元用に保持 */
+  let scrollTick = false;
+  el.addEventListener("scroll", () => {
+    if (document.activeElement === input) { try { input.blur(); } catch (_) {} }
+    if (scrollTick) return;
+    scrollTick = true;
+    requestAnimationFrame(() => { scrollTick = false; if (alive) persist(); });
+  }, { passive: true });
+
+  if (saved && saved.inputValue) { input.value = saved.inputValue; updateClear(); }
+  ensure(false);
+}
 /* ---------- ページ書き出し（ラウンド7 追加機能） ----------
    現在ページの画像保存と、ページ範囲の PDF 書き出し（画像 PDF）。
    共有シートが使える環境では共有、無ければダウンロードに倒す。 */
@@ -2875,6 +3234,7 @@ function openExportPdf(R) {
    opts.widthCss: その幅に合わせる（サムネイル用）。opts.plain: トリミングを適用しない。
    通常経路では余白トリミング（表示レイヤ）を適用し、失敗時は無加工に倒れる。 */
 async function renderPageCanvas(R, phys, opts = {}) {
+  noteReaderActivity(); // オフライン保存の帯域調整ゲート用（描画が活発な間は保存側が譲る）
   const page = await R.pdf.getPage(phys);
   const base = page.getViewport({ scale: 1 });
   // 比率の遅延学習（§6-7）: 横長ページが判明したら次回描画で Slot を引き直す
@@ -4053,6 +4413,7 @@ async function toggleOrientationLock(btn) {
 }
 
 async function goTo(R, phys, opts = {}) {
+  noteReaderActivity(); // オフライン保存の帯域調整ゲート用
   if (R.scrollMode) { scrollToPhys(R, phys); return; }
   // 送りアニメーション中の別経路ジャンプ（目次・スライダー等）は、先に送りを確定させる
   // （アニメーション完了後の古い goTo がジャンプを上書きしないため。Codex r4-2 #4）
@@ -4132,10 +4493,32 @@ async function pumpSave(R) {
   const snap = R.pendingSnap;
   R.pendingSnap = null;
   const sentBase = R.revision; // 送信時点で最新の revision を土台にする
+  // write-ahead（受け皿 §5.1）: 送信前に IndexedDB キューへ永続化する。
+  // 永続化できなければ「端末に保存済み」とは言えないため、送信せず保存失敗として扱う
+  // （位置そのものは開いているリーダー上に保持され、利用者に知らせる）。
+  let op = null;
+  try { op = await fb.enqueueProgressOp({ ...snap, base_revision: sentBase }); }
+  catch (_) {
+    stashPending({ ...snap, base_revision: sentBase }); // 着地だけは従来形式でも残す
+    R.hooksRef && R.hooksRef.setSync("storage_failed");
+    R.saveInFlight = false;
+    return;
+  }
+  if (op.state === "held" || op.state === "attribution") {
+    // 先行 op（結果不明・帰属待ちなど）が片付くまで、この op は送らない（§5.2 依存保留）。
+    // 位置はキューと従来退避の両方に残るため、表示からも再送経路からも消えない
+    stashPending({ ...snap, base_revision: sentBase });
+    R.hooksRef && R.hooksRef.setSync("pending");
+    R.saveInFlight = false;
+    return;
+  }
   try {
-    const payload = { page: snap.page, through_page: snap.through_page, base_revision: sentBase, content_version: snap.content_version, device_label: snap.device_label };
+    await fb.updateProgressOp(op.op_id, { state: "sending", attempts: (op.attempts || 0) + 1 });
+    const payload = { page: snap.page, through_page: snap.through_page, base_revision: sentBase, content_version: snap.content_version, device_label: snap.device_label, op_id: op.op_id };
     if (snap.prev_page != null) payload.prev_page = snap.prev_page;
     const res = await api.saveProgress(R.fileId, payload, { "X-Expected-Reader-Id": R.readerId });
+    await fb.removeProgressOp(op.op_id).catch(() => {});
+    fb.markWriteHealthy();
     R.revision = res.revision ?? R.revision;
     if (snap.prev_page != null && R.pendingPrevToSend === snap.prev_page) R.pendingPrevToSend = null;
     if (R.current === snap.page) R.dirty = false;
@@ -4144,25 +4527,62 @@ async function pumpSave(R) {
   } catch (err) {
     R.lastError = err;
     if (err instanceof ApiError && err.code === "REVISION_CONFLICT" && err.server) {
+      // 先に端末退避へ残してからキューを消す（レビュー r2 指摘）: 逆順だと、
+      // 消去直後にタブが終わった場合に位置がどちらにも残らない窓がある。
+      // ピル表示中でも端末退避には残す（レビュー r1 指摘）: ピルを出したままタブが
+      // 終わると、選ばれなかった位置がどこにも残らなくなるため。ピルで「その位置へ
+      // 移動」を選んだ時は showConflictPill 側で退避を消す
+      // 退避が実際に書けた場合だけキューを消す（レビュー r3 指摘）:
+      // 退避も失敗した場合は op をキューに残し、次の保存/flush で競合として
+      // 再提示される側に倒す（どちらにも残らない状態を作らない）
+      const stashed = stashPending({ ...snap, base_revision: sentBase });
+      if (stashed) await fb.removeProgressOp(op.op_id).catch(() => {}); // 競合はピル側の解決に委ね、キューには残さない
       R.pendingSnap = null;
       if (!R.closed) showConflictPill(R, err.server, false);
-      else stashPending({ ...snap, base_revision: sentBase }); // 閉じた後はピルを出せないため退避して次回に委ねる
     } else if (err instanceof ApiError && err.code === "READER_MISMATCH") {
-      // 読み手が食い違う保存は退避しない（別人の位置として再送される事故を防ぐ）
+      // 別人の位置として送らないのは従来どおり。ただし op は消さず帰属確認待ち
+      // （attribution）として元の読み手に紐づけて保全する（レビュー r1 指摘。
+      // 黙って消すと未受理の位置が失われる。元の読み手に戻れば flush で再送される）
+      // attribution への記録が失敗した場合は、位置を端末退避にも残してから
+      // 「保留しました」と案内する（レビュー r2 指摘: 記録失敗を無視して
+      // 退避側も消すと、保全できていないのに保全できた表示になる）
+      let preserved = true;
+      try { await fb.updateProgressOp(op.op_id, { state: "attribution" }); } catch (_) { preserved = false; }
+      if (!preserved) stashPending({ ...snap, base_revision: sentBase });
       R.pendingSnap = null;
-      if (!R.closed) toast("読み手が切り替わっているため、この位置は保存されませんでした");
-      R.hooksRef && R.hooksRef.setSync("failed");
+      if (!R.closed) toast("読み手が切り替わっているため、この位置は端末に保留しました");
+      R.hooksRef && R.hooksRef.setSync("pending");
+    } else if (err instanceof ApiError && err.code === "OP_PAYLOAD_MISMATCH") {
+      // 再送しても受理されない終端エラー。保留にして繰り返し送らない（レビュー r1 指摘）
+      // held への記録が失敗した場合は端末退避にも残す（レビュー r2 指摘:
+      // 記録失敗を無視して退避側も消すと、保全できていないのに消えたことになる）
+      let heldOk = true;
+      try { await fb.updateProgressOp(op.op_id, { state: "held", hold_reason: "payload_mismatch" }); } catch (_) { heldOk = false; }
+      if (!heldOk) stashPending({ ...snap, base_revision: sentBase });
+      R.pendingSnap = null;
+      R.hooksRef && R.hooksRef.setSync("pending");
     } else if (err instanceof ApiError && err.code === "VERSION_CHANGED") {
+      let heldOk = true;
+      try { await fb.updateProgressOp(op.op_id, { state: "held", hold_reason: "version_changed" }); } catch (_) { heldOk = false; }
+      if (!heldOk) stashPending({ ...snap, base_revision: sentBase });
       R.pendingSnap = null;
       if (!R.closed) toast("内容が更新されています。開き直してください。");
       R.hooksRef && R.hooksRef.setSync("failed");
     } else {
-      // 送れなかった位置は端末ローカルへ退避（復帰後に同じ読み手・同じ版なら再送）。
-      // ただし送信中にさらに新しい位置が退避済みなら、古いスナップショットで上書きしない
+      // 送れなかった位置はキューに保持したまま（結果不明は unknown、それ以外は queued に戻す）、
+      // 表示オーバーレイ用に従来退避にも残す。送信中にさらに新しい位置が退避済みなら上書きしない
+      const kind = classifyFailure(err);
+      fb.markWriteUnhealthy(kind); // 書き込み失敗も観測に残す（レビュー r5 指摘）
+      const nextState = (kind === "offline" || kind === "timeout") ? "unknown" : "queued";
+      await fb.updateProgressOp(op.op_id, { state: nextState, last_error_kind: kind }).catch(() => {});
       const key = pendingKey(R.readerId, R.fileId);
       const existing = (() => { try { return JSON.parse(localStorage.getItem(key) || "null"); } catch (_) { return null; } })();
       if (!existing || existing.page === snap.page) stashPending({ ...snap, base_revision: sentBase });
-      R.hooksRef && R.hooksRef.setSync("pending");
+      // timeout / auth を「未送信あり」に丸めず理由のキーで出す（レビュー r2 指摘）
+      const badgeKey = kind === "quota_read" || kind === "quota_write" ? "quota"
+        : kind === "offline" ? "offline" : kind === "server_error" ? "server_error"
+        : kind === "timeout" ? "timeout" : kind === "auth" ? "auth" : "pending";
+      R.hooksRef && R.hooksRef.setSync(badgeKey);
     }
   } finally {
     R.saveInFlight = false;
@@ -4176,7 +4596,10 @@ async function pumpSave(R) {
   }
 }
 
-/* pagehide: まずローカル退避し、同じスナップショットを keepalive で補助送信する */
+/* pagehide: まずローカル退避し、同じスナップショットを keepalive で補助送信する。
+   keepalive 送信は IDB を await できないため op_id を付けない。受理されなかった分は
+   次回起動時の flush で localStorage 退避から決定的 op_id でキューへ移行され、
+   受理されていた分は競合チェック（同位置なら解消済み）で吸収される（受け皿 §5.1）。 */
 function pageHideFlush(R) {
   if (R.closed || R.conflict || !R.book) return;
   if (!R.dirty && !R.pendingSnap) return;
@@ -4222,6 +4645,9 @@ function showConflictPill(R, server, neutral) {
     R.revision = server.revision;
     clearConflict(R);
     R.dirty = false;
+    // サーバー位置へ移動する選択が確定したので、競合時に残した端末退避は消す
+    // （残すと次回 flush で捨てたはずの位置が再送される。レビュー r1 指摘）
+    try { localStorage.removeItem(pendingKey(R.readerId, R.fileId)); } catch (_) {}
     await goTo(R, moveTarget, { explicit: false, skipSave: true });
     R.hooksRef && R.hooksRef.setSync("synced");
   });
@@ -4283,42 +4709,111 @@ function hideReturnPill(R) {
 /* ---------- サイドシート（目次／ページ／しおり＋紙とめくりの調整） ----------
    モバイルはボトムシート、≥900px は 300px の常駐ドック（押し出し・送りで閉じない）。
    設計 design-v3 §「学習ドック」＋ラウンド4 でページタブと見え方の調整を追加。 */
-/* リーダーサイドシートの「オフライン保存」節（ラウンド6）。
-   状態は端末保存の実物（IndexedDB）からその都度読み直し、保存・削除のたびに描き直す。 */
+/* オフライン保存との帯域調整（ラウンド18）：
+   ページ描画・ページ移動の直後は保存側のチャンク取得を少し待たせ、読書中の取得・描画を優先する。
+   描画が約0.9秒静かになったら保存を再開し、約3秒待っても静かにならなければ待たずに進める
+   （連続スクロール中でも保存が完全に飢えないための上限）。 */
+let lastReaderActivityAt = 0;
+function noteReaderActivity() { lastReaderActivityAt = Date.now(); }
+async function waitForReaderQuiet() {
+  const QUIET_MS = 900, CAP_MS = 3000, startedAt = Date.now();
+  while (Date.now() - lastReaderActivityAt < QUIET_MS && Date.now() - startedAt < CAP_MS) {
+    await new Promise((r) => setTimeout(r, 150));
+  }
+}
+/* 保存ジョブの完了解散通知とゲートの差し込み（プロセス内で一度だけ）。
+   通知はシート・本の開閉に依存しない経路にし、裏で終わった保存を必ず知らせる。 */
+let offlineHooksInstalled = false;
+function installOfflineHooks(offline) {
+  if (offlineHooksInstalled) return;
+  offlineHooksInstalled = true;
+  try { offline.setOfflineFetchGate?.(waitForReaderQuiet); } catch { /* ゲート無しでも保存は動く */ }
+  try {
+    offline.onSaveSettled?.(({ ok, errorCode, job }) => {
+      if (ok) toast(job?.title ? `「${job.title}」を端末に保存しました` : "この端末に保存しました");
+      else if (errorCode === "VERSION_CHANGED") toast("本の版が変わったため、保存できませんでした");
+      else if (errorCode === "SIZE_LIMIT") toast("この本は大きいため、端末保存の対象外です");
+      else toast("保存が完了しませんでした（途中分は残っています）");
+    });
+  } catch { /* 通知が無くても保存自体は成立させる */ }
+}
+
+/* リーダーサイドシートの「オフライン保存」節（ラウンド6、ラウンド18で裏継続対応）。
+   状態の正は端末保存の実物（IndexedDB）と保存ジョブ記録（offline.js）。
+   保存はシートから切り離して開始し、シートを閉じても・読み続けても裏で進む。
+   この節は開いている間だけジョブを購読して進捗を映し、閉じたら購読を解く。 */
 async function renderReaderOfflineSection(R, container) {
   if (!container) return;
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261209042453917-677b87d6"), import("./offline-core.js?build=20261209042453917-677b87d6")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261211093610166-f8f16608"), import("./offline-core.js?build=20261211093610166-f8f16608")]);
   } catch { container.innerHTML = ""; return; }
+  installOfflineHooks(offline);
+  let starting = false; // 保存ボタン押下からジョブ記録が立つまでの間つなぎ
+  const jobFor = () => {
+    const job = offline.getSaveJob(R.fileId);
+    // 版が変わった本では、旧版のジョブ記録を今の本の状態として見せない
+    return job && job.version === R.contentVersion ? job : null;
+  };
+  const runningText = (job) => (job.size
+    ? `保存しています… ${job.percent}%（${core.formatBytes(job.receivedBytes)} / ${core.formatBytes(job.size)}）。シートを閉じても、読みながらでも保存は続きます。`
+    : `保存しています…（${core.formatBytes(job.receivedBytes)} 受信済み）。シートを閉じても、読みながらでも保存は続きます。`);
+  const failReason = (code) => ({
+    VERSION_CHANGED: "本の版が変わったため",
+    NETWORK: "通信が切れたため",
+    RANGE_MISMATCH: "受信したデータが合わなかったため",
+    SIZE_UNKNOWN: "本の大きさが分からなかったため",
+  }[code] || "通信状態の影響で");
+  let renderBusy = false, renderAgain = false;
   const render = async () => {
+    if (renderBusy) { renderAgain = true; return; }
+    renderBusy = true;
+    try { await renderOnce(); } finally { renderBusy = false; if (renderAgain) { renderAgain = false; render(); } }
+  };
+  const renderOnce = async () => {
+    if (!container.isConnected) return;
+    const job = jobFor();
+    if (job) starting = false;
     const meta = await offline.getSaved(R.fileId).catch(() => null);
+    if (!container.isConnected) return;
     let html = `<div class="seg-group-label">オフライン保存</div>`;
-    if (meta && meta.content_version === R.contentVersion) {
+    if (job && job.status === "running") {
+      container.dataset.offState = "running";
+      html += `<p class="seg-note" data-off-note>${runningText(job)}</p>`;
+    } else if (starting) {
+      container.dataset.offState = "running";
+      html += `<p class="seg-note" data-off-note>保存の準備をしています…</p>`;
+    } else if (meta && meta.content_version === R.contentVersion) {
+      delete container.dataset.offState;
       html += `<p class="seg-note">この端末に保存済みです（${core.formatBytes(meta.file_size)}）。圏外でも開けます。</p>
         <div class="seg-row"><button type="button" class="seg-btn" data-off="remove">保存を消す</button></div>`;
+    } else if (job && job.status === "failed" && job.errorCode === "SIZE_LIMIT") {
+      delete container.dataset.offState;
+      html += `<p class="seg-note">この本は大きいため、端末保存の対象外です${job.size ? `（${core.formatBytes(job.size)}）` : ""}。</p>${meta ? `
+        <div class="seg-row"><button type="button" class="seg-btn" data-off="remove">保存を消す</button></div>` : ""}`;
+    } else if (job && job.status === "failed") {
+      delete container.dataset.offState;
+      const partial = R.offline ? null : await offline.partialInfo(R.fileId, R.contentVersion).catch(() => null);
+      html += `<p class="seg-note">保存が途中で止まりました（${failReason(job.errorCode)}）。${partial ? `${core.formatBytes(partial.bytes)} まで受信済みで、` : ""}続きから保存できます。${meta ? "前の版の保存は残っています。" : ""}</p>
+        <div class="seg-row"><button type="button" class="seg-btn" data-off="save">続きを保存</button>${meta ? `<button type="button" class="seg-btn" data-off="remove">保存を消す</button>` : ""}</div>`;
     } else if (meta) {
+      delete container.dataset.offState;
       html += `<p class="seg-note">保存済みのコピーは前の版です（${core.formatBytes(meta.file_size)}）。今の版で保存し直せます。</p>
         <div class="seg-row"><button type="button" class="seg-btn" data-off="save">今の版で保存</button><button type="button" class="seg-btn" data-off="remove">保存を消す</button></div>`;
     } else {
+      delete container.dataset.offState;
       const partial = R.offline ? null : await offline.partialInfo(R.fileId, R.contentVersion).catch(() => null);
       html += `<p class="seg-note">${partial ? `途中まで保存されています（${core.formatBytes(partial.bytes)} 受信済み）。続きから保存できます。` : "この本を端末に保存すると、圏外でも読めます。"}</p>
         <div class="seg-row"><button type="button" class="seg-btn" data-off="save">${partial ? "続きを保存" : "この端末に保存"}</button></div>`;
     }
     container.innerHTML = html;
     const saveBtn = container.querySelector('[data-off="save"]');
-    if (saveBtn) saveBtn.addEventListener("click", async () => {
-      saveBtn.disabled = true;
-      const note = container.querySelector(".seg-note");
-      try {
-        await offline.saveBook(R.fileId, { onProgress: (p) => { if (note) note.textContent = `保存しています… ${p}%`; } });
-        toast("この端末に保存しました");
-      } catch (err) {
-        if (err && err.code === "VERSION_CHANGED") toast("本の版が変わったため、保存できませんでした");
-        else if (err && err.code === "SIZE_LIMIT") toast("この本は大きいため、端末保存の対象外です");
-        else toast("保存できませんでした。通信状態を確認してください（途中分は残っています）");
-      }
+    if (saveBtn) saveBtn.addEventListener("click", () => {
+      // ジョブはシートから切り離して開始する（await しない）。進捗・成否はジョブ記録経由で
+      // この節の表示とトーストに届くので、シートを閉じても・本を閉じても保存は続く。
+      starting = true;
+      offline.saveBook(R.fileId).catch(() => {});
       render();
     });
     const rmBtn = container.querySelector('[data-off="remove"]');
@@ -4335,6 +4830,21 @@ async function renderReaderOfflineSection(R, container) {
       render();
     });
   };
+  // 開いている間だけジョブを購読する。進捗は注記テキストだけ差し替え（毎チャンク再描画しない）、
+  // 状態遷移（完了・失敗）の時だけ節全体を描き直す。シートが閉じたら購読を解く。
+  const unsub = offline.subscribeSaveJob(R.fileId, (job) => {
+    if (!container.isConnected) { unsub(); return; }
+    if (job && job.status === "running" && container.dataset.offState === "running") {
+      const note = container.querySelector("[data-off-note]");
+      if (note) { note.textContent = runningText(job); return; }
+    }
+    render();
+  });
+  const sheetRoot = document.getElementById("sheetRoot");
+  if (sheetRoot) {
+    const observer = new MutationObserver(() => { if (!container.isConnected) { unsub(); observer.disconnect(); } });
+    observer.observe(sheetRoot, { childList: true });
+  }
   render();
 }
 

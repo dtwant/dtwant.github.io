@@ -12,10 +12,11 @@
    - シートを閉じたら、進行中の非同期処理は監視を再開しない。
    - context には content_version・直近エラー・表示モード要約も含める。
    - 端末ラベル未設定時は "この端末" を送らない（null）。端末識別は device_id（UUID）。 */
-import { api } from "./api.js?build=20261209042453917-677b87d6";
-import { openSheet } from "./sheet.js?build=20261209042453917-677b87d6";
-import { latestOpenFailure, latestOpenTiming, latestScrollTiming } from "./openlog.js?build=20261209042453917-677b87d6";
-import { recentCoverLog } from "./coverlog.js?build=20261209042453917-677b87d6";
+import { api } from "./api.js?build=20261211093610166-f8f16608";
+import { openSheet } from "./sheet.js?build=20261211093610166-f8f16608";
+import { latestOpenFailure, latestOpenTiming, latestScrollTiming } from "./openlog.js?build=20261211093610166-f8f16608";
+import { recentCoverLog } from "./coverlog.js?build=20261211093610166-f8f16608";
+import { recentSearchLog } from "./searchlog.js?build=20261211093610166-f8f16608";
 
 const APP_VERSION = "phase1-0.2.0";
 const draftKey = () => `bookshelf.consultDraft.${api.readerId || "none"}`;
@@ -192,6 +193,9 @@ export function openConsultSheet(context = {}) {
       // 表紙経路ログ（ラウンド12 残件追跡）: 直近30分の表紙表示イベント。
       // 本の識別はハッシュの相関トークンで、経路コードと所要 ms のみ（coverlog.js）
       cover_log: (() => { const l = recentCoverLog(30 * 60 * 1000); return l.length ? l : null; })(),
+      // 本文検索ログ（ラウンド17 Phase 2）: 直近30分の検索まわりのイベント。
+      // 本の識別はハッシュの相関トークンで、経路コードと所要 ms のみ。検索語は含まない
+      search_log: (() => { const l = recentSearchLog(30 * 60 * 1000); return l.length ? l : null; })(),
       display_mode: `${deviceClass()} / ${document.documentElement.dataset.theme || "dark"}${context.displayMode ? " / " + context.displayMode : ""}`,
       theme: document.documentElement.dataset.theme || "dark",
       device_class: deviceClass(),

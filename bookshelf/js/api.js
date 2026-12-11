@@ -12,6 +12,9 @@
    - getSession() は this.readerId を必ず同期する（他タブ切替の追随）。
    状態系レスポンスはキャッシュしない（Cache-Control: private, no-store はサーバー側契約）。 */
 
+import { classifyFailure } from "./fallback-core.js?build=20261211093610166-f8f16608";
+import { TEXT_LIMITS } from "./textsearch-core.js?build=20261211093610166-f8f16608";
+
 export class ApiError extends Error {
   constructor(status, code, server, data) {
     super(code || "HTTP " + status);
@@ -19,7 +22,12 @@ export class ApiError extends Error {
     this.code = code || null;
     this.server = server || null; // 競合時の server ペイロード
     this.data = data || null; // 応答ボディ全体（相談の 502 に含まれる consultation 等）
+    // 受け皿（fallback-design-final §3.1）: サーバーが返した実コードと retry_after を保持する。
+    // 発行失敗を一律 UNAUTHENTICATED に潰すと、枠枯渇を「期限切れ」と誤表示する事故になる。
+    this.retryAfter = (data && data.error && data.error.retry_after) || null;
   }
+  /* 失敗の種別（quota_read / offline / server_error / auth / conflict / unknown …） */
+  failureKind() { return classifyFailure(this); }
 }
 
 const TOKEN_KEY = "bookshelf.sessionToken";
@@ -170,7 +178,8 @@ class Api {
     } catch (e) {
       // ローカルで API に「届かない」場合だけ画面確認用フィクスチャへ落とす。
       // サーバーが応答したエラー（認証失敗・HTTP エラー）はモックに化けさせず、そのまま伝える
-      if (this.isLocalHost() && !(e instanceof ApiError)) {
+      // （NETWORK は「届かなかった」側なので従来どおりフィクスチャ対象）
+      if (this.isLocalHost() && (!(e instanceof ApiError) || e.code === "NETWORK")) {
         this.mode = "fixture";
         const data = await this.request("GET", "/api/session");
         this.readerId = data.reader_id;
@@ -205,12 +214,15 @@ class Api {
       headers,
       body: JSON.stringify({ device_id: deviceId(), ...(preferred ? { preferred_reader_id: preferred } : {}) }),
     });
+    const data = await res.json().catch(() => null);
     if (!res.ok) {
       // ゲートトークンがサーバー側で失効していたら破棄し、再入場の案内対象にする
       if (headers["X-Gate-Token"]) { this._clearGateToken(); this.gateReentryNeeded = true; }
-      throw new ApiError(res.status, "UNAUTHENTICATED");
+      // 実コードを保持する（枠枯渇・サーバー不達を UNAUTHENTICATED と誤表示しない。§3.1）。
+      // コードが無い応答を一律 UNAUTHENTICATED にするのも同じ誤表示なので、401 の時だけ
+      // 既定コードにする（それ以外は code=null で status から分類させる。レビュー r1 指摘）
+      throw new ApiError(res.status, (data && data.error && data.error.code) || (res.status === 401 ? "UNAUTHENTICATED" : null), null, data);
     }
-    const data = await res.json();
     // サーバーが端末 ID を発行した場合はそれを採用する（形式が合わない時の救済）
     if (data.device_id && data.device_id !== deviceId()) { try { localStorage.setItem(DEVICE_KEY, data.device_id); } catch (_) {} }
     this._adoptToken(data.token);
@@ -218,7 +230,10 @@ class Api {
   }
   async _liveGetSession() {
     const res = await fetch(apiUrl("/api/session"), { headers: this._authHeaders() });
-    if (!res.ok) throw new ApiError(res.status, "UNAUTHENTICATED");
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new ApiError(res.status, (data && data.error && data.error.code) || (res.status === 401 ? "UNAUTHENTICATED" : null), null, data);
+    }
     this._adoptRefreshed(res);
     return res.json();
   }
@@ -257,7 +272,10 @@ class Api {
       });
     } catch (e) {
       window.__bookshelfLastError = { code: "NETWORK_ERROR", at: Date.now() }; // S-5 許可リスト（src/error-log.js）に揃える
-      throw e;
+      // 通信不達も種別つきの ApiError にそろえる（呼び出し側の分類を一本化する。§3.1）
+      const err = new ApiError(0, "NETWORK");
+      err.cause = e;
+      throw err;
     }
     this._adoptRefreshed(res, genAtSend);
     let data = null;
@@ -287,7 +305,7 @@ class Api {
     return data;
   }
   getShelf() { return this.request("GET", "/api/shelf"); }
-  sync() { return this.request("POST", "/api/sync", {}); }
+  sync(force = false) { return this.request("POST", "/api/sync", force ? { force: true } : {}); }
   getContinueReading() { return this.request("GET", "/api/continue-reading"); }
   /* ラウンド12 Phase 1: 開封計時の相関 ID（X-Open-Corr）を任意で付ける。
      Worker は同じ ID で計時した区間を応答の open_timing に返す（openlog 参照）。 */
@@ -347,6 +365,76 @@ class Api {
       const blob = await res.blob();
       return blob && blob.size ? blob : null;
     } catch (_) { return null; }
+  }
+
+  /* 本文検索の索引取得（ラウンド17 Phase 2、design-final.md §6）。
+     ready は gzip のまま届き、ブラウザが透過的に展開する。展開後の検証は
+     端末の担当（§3.3）: 圧縮後サイズは Content-Length で、展開後サイズは
+     読みながら監視して上限超過は即打ち切る。
+     戻り値: { kind: "ready", index, headerTextVersion }
+           | { kind: "empty" } | { kind: "pending" } | { kind: "failed" }
+     通信・HTTP エラーは ApiError。サイズ超過・JSON 破損は ApiError
+     （code: TEXT_TOO_LARGE / TEXT_BAD_JSON）で、呼び出し側が「検証不合格」
+     として扱う。 */
+  async fetchBookText(fileId, opts = {}) {
+    const path = `/api/books/${encodeURIComponent(fileId)}/text`;
+    if (this.mode === "fixture") {
+      const fx = window.__BOOKSHELF_FIXTURES__;
+      const { status, data } = await fx.handle("GET", path, null, {});
+      if (status === 200 && data && data.state === "empty") return { kind: "empty" };
+      if (status === 200 && data && Array.isArray(data.texts)) return { kind: "ready", index: data, headerTextVersion: null };
+      if (status === 404 && data && (data.state === "pending" || data.state === "failed")) return { kind: data.state };
+      throw new ApiError(status, data && data.error && data.error.code, null, data);
+    }
+    const genAtSend = this._readerGen;
+    let res;
+    try {
+      res = await fetch(apiUrl(path), {
+        headers: { Accept: "application/json", ...this._authHeaders() },
+        ...(opts.noStore ? { cache: "no-store" } : {}),
+      });
+    } catch (e) {
+      const err = new ApiError(0, "NETWORK");
+      err.cause = e;
+      throw err;
+    }
+    this._adoptRefreshed(res, genAtSend);
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      if (res.status === 404 && data && (data.state === "pending" || data.state === "failed")) return { kind: data.state };
+      window.__bookshelfLastError = { code: data && data.error && data.error.code, at: Date.now() };
+      throw new ApiError(res.status, data && data.error && data.error.code, null, data);
+    }
+    const cl = Number(res.headers.get("Content-Length") || 0);
+    if (cl && cl > TEXT_LIMITS.gzipBytes) throw new ApiError(200, "TEXT_TOO_LARGE");
+    let text;
+    if (res.body && typeof res.body.getReader === "function") {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let total = 0;
+      let out = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > TEXT_LIMITS.plainBytes) {
+          try { await reader.cancel(); } catch (_) {}
+          throw new ApiError(200, "TEXT_TOO_LARGE");
+        }
+        out += decoder.decode(value, { stream: true });
+      }
+      out += decoder.decode();
+      text = out;
+    } else {
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength > TEXT_LIMITS.plainBytes) throw new ApiError(200, "TEXT_TOO_LARGE");
+      text = new TextDecoder("utf-8").decode(buf);
+    }
+    let data = null;
+    try { data = JSON.parse(text); } catch (_) { throw new ApiError(200, "TEXT_BAD_JSON"); }
+    if (data && data.state === "empty") return { kind: "empty" };
+    if (data && Array.isArray(data.texts)) return { kind: "ready", index: data, headerTextVersion: res.headers.get("X-Text-Version") };
+    throw new ApiError(200, "TEXT_BAD_JSON");
   }
 
   /* pdf.js に渡すファイル URL とヘッダ（版固定: X-Content-Version） */
