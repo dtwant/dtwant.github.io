@@ -19,8 +19,8 @@
    観測用: window.__bookshelfWarmState に状態文字列（none / warming:<id> /
    ready:<id> / failed:<id>）を出す（openlog の __bookshelfLastError と同じ流儀。
    テストと端末コンソールでの確認用で、画面には出さない）。 */
-import { api } from "./api.js?build=20261214212540503-6d30e1ed";
-import { startRangeDocument } from "./range-doc.js?build=20261214212540503-6d30e1ed";
+import { api } from "./api.js?build=20261214221452670-49a76fcc";
+import { startRangeDocument } from "./range-doc.js?build=20261214221452670-49a76fcc";
 
 const TTL_MS = 10 * 60 * 1000;
 const WARM_BYTE_BUDGET = 2 * 1024 * 1024; // 温めの累計転送上限（未変換本で 12〜16MB 流れるのを防ぐ）
@@ -35,7 +35,7 @@ function setState(s) {
 setState("none");
 
 async function loadLib() {
-  const m = await import("./reader.js?build=20261214212540503-6d30e1ed"); // loadPdfjs のキャッシュを reader と共有する
+  const m = await import("./reader.js?build=20261214221452670-49a76fcc"); // loadPdfjs のキャッシュを reader と共有する
   return m.loadPdfjs();
 }
 

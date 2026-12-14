@@ -12,8 +12,8 @@
    - getSession() は this.readerId を必ず同期する（他タブ切替の追随）。
    状態系レスポンスはキャッシュしない（Cache-Control: private, no-store はサーバー側契約）。 */
 
-import { classifyFailure } from "./fallback-core.js?build=20261214212540503-6d30e1ed";
-import { TEXT_LIMITS } from "./textsearch-core.js?build=20261214212540503-6d30e1ed";
+import { classifyFailure } from "./fallback-core.js?build=20261214221452670-49a76fcc";
+import { TEXT_LIMITS } from "./textsearch-core.js?build=20261214221452670-49a76fcc";
 
 export class ApiError extends Error {
   constructor(status, code, server, data) {
@@ -241,10 +241,67 @@ class Api {
     return this.token ? { Authorization: `Bearer ${this.token}` } : {};
   }
   authHeaders() { return this._authHeaders(); } // pagehide 等の直接 fetch 用
+  hasToken() { return !!this.token; }
   _adoptToken(token) {
     if (!token) return;
+    const had = !!this.token;
     this.token = token;
     try { sessionStorage.setItem(TOKEN_KEY, token); } catch (_) {}
+    /* トークンが「無い→有る」に転じた時だけ回復イベントを出す（表紙セル等の
+       認証待ち組が再描画なしで再試行を再開するための合図。2026-12-14 の
+       表紙 401 事故対策） */
+    if (!had) this._notifySessionReady();
+  }
+
+  /* ---------- セッション回復（401 対策、2026-12-14 追加） ----------
+     端末文脈によっては（復元タブ等）セッショントークンが無いまま表紙取得が
+     始まり、全件 401 になってプレースホルダに固まる事故があった。対策:
+     - トークンが無ければ取得を始めず、まずセッション確立を試みる
+     - 401 を受けたらトークンを破棄して再確立し、1回だけ再試行する
+     - 確立できたら onSessionReady 購読者（表紙セル等）へ知らせる */
+  onSessionReady(cb) {
+    if (!this._sessionReadyListeners) this._sessionReadyListeners = new Set();
+    this._sessionReadyListeners.add(cb);
+    return () => this._sessionReadyListeners.delete(cb);
+  }
+  _notifySessionReady() {
+    if (!this._sessionReadyListeners) return;
+    for (const cb of [...this._sessionReadyListeners]) {
+      try { cb(); } catch (_) { /* 購読者側の失敗で発行側は止めない */ }
+    }
+  }
+  /* セッション確立の実体（GET で拾い直し→ダメなら発行）。同時呼び出しは
+     1つの Promise を共有する（表紙セルが束になって叩いても発行は1回）。 */
+  _establishSession() {
+    if (this._establishPromise) return this._establishPromise;
+    const p = (async () => {
+      try {
+        const data = await this._liveGetSession().catch(() => null);
+        if (data) {
+          this.readerId = data.reader_id || this.readerId;
+          if (this.token) return true;
+        }
+        await this._liveIssueSession().catch(() => null);
+        return !!this.token;
+      } finally {
+        if (this._establishPromise === p) this._establishPromise = null;
+      }
+    })();
+    this._establishPromise = p;
+    return p;
+  }
+  /* トークンが無い時に確立を試みる。既にあれば何もしない */
+  async ensureSession() {
+    if (this.mode === "fixture") return true;
+    if (this.token) return true;
+    return this._establishSession();
+  }
+  /* 401 を受けた時: 拒否されたトークンを破棄してから再確立する */
+  async recoverSession() {
+    if (this.mode === "fixture") return false;
+    this.token = null;
+    try { sessionStorage.removeItem(TOKEN_KEY); } catch (_) {}
+    return this._establishSession();
   }
   _adoptRefreshed(res, genAtSend) {
     if (genAtSend != null && genAtSend !== this._readerGen) return; // 切替前の応答は採用しない
@@ -358,13 +415,37 @@ class Api {
 
   /* サーバー側表紙（Drive サムネイルの中継）。無い本は null（端末生成へフォールバック） */
   async fetchCoverBlob(fileId) {
-    if (this.mode === "fixture") return null;
-    try {
-      const res = await fetch(apiUrl(`/api/cover/${encodeURIComponent(fileId)}`), { headers: { ...this._authHeaders() } });
-      if (!res.ok) return null;
-      const blob = await res.blob();
-      return blob && blob.size ? blob : null;
-    } catch (_) { return null; }
+    const r = await this.fetchCoverBlobEx(fileId);
+    return r.blob;
+  }
+
+  /* 表紙取得の詳細版（2026-12-14 追加）: 認証の失敗を「表紙なし」と区別して返す。
+     戻り値: { blob, auth } — auth は "ok" | "unauthenticated"。
+     - トークンが無い状態では取得を開始せず、まずセッション確立を試みる
+     - 401 の場合はセッションを再発行してから1回だけ再試行する
+     - 認証以外の失敗（404・通信エラー等）は従来どおり auth:"ok" で返し、
+       呼び出し側の端末生成フォールバックに委ねる */
+  async fetchCoverBlobEx(fileId) {
+    if (this.mode === "fixture") return { blob: null, auth: "ok" };
+    if (!this.token) {
+      const ok = await this.ensureSession().catch(() => false);
+      if (!ok || !this.token) return { blob: null, auth: "unauthenticated" };
+    }
+    let res = await this._fetchCoverOnce(fileId).catch(() => null);
+    if (res && res.status === 401) {
+      const ok = await this.recoverSession().catch(() => false);
+      if (!ok || !this.token) return { blob: null, auth: "unauthenticated" };
+      res = await this._fetchCoverOnce(fileId).catch(() => null);
+      if (res && res.status === 401) return { blob: null, auth: "unauthenticated" };
+    }
+    if (!res || !res.ok) return { blob: null, auth: "ok" };
+    const blob = await res.blob().catch(() => null);
+    return { blob: blob && blob.size ? blob : null, auth: "ok" };
+  }
+  async _fetchCoverOnce(fileId) {
+    const res = await fetch(apiUrl(`/api/cover/${encodeURIComponent(fileId)}`), { headers: { ...this._authHeaders() } });
+    this._adoptRefreshed(res);
+    return res;
   }
 
   /* 本文検索の索引取得（ラウンド17 Phase 2、design-final.md §6）。

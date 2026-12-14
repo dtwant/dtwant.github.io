@@ -1,18 +1,18 @@
 /* 本棚アプリ Phase 1 フロント骨格 — メインコントローラ。
    作法: 同期状態の表示はヘッダー内バッジのみ。書名は全ての本に常時表示。
    データ取得は API 優先、無ければ fixtures.js へフォールバック（api.js が判定）。 */
-import { api, apiUrl, ApiError } from "./api.js?build=20261214212540503-6d30e1ed";
-import * as fb from "./fallback.js?build=20261214212540503-6d30e1ed";
-import { classifyFailure, axisStatus, reasonPanelText, quotaOutlookText, fmtDayTime } from "./fallback-core.js?build=20261214212540503-6d30e1ed";
-import * as pages from "./pages.js?build=20261214212540503-6d30e1ed";
-import { openSheet, toast } from "./sheet.js?build=20261214212540503-6d30e1ed";
-import { openConsultSheet, deviceLabel } from "./consult.js?build=20261214212540503-6d30e1ed";
-import { watchCover } from "./covers.js?build=20261214212540503-6d30e1ed";
-import { installUpdateUI } from "./update.js?build=20261214212540503-6d30e1ed";
+import { api, apiUrl, ApiError } from "./api.js?build=20261214221452670-49a76fcc";
+import * as fb from "./fallback.js?build=20261214221452670-49a76fcc";
+import { classifyFailure, axisStatus, reasonPanelText, quotaOutlookText, fmtDayTime } from "./fallback-core.js?build=20261214221452670-49a76fcc";
+import * as pages from "./pages.js?build=20261214221452670-49a76fcc";
+import { openSheet, toast } from "./sheet.js?build=20261214221452670-49a76fcc";
+import { openConsultSheet, deviceLabel } from "./consult.js?build=20261214221452670-49a76fcc";
+import { watchCover } from "./covers.js?build=20261214221452670-49a76fcc";
+import { installUpdateUI } from "./update.js?build=20261214221452670-49a76fcc";
 import {
   ImagePdfStreamWriter, canvasToBlobChecked, checkCompressLimits,
   isExportLimitError, isVersionChangedError, makeVersionChangedError, throwIfAborted,
-} from "./export-pdf.js?build=20261214212540503-6d30e1ed";
+} from "./export-pdf.js?build=20261214221452670-49a76fcc";
 
 const state = {
   readers: [],
@@ -321,11 +321,11 @@ async function boot() {
   // 例外（ラウンド6）：圏外の冷起動などでセッション自体が取れなかった時は、端末保存がある場合に限り
   // 選択シートで塞がずに棚フォールバック（保存した本だけ開ける）へ進む。
   if (!state.reader && !localEntered && !bootError) {
-    const hasOffline = !session && await import("./offline.js?build=20261214212540503-6d30e1ed").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
+    const hasOffline = !session && await import("./offline.js?build=20261214221452670-49a76fcc").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
     if (!hasOffline) await openReaderSwitchSheet(true);
   }
   // 復帰順序: セッション確認 → 未送信進捗の再送 → 棚取得（§8-3）
-  const readerMod = await import("./reader.js?build=20261214212540503-6d30e1ed");
+  const readerMod = await import("./reader.js?build=20261214221452670-49a76fcc");
   readerModRef = readerMod;
   let flushRes = { sent: 0 };
   if (!state.localMode) flushRes = await readerMod.flushPendingProgress().catch(() => ({ sent: 0 }));
@@ -837,7 +837,7 @@ async function retryOnline(opts = {}) {
 /* 棚が読めない時（圏外起動など）のフォールバック：端末保存の一覧を棚ビューに出す */
 async function renderOfflineShelfFallback(view) {
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js?build=20261214212540503-6d30e1ed"), import("./offline-core.js?build=20261214212540503-6d30e1ed")]); } catch { return; }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261214221452670-49a76fcc"), import("./offline-core.js?build=20261214221452670-49a76fcc")]); } catch { return; }
   const saved = await offline.listSaved().catch(() => []);
   if (!saved.length || !document.body.contains(view)) return;
   const box = document.createElement("div");
@@ -1156,7 +1156,7 @@ function gridOf(cells, cls = "") { const g = document.createElement("div"); g.cl
 let shelfRenderSeq = 0;
 async function refreshSavedIds() {
   try {
-    const off = await import("./offline.js?build=20261214212540503-6d30e1ed");
+    const off = await import("./offline.js?build=20261214221452670-49a76fcc");
     const saved = await off.listSaved();
     state.savedIds = new Set(saved.map((m) => m.file_id));
   } catch (_) { /* 取れない時は前回値を維持する */ }
@@ -1831,15 +1831,15 @@ function schedulePdfjsPrewarm() {
    失敗しても棚には影響しない）。 */
 let warmModPromise = null;
 function scheduleWarmShelf() {
-  if (!warmModPromise) warmModPromise = import("./warm.js?build=20261214212540503-6d30e1ed").catch(() => null);
+  if (!warmModPromise) warmModPromise = import("./warm.js?build=20261214221452670-49a76fcc").catch(() => null);
   warmModPromise.then((m) => { if (m && state.shelf) m.scheduleWarm(state.shelf); }).catch(() => {});
 }
 
 let sharePdfjsPromise = null;
 function loadSharePdfjs() {
   if (!sharePdfjsPromise) {
-    sharePdfjsPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261214212540503-6d30e1ed").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261214212540503-6d30e1ed", import.meta.url).href;
+    sharePdfjsPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261214221452670-49a76fcc").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261214221452670-49a76fcc", import.meta.url).href;
       return lib;
     });
   }
@@ -1946,7 +1946,7 @@ async function openBook(fileId, opts = {}) {
   // ローカルモード中は端末保存済みの本だけが開ける（§4.2-3／§4.2-6）。
   // 未保存の本のタップは無反応にせず、理由を返す
   if (state.localMode && !opts.offlineManifest) {
-    const off = await import("./offline.js?build=20261214212540503-6d30e1ed");
+    const off = await import("./offline.js?build=20261214221452670-49a76fcc");
     const meta = await off.getSaved(fileId).catch(() => null);
     if (!meta) { toast("この本は端末に保存されていないため、いまは開けません"); return; }
     opts = { ...opts, offlineManifest: meta };
@@ -1962,7 +1962,7 @@ async function openBook(fileId, opts = {}) {
   readerOpenId = fileId;
   if (!opts.fromPop) navPush();
   readerEntryGen = navGenSeq;
-  const readerMod = await import("./reader.js?build=20261214212540503-6d30e1ed");
+  const readerMod = await import("./reader.js?build=20261214221452670-49a76fcc");
   await readerMod.openReader(fileId, {
     readerName: state.reader ? state.reader.display_name : "",
     readerColor: state.reader ? state.reader.badge_color : "#999",
@@ -1984,7 +1984,7 @@ async function openBook(fileId, opts = {}) {
 /* ---------- 読み手切替シート ---------- */
 async function pendingForCurrentReader() {
   // 退避は読み手×本のキーで分かれている（reader.js）。旧形式の単一キーが残っていれば読み手一致分だけ拾う
-  const readerMod = await import("./reader.js?build=20261214212540503-6d30e1ed");
+  const readerMod = await import("./reader.js?build=20261214221452670-49a76fcc");
   const mine = readerMod.listPending().filter((p) => state.reader && p.reader_id === state.reader.reader_id);
   const legacyRaw = localStorage.getItem("bookshelf.pendingProgress");
   if (legacyRaw) {
@@ -2045,7 +2045,7 @@ function openReaderSwitchSheet(firstTime = false, opts = {}) {
       // 連打で複数の切替が並行しないよう、処理中は全選択肢を無効化する
       list.querySelectorAll(".reader-option").forEach((x) => { x.disabled = true; });
       if (hasUnsaved && pendingChoice === "save") {
-        const readerMod = await import("./reader.js?build=20261214212540503-6d30e1ed");
+        const readerMod = await import("./reader.js?build=20261214221452670-49a76fcc");
         await readerMod.flushPendingProgress().catch(() => {});
       } else if (hasUnsaved) {
         // 既定は破棄：現在の読み手の退避キーだけを消す（他人の退避には触れない）
@@ -2470,7 +2470,7 @@ async function renderSyncStateSettings(box) {
 async function renderOfflineSettings(box) {
   if (!box) return;
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js?build=20261214212540503-6d30e1ed"), import("./offline-core.js?build=20261214212540503-6d30e1ed")]); }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261214221452670-49a76fcc"), import("./offline-core.js?build=20261214221452670-49a76fcc")]); }
   catch { box.innerHTML = ""; return; }
   const draw = async () => {
     const saved = await offline.listSaved().catch(() => []);

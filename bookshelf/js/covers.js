@@ -33,14 +33,18 @@
      端末生成の blob も無検証で保存していた穴を v2 で塞ぎ、生成側も同じ
      復号検証を通った場合のみ保存する（復号できない生成物は保存せず、
      経路ログに gen_bad を残す）。
+   - 認証回復（2026-12-14 追加）: 表紙・ファイル取得が認証なし／401 の間は
+     取得を開始せず、セッション再発行後に1回だけ再試行する。確立できない
+     セルは認証待ちに駐車し、セッション回復の合図で再描画なしに再開する
+     （認証なしで端末生成へ進み 401 を連打する事故の対策）。
    - 経路ログ（coverlog.js）: どの分岐で表示されたか／どこで失敗したかを
      端末内に構造化して残し、相談送信時に自動添付する。「決まった本だけ
      遅い」の次回発生時に、端末の IDB を外から観測できないままでも
      経路だけは確定できるようにするための観測基盤。
    - 生成したページの実アスペクト比でセルの aspect-ratio を DESIGN の
      クリップ範囲（縦長 0.60〜0.85、横長は 1.33 まで）に丸めて更新する。 */
-import { api } from "./api.js?build=20261214212540503-6d30e1ed";
-import { logCoverEvent } from "./coverlog.js?build=20261214212540503-6d30e1ed";
+import { api } from "./api.js?build=20261214221452670-49a76fcc";
+import { logCoverEvent } from "./coverlog.js?build=20261214221452670-49a76fcc";
 
 const DB_NAME = "bookshelf-covers";
 const STORE = "covers"; // blob 本体 { key, blob }
@@ -55,8 +59,8 @@ const MEM_MAX = 48; // セッション内メモリキャッシュの上限（件
 let pdfjsLibPromise = null;
 function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261214212540503-6d30e1ed").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261214212540503-6d30e1ed", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261214221452670-49a76fcc").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261214221452670-49a76fcc", import.meta.url).href;
       return lib;
     });
   }
@@ -278,16 +282,36 @@ function coverKey(book) {
 async function generateCover(book) {
   const pdfjsLib = await loadPdfjs();
   const version = book.content_version || (api.mode === "fixture" ? "fixture-v1" : "");
-  const src = api.fileSource(book.file_id, version);
-  const task = pdfjsLib.getDocument({
-    url: src.url,
-    httpHeaders: src.httpHeaders,
-    disableStream: true,      // Range 専用（reader.js と同じ流儀）
-    disableAutoFetch: true,
-    rangeChunkSize: 65536,
-    ...pdfjsFontParams(),
-  });
-  const pdf = await task.promise;
+  const openTask = () => {
+    const src = api.fileSource(book.file_id, version);
+    return pdfjsLib.getDocument({
+      url: src.url,
+      httpHeaders: src.httpHeaders,
+      disableStream: true,      // Range 専用（reader.js と同じ流儀）
+      disableAutoFetch: true,
+      rangeChunkSize: 65536,
+      ...pdfjsFontParams(),
+    });
+  };
+  let task = openTask();
+  let pdf;
+  try {
+    pdf = await task.promise;
+  } catch (e) {
+    /* ファイル取得が 401（固定ヘッダのトークンが失効）: セッションを再発行し、
+       ヘッダを取り直して1回だけ再試行する。再発行できなければ authBlocked を
+       伝播させ、呼び出し側で認証待ちに回す（2026-12-14 表紙事故対策）。
+       pdf.js の HTTP エラーは UnexpectedResponseException で status を持つ。 */
+    if (api.mode === "fixture" || !e || e.status !== 401) throw e;
+    const ok = await api.recoverSession().catch(() => false);
+    if (!ok) {
+      const err = new Error("cover file auth");
+      err.authBlocked = true;
+      throw err;
+    }
+    task = openTask();
+    pdf = await task.promise;
+  }
   try {
     const pageNo = Math.min(Math.max(1, book.cover_page || 1), pdf.numPages);
     const page = await pdf.getPage(pageNo);
@@ -327,13 +351,28 @@ async function decodeCheck(blob) {
   }
 }
 
-/* サーバー表紙 → 端末生成 の順で実表紙を取りに行き、取れたら現行キーで保存する */
+/* サーバー表紙 → 端末生成 の順で実表紙を取りに行き、取れたら現行キーで保存する。
+   認証が確立できない間はどちらの経路も開始せず { authBlocked: true } を返す
+   （2026-12-14 事故対策: 認証なしの表紙・ファイル取得が全件 401 になり、
+   セルがプレースホルダに固まった。無駄な連打も同夜だけで766件あった）。 */
 async function fetchAndCacheCover(book, key) {
+  if (api.mode !== "fixture" && !api.hasToken()) {
+    const ok = await api.ensureSession().catch(() => false);
+    if (!ok) {
+      logCoverEvent(book.file_id, "auth_blocked");
+      return { authBlocked: true };
+    }
+  }
   // サーバー表紙（Drive サムネイルの中継。全端末で共有でき、端末生成より速い。
   // 表紙ページが1ページ目の本だけが対象：Drive サムネイルは常に1ページ目）
   if (key && (book.cover_page || 1) === 1) {
     const t0 = performance.now();
-    const sb = await api.fetchCoverBlob(book.file_id).catch(() => null);
+    const r = await api.fetchCoverBlobEx(book.file_id).catch(() => ({ blob: null, auth: "ok" }));
+    if (r.auth === "unauthenticated") {
+      logCoverEvent(book.file_id, "auth_blocked");
+      return { authBlocked: true };
+    }
+    const sb = r.blob;
     if (sb) {
       const chk = await decodeCheck(sb);
       if (chk.ok) {
@@ -350,7 +389,16 @@ async function fetchAndCacheCover(book, key) {
   await acquire();
   try {
     const t0 = performance.now();
-    const made = await generateCover(book);
+    let made;
+    try {
+      made = await generateCover(book);
+    } catch (e) {
+      if (e && e.authBlocked) {
+        logCoverEvent(book.file_id, "auth_blocked");
+        return { authBlocked: true };
+      }
+      throw e;
+    }
     if (!made) return null;
     const chk = await decodeCheck(made.blob);
     if (!chk.ok) {
@@ -456,7 +504,9 @@ async function applyCover(covEl, book, attempt = 0) {
   covEl.dataset.coverDone = "1";
   try {
     const made = await loadCover(book);
+    if (made && made.authBlocked) { parkCoverForAuth(covEl, book); return; }
     if (!made || !made.blob) { scheduleCoverRetry(covEl, book, attempt); return; }
+    authParked.delete(covEl);
     if (!covEl.isConnected) return;
     const clipped = clipAspect(made.aspect);
     if (clipped) covEl.style.aspectRatio = String(clipped);
@@ -501,6 +551,26 @@ async function applyCover(covEl, book, attempt = 0) {
     // 圏外・版不一致・生成失敗はすべて静かに装丁カバーのままにする（再試行はする）
     scheduleCoverRetry(covEl, book, attempt);
   }
+}
+
+/* 認証待ちのセル置き場（2026-12-14 追加）: 認証が確立できない間は再試行の
+   回数を消費せず、ここに駐車する。セッションが回復した合図（api の
+   onSessionReady）で、画面の再描画なしに全セルが再試行を再開する。 */
+const authParked = new Map(); // covEl -> book
+function parkCoverForAuth(covEl, book) {
+  delete covEl.dataset.coverDone;
+  authParked.set(covEl, book);
+  logCoverEvent(book.file_id, "auth_park");
+}
+if (typeof api.onSessionReady === "function") {
+  api.onSessionReady(() => {
+    if (!authParked.size) return;
+    const cells = [...authParked.entries()];
+    authParked.clear();
+    for (const [el, book] of cells) {
+      if (el.isConnected) applyCover(el, book, 0).catch(() => {});
+    }
+  });
 }
 
 /* 取得失敗時のビュー内再試行（最大2回、4秒→12秒）。
