@@ -1,18 +1,18 @@
 /* 本棚アプリ Phase 1 フロント骨格 — メインコントローラ。
    作法: 同期状態の表示はヘッダー内バッジのみ。書名は全ての本に常時表示。
    データ取得は API 優先、無ければ fixtures.js へフォールバック（api.js が判定）。 */
-import { api, apiUrl, ApiError } from "./api.js?build=20261214192558455-7ee0bbaa";
-import * as fb from "./fallback.js?build=20261214192558455-7ee0bbaa";
-import { classifyFailure, axisStatus, reasonPanelText, quotaOutlookText, fmtDayTime } from "./fallback-core.js?build=20261214192558455-7ee0bbaa";
-import * as pages from "./pages.js?build=20261214192558455-7ee0bbaa";
-import { openSheet, toast } from "./sheet.js?build=20261214192558455-7ee0bbaa";
-import { openConsultSheet, deviceLabel } from "./consult.js?build=20261214192558455-7ee0bbaa";
-import { watchCover } from "./covers.js?build=20261214192558455-7ee0bbaa";
-import { installUpdateUI } from "./update.js?build=20261214192558455-7ee0bbaa";
+import { api, apiUrl, ApiError } from "./api.js?build=20261214212540503-6d30e1ed";
+import * as fb from "./fallback.js?build=20261214212540503-6d30e1ed";
+import { classifyFailure, axisStatus, reasonPanelText, quotaOutlookText, fmtDayTime } from "./fallback-core.js?build=20261214212540503-6d30e1ed";
+import * as pages from "./pages.js?build=20261214212540503-6d30e1ed";
+import { openSheet, toast } from "./sheet.js?build=20261214212540503-6d30e1ed";
+import { openConsultSheet, deviceLabel } from "./consult.js?build=20261214212540503-6d30e1ed";
+import { watchCover } from "./covers.js?build=20261214212540503-6d30e1ed";
+import { installUpdateUI } from "./update.js?build=20261214212540503-6d30e1ed";
 import {
   ImagePdfStreamWriter, canvasToBlobChecked, checkCompressLimits,
   isExportLimitError, isVersionChangedError, makeVersionChangedError, throwIfAborted,
-} from "./export-pdf.js?build=20261214192558455-7ee0bbaa";
+} from "./export-pdf.js?build=20261214212540503-6d30e1ed";
 
 const state = {
   readers: [],
@@ -57,6 +57,12 @@ const SYNC_TEXT = {
   local: "<b>端末データ</b>で表示中",
   storage_failed: "<b>保存できません</b>",
   sent: "<b>送信済み</b>",
+  // 同期が完走していない状態を「同期済み」と誤認させないための受け皿
+  // （ラウンド27: partial/running のまま終わった手動同期で出す。時刻は付けない）
+  incomplete: "<b>同期途中</b>",
+  // サーバーが「直前に同期済みのため見送り」と返した状態。実態は同期済み
+  // なので文言は synced と同じにし、時刻は応答の synced_at（最終同期時刻）を出す
+  cooldown: "<b>同期済み</b>",
 };
 export function setSync(s, timeText, count) {
   const badge = document.getElementById("syncBadge");
@@ -70,7 +76,7 @@ export function setSync(s, timeText, count) {
   }
   badge.dataset.state = s;
   if (s === "sent" && count) { text.innerHTML = `<b>${count}件送信済み</b>`; return; }
-  text.innerHTML = SYNC_TEXT[s] + (s === "synced" && timeText ? ` <span class="num">${timeText}</span>` : "");
+  text.innerHTML = SYNC_TEXT[s] + ((s === "synced" || s === "cooldown") && timeText ? ` <span class="num">${timeText}</span>` : "");
 }
 
 /* 劣化観測の記録（§3.4）: 状態の詳細は設定タブの「同期の状態」で出す */
@@ -148,41 +154,98 @@ async function syncOnceRetry(force = false) {
     return await api.sync(force);
   }
 }
-async function syncFully(force = false) {
+/* 同期の実績（ラウンド27: バッジ表示の正しさのための一元管理）。
+   バッジ時刻の正は sync 応答の synced_at であり、棚取得のスナップショットでは
+   ない（応答で前進した時刻が loadShelf を経由しないとバッジに届かず、古い
+   時刻のまま「同期済み」と表示され続けたのが今回の不具合）。
+   lastKnownSyncedAt は単調増加で保持し、古い応答で巻き戻さない。
+   lastSyncOutcome は直近の sync 試行の結末で、partial/running のまま終わった
+   試行を「同期済み」と表示しないために使う（有効期限つき）。 */
+let lastKnownSyncedAt = null;
+let lastSyncOutcome = null; // { status, at } — status は Worker 応答の status そのまま
+const SYNC_OUTCOME_TTL_MS = 15 * 60 * 1000;
+function noteSyncResponse(r) {
+  if (!r || typeof r !== "object") return;
+  if (r.status) lastSyncOutcome = { status: r.status, at: Date.now() };
+  // complete は当該走査の完了時刻、cooldown は最終完了時刻を返す（Worker 契約）。
+  // running/partial の synced_at は前回完了時刻なので取り込まない。
+  if ((r.status === "complete" || r.status === "cooldown") && Number.isFinite(r.synced_at) && r.synced_at > 0) {
+    if (lastKnownSyncedAt == null || r.synced_at > lastKnownSyncedAt) {
+      lastKnownSyncedAt = r.synced_at;
+      if (state.shelf && (state.shelf.synced_at ?? 0) < r.synced_at) state.shelf.synced_at = r.synced_at;
+    }
+  }
+}
+function syncOutcomeFresh() {
+  return lastSyncOutcome && (Date.now() - lastSyncOutcome.at) < SYNC_OUTCOME_TTL_MS ? lastSyncOutcome : null;
+}
+
+async function runSyncFully(force = false) {
   // 手動同期（force）はサーバー側クールダウンを迂回する（round16）。
   // 継続（partial）分は走査継続状態がクールダウン対象外のため非強制でよい。
   // 走査中（running: 別端末・別タブが実行中）は完了を待ってから返す。
   // 以前は running をそのまま返し、呼び出し側が「成功」と誤表示していた
   // （ラウンド23: クールダウンも含め、結果の表示は呼び出し側が status で分ける）。
+  // ラウンド27: running 待ちは固定2秒ポーリングをやめ、バックオフで
+  // 呼び出し回数を抑えつつ、相手チャンク（最大30秒）より十分長く待つ。
+  // 上限に達したら running のまま返し、呼び出し側が未完了として表示する。
+  const RUNNING_WAITS_MS = [3000, 5000, 8000, 10000, 15000, 20000, 25000, 30000];
   let r = await syncOnceRetry(force);
+  noteSyncResponse(r);
   let partialGuard = 0;
   let runningWaits = 0;
   while (r) {
-    if (r.status === "partial" && partialGuard++ < 40) { r = await syncOnceRetry(); continue; }
-    if (r.status === "running" && runningWaits++ < 8) {
-      await new Promise((res) => setTimeout(res, 2000));
+    if (r.status === "partial" && partialGuard++ < 40) { r = await syncOnceRetry(); noteSyncResponse(r); continue; }
+    if (r.status === "running" && runningWaits < RUNNING_WAITS_MS.length) {
+      await new Promise((res) => setTimeout(res, RUNNING_WAITS_MS[runningWaits++]));
       r = await syncOnceRetry();
+      noteSyncResponse(r);
       continue;
     }
     break;
   }
   return r;
 }
-/* 同期結果をそのまま言葉にする（成功でない結果を成功と言わない）。 */
+
+/* 同一タブ内では sync を直列化する（ラウンド27）: 起動時フローと手動フローが
+   同時に走るとサーバー側リースを取り合い、片方が running を受け続けて
+   先に諦める。実行中は同じ Promise を共有する。ただし共有相手が非強制で
+   cooldown に終わった場合、強制を求めた呼び出し側は「同期した」ことには
+   ならないため、続けて強制実行する（round16 の手動同期の契約を守る）。
+   共有 Promise は成功・失敗の双方で必ず解除する。 */
+let syncInFlight = null; // { promise, force }
+function syncFully(force = false) {
+  if (syncInFlight) {
+    if (force && !syncInFlight.force) {
+      return syncInFlight.promise.then((r) => (r && r.status === "cooldown" ? syncFully(true) : r));
+    }
+    return syncInFlight.promise;
+  }
+  const promise = runSyncFully(force);
+  syncInFlight = { promise, force };
+  const clear = () => { if (syncInFlight && syncInFlight.promise === promise) syncInFlight = null; };
+  promise.then(clear, clear);
+  return promise;
+}
+/* 同期結果をそのまま言葉にする（成功でない結果を成功と言わない）。
+   complete 以外の未知の status や空応答も成功に倒さない（ラウンド27）。 */
 function syncResultToast(r) {
   if (r && r.status === "partial") return "同期が途中です。もう一度押すと続きます";
   if (r && r.status === "running") return "別の同期が進行中です。少し待ってもう一度お試しください";
   if (r && r.status === "cooldown") return `直前に同期済みのため見送りました（最終同期 ${timeOf(r.synced_at)}）`;
-  return "✓ 最新の情報に更新しました";
+  if (r && r.status === "complete") return "✓ 最新の情報に更新しました";
+  return "同期が完了していません";
 }
 
 /* ヘッダーの手動再取得（Kaneko 依頼 2026-12-08）: 同期バッジの左の ↻ ボタン。
    画面リロードではなく、サーバーの sync を実際に走らせてから棚を取り直す。
    取得中はボタンを無効化して連打を抑止し、アイコンの回転で処理中を示す
    （UI Moments の型の取り込みは app.css の .head-refresh のコメント参照）。
-   結果は 15 Toast 型の控えめな通知で返し、バッジは loadShelf が新しい
-   同期時刻で更新する。失敗時はバッジを同期失敗にして toast でも知らせる。 */
+   結果は 15 Toast 型の控えめな通知で返し、バッジの時刻は sync 応答の
+   synced_at を正として更新する（ラウンド27。棚取得のスナップショット時刻
+   ではない）。失敗時はバッジを理由別にして toast でも知らせる。 */
 let refreshing = false;
+let settingsSyncing = false; // 設定タブ「今すぐ同期する」の連打・併走抑止（ラウンド27）
 async function manualRefresh() {
   if (refreshing) return;
   // ローカルモード中・入場不可の間は復旧試行（§8）を通す: sync 直叩きでは
@@ -194,11 +257,16 @@ async function manualRefresh() {
   setSync("syncing");
   try {
     const r = await syncFully(true);
-    await loadShelf();
+    const res = await loadShelf();
+    // 棚取得が入場不可・ローカル表示に終わった場合は成功として扱わない
+    // （ラウンド27: 戻り値を見ずに完了演出と成功トーストを出していた）
+    if (res !== "ok") { toast("まだ接続できません"); return; }
     if (btn) { btn.classList.remove("is-refreshing"); btn.classList.add("is-done"); setTimeout(() => btn.classList.remove("is-done"), 900); }
     toast(syncResultToast(r));
-  } catch (_) {
-    setSync("syncfailed");
+  } catch (e) {
+    // 設定タブの手動同期と異常系を揃える（理由をバッジと観測に残す）
+    recordHealthFailure(classifyFailure(e), e);
+    setSync(badgeKindKey(classifyFailure(e)));
     toast("再取得に失敗しました");
   } finally {
     if (btn) { btn.classList.remove("is-refreshing"); btn.removeAttribute("aria-busy"); btn.disabled = false; }
@@ -253,11 +321,11 @@ async function boot() {
   // 例外（ラウンド6）：圏外の冷起動などでセッション自体が取れなかった時は、端末保存がある場合に限り
   // 選択シートで塞がずに棚フォールバック（保存した本だけ開ける）へ進む。
   if (!state.reader && !localEntered && !bootError) {
-    const hasOffline = !session && await import("./offline.js?build=20261214192558455-7ee0bbaa").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
+    const hasOffline = !session && await import("./offline.js?build=20261214212540503-6d30e1ed").then((m) => m.listSaved()).then((l) => l.length > 0).catch(() => false);
     if (!hasOffline) await openReaderSwitchSheet(true);
   }
   // 復帰順序: セッション確認 → 未送信進捗の再送 → 棚取得（§8-3）
-  const readerMod = await import("./reader.js?build=20261214192558455-7ee0bbaa");
+  const readerMod = await import("./reader.js?build=20261214212540503-6d30e1ed");
   readerModRef = readerMod;
   let flushRes = { sent: 0 };
   if (!state.localMode) flushRes = await readerMod.flushPendingProgress().catch(() => ({ sent: 0 }));
@@ -625,8 +693,15 @@ function renderEntryBlocked(view, kind, err) {
 }
 
 /* 「同期済み」と出してよいかの判定（§3.2）:
-   棚の読み取りが成功しても、未送信の進捗が残っていれば「同期済み」とは言わない。 */
+   棚の読み取りが成功しても、未送信の進捗が残っていれば「同期済み」とは言わない。
+   ラウンド27: バッジ判定はここに一元化する。優先順位は
+   未送信あり・件数確認不可（pending）> 直近の sync が未完走（incomplete）
+   > cooldown（最終同期時刻を明示）> synced。
+   pendingCounts の await 中に、より新しい判定が始まった場合は古い判定で
+   上書きしない（世代トークンでガード）。 */
+let syncBadgeSeq = 0;
 async function setSyncAfterShelfLoad() {
+  const seq = ++syncBadgeSeq;
   let pendingTotal = 0;
   let countsOk = true;
   if (state.reader) {
@@ -639,8 +714,13 @@ async function setSyncAfterShelfLoad() {
       pendingTotal = Math.max(pendingTotal, legacyMine);
     }
   }
-  if (pendingTotal > 0 || !countsOk) setSync("pending");
-  else setSync("synced", timeOf(state.shelf.synced_at));
+  if (seq !== syncBadgeSeq) return; // より新しい判定が走っている
+  if (pendingTotal > 0 || !countsOk) { setSync("pending"); return; }
+  const outcome = syncOutcomeFresh();
+  if (outcome && (outcome.status === "partial" || outcome.status === "running")) { setSync("incomplete"); return; }
+  const syncedAt = lastKnownSyncedAt ?? state.shelf?.synced_at;
+  if (outcome && outcome.status === "cooldown") { setSync("cooldown", timeOf(syncedAt)); return; }
+  setSync("synced", timeOf(syncedAt));
 }
 
 // 戻り値: "ok"（取得成功）/ "local"（ローカルモード表示）/ "blocked"（入場不可画面）。
@@ -650,6 +730,13 @@ async function loadShelf() {
   setSync("syncing");
   try {
     const data = await api.getShelf();
+    // synced_at の単調性（ラウンド27）: 棚取得は同期完了前に始まったリクエストが
+    // 後から返ることがあり、世代が同じでも時刻だけ古いことがある。既知の最新
+    // 時刻より古い synced_at では巻き戻さない。逆に新しい時刻は取り込む。
+    if (data && Number.isFinite(data.synced_at)) {
+      if (lastKnownSyncedAt != null && data.synced_at < lastKnownSyncedAt) data.synced_at = lastKnownSyncedAt;
+      else if (lastKnownSyncedAt == null || data.synced_at > lastKnownSyncedAt) lastKnownSyncedAt = data.synced_at;
+    }
     // 世代が後退する応答は差し替えない（§4.3）
     if (!state.shelf || (data.generation ?? 0) >= (state.shelf.generation ?? 0)) state.shelf = data;
     state.unseenDone = state.shelf.consultation_unseen_done || 0;
@@ -750,7 +837,7 @@ async function retryOnline(opts = {}) {
 /* 棚が読めない時（圏外起動など）のフォールバック：端末保存の一覧を棚ビューに出す */
 async function renderOfflineShelfFallback(view) {
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js?build=20261214192558455-7ee0bbaa"), import("./offline-core.js?build=20261214192558455-7ee0bbaa")]); } catch { return; }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261214212540503-6d30e1ed"), import("./offline-core.js?build=20261214212540503-6d30e1ed")]); } catch { return; }
   const saved = await offline.listSaved().catch(() => []);
   if (!saved.length || !document.body.contains(view)) return;
   const box = document.createElement("div");
@@ -1069,7 +1156,7 @@ function gridOf(cells, cls = "") { const g = document.createElement("div"); g.cl
 let shelfRenderSeq = 0;
 async function refreshSavedIds() {
   try {
-    const off = await import("./offline.js?build=20261214192558455-7ee0bbaa");
+    const off = await import("./offline.js?build=20261214212540503-6d30e1ed");
     const saved = await off.listSaved();
     state.savedIds = new Set(saved.map((m) => m.file_id));
   } catch (_) { /* 取れない時は前回値を維持する */ }
@@ -1744,15 +1831,15 @@ function schedulePdfjsPrewarm() {
    失敗しても棚には影響しない）。 */
 let warmModPromise = null;
 function scheduleWarmShelf() {
-  if (!warmModPromise) warmModPromise = import("./warm.js?build=20261214192558455-7ee0bbaa").catch(() => null);
+  if (!warmModPromise) warmModPromise = import("./warm.js?build=20261214212540503-6d30e1ed").catch(() => null);
   warmModPromise.then((m) => { if (m && state.shelf) m.scheduleWarm(state.shelf); }).catch(() => {});
 }
 
 let sharePdfjsPromise = null;
 function loadSharePdfjs() {
   if (!sharePdfjsPromise) {
-    sharePdfjsPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261214192558455-7ee0bbaa").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261214192558455-7ee0bbaa", import.meta.url).href;
+    sharePdfjsPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261214212540503-6d30e1ed").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261214212540503-6d30e1ed", import.meta.url).href;
       return lib;
     });
   }
@@ -1859,7 +1946,7 @@ async function openBook(fileId, opts = {}) {
   // ローカルモード中は端末保存済みの本だけが開ける（§4.2-3／§4.2-6）。
   // 未保存の本のタップは無反応にせず、理由を返す
   if (state.localMode && !opts.offlineManifest) {
-    const off = await import("./offline.js?build=20261214192558455-7ee0bbaa");
+    const off = await import("./offline.js?build=20261214212540503-6d30e1ed");
     const meta = await off.getSaved(fileId).catch(() => null);
     if (!meta) { toast("この本は端末に保存されていないため、いまは開けません"); return; }
     opts = { ...opts, offlineManifest: meta };
@@ -1875,7 +1962,7 @@ async function openBook(fileId, opts = {}) {
   readerOpenId = fileId;
   if (!opts.fromPop) navPush();
   readerEntryGen = navGenSeq;
-  const readerMod = await import("./reader.js?build=20261214192558455-7ee0bbaa");
+  const readerMod = await import("./reader.js?build=20261214212540503-6d30e1ed");
   await readerMod.openReader(fileId, {
     readerName: state.reader ? state.reader.display_name : "",
     readerColor: state.reader ? state.reader.badge_color : "#999",
@@ -1897,7 +1984,7 @@ async function openBook(fileId, opts = {}) {
 /* ---------- 読み手切替シート ---------- */
 async function pendingForCurrentReader() {
   // 退避は読み手×本のキーで分かれている（reader.js）。旧形式の単一キーが残っていれば読み手一致分だけ拾う
-  const readerMod = await import("./reader.js?build=20261214192558455-7ee0bbaa");
+  const readerMod = await import("./reader.js?build=20261214212540503-6d30e1ed");
   const mine = readerMod.listPending().filter((p) => state.reader && p.reader_id === state.reader.reader_id);
   const legacyRaw = localStorage.getItem("bookshelf.pendingProgress");
   if (legacyRaw) {
@@ -1958,7 +2045,7 @@ function openReaderSwitchSheet(firstTime = false, opts = {}) {
       // 連打で複数の切替が並行しないよう、処理中は全選択肢を無効化する
       list.querySelectorAll(".reader-option").forEach((x) => { x.disabled = true; });
       if (hasUnsaved && pendingChoice === "save") {
-        const readerMod = await import("./reader.js?build=20261214192558455-7ee0bbaa");
+        const readerMod = await import("./reader.js?build=20261214212540503-6d30e1ed");
         await readerMod.flushPendingProgress().catch(() => {});
       } else if (hasUnsaved) {
         // 既定は破棄：現在の読み手の退避キーだけを消す（他人の退避には触れない）
@@ -2284,6 +2371,10 @@ function renderSettings() {
     // ローカルモード中・入場不可の間は復旧試行（§8）を通す: sync 直叩きでは
     // セッション再確定ができず無言失敗するため
     if (state.localMode || !state.shelf) { await retryOnline(); renderSettings(); return; }
+    // 連打・併走の抑止（ラウンド27: ヘッダー ↻ には refreshing ガードがあるが
+    // 設定タブ側には無く、同時実行でリース競合とバッジ上書きが起きていた）
+    if (settingsSyncing) return;
+    settingsSyncing = true;
     setSync("syncing");
     try {
       // 未送信の進捗も送ってから棚を取り直す。トーストは実際の結果で分ける:
@@ -2301,7 +2392,8 @@ function renderSettings() {
       else if (r && r.status === "partial") toast("同期が途中です。もう一度押すと続きます");
       else if (r && r.status === "running") toast("別の同期が進行中です。少し待ってもう一度お試しください");
       else if (r && r.status === "cooldown") toast(`直前に同期済みのため見送りました（最終同期 ${timeOf(r.synced_at)}）`);
-      else toast("同期しました");
+      else if (r && r.status === "complete") toast("同期しました");
+      else toast("同期が完了していません");
       renderSettings(); // 「同期の状態」表示もその場で更新する
     } catch (e) {
       // 失敗を無言で終わらせない: 理由をバッジとトーストで示す
@@ -2309,6 +2401,8 @@ function renderSettings() {
       setSync(badgeKindKey(classifyFailure(e)));
       toast("同期できませんでした");
       renderSettings();
+    } finally {
+      settingsSyncing = false;
     }
   });
   renderSyncStateSettings(view.querySelector("#settingsSyncState"));
@@ -2376,7 +2470,7 @@ async function renderSyncStateSettings(box) {
 async function renderOfflineSettings(box) {
   if (!box) return;
   let offline, core;
-  try { [offline, core] = await Promise.all([import("./offline.js?build=20261214192558455-7ee0bbaa"), import("./offline-core.js?build=20261214192558455-7ee0bbaa")]); }
+  try { [offline, core] = await Promise.all([import("./offline.js?build=20261214212540503-6d30e1ed"), import("./offline-core.js?build=20261214212540503-6d30e1ed")]); }
   catch { box.innerHTML = ""; return; }
   const draw = async () => {
     const saved = await offline.listSaved().catch(() => []);

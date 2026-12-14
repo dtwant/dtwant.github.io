@@ -5,7 +5,7 @@
 //   tabcache  … タブ別キャッシュ（履歴・しおり。§4.2-5）
 //   meta      … 単調シーケンス採番・移行記録などの小さな状態
 // 純粋な判定（分類・圧縮・flush 計画・バッジ）は fallback-core.js 側に置く。
-import { progressSemantic, progressPayloadHash, deriveMigrationOpId, compactOps, axisStatus } from "./fallback-core.js?build=20261214192558455-7ee0bbaa";
+import { progressSemantic, progressPayloadHash, deriveMigrationOpId, compactOps, axisStatus } from "./fallback-core.js?build=20261214212540503-6d30e1ed";
 
 const DB_NAME = "bookshelf-fallback";
 const DB_VERSION = 1;
