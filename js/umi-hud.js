@@ -6,9 +6,11 @@
      ============================================================ */
   const MAIN_KEY = "dt_umi_hud_main";
   const HOUSEHOLD_KEY = "dt_umi_hud_household";
+  const UMI_KEY = "dt_umi_hud_umi";
   const TIMETABLE_KEY = "dt_subject_progress_data";
   const CHRONO_KEY = "dt_chrono_grid_v1";
   const DEADLINE_KEY = "dt_deadline_v5";
+  const SHIFT_CLOCK_KEY = "dt_shift_clock_v1";
 
   const WEEKDAYS_JP = ["日", "月", "火", "水", "木", "金", "土"];
   const WEEKDAYS_EN = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
@@ -122,6 +124,7 @@
     partialPeriods: { "1": "present", "2": "present", "3": "present", "4": "present" },
     shiftAction: "出勤",
     reqView: "active",
+    answerEditingId: null,
     lastTriggerEl: null,
     lastScheduleMinuteKey: "",
     lastSpeechHourKey: "",
@@ -431,6 +434,106 @@
     return hasKnownField ? raw : null;
   }
 
+  /* ============================================================
+     うみ連携データ（dt_umi_hud_umi / 書き手は Muse 巡回のみ・ページは読むだけ）
+     形式の正本: ~/workspace/umi-hud-home/LINKAGE-v2-final.md
+     ============================================================ */
+  function normalizeUmiData(raw) {
+    const empty = {
+      version: 1,
+      updatedAt: 0,
+      verifications: {},
+      requestUpdates: {},
+      postReplies: {},
+      autoPosts: [],
+      dailySpeech: null
+    };
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return empty;
+    const ds = raw.dailySpeech && typeof raw.dailySpeech === "object" ? raw.dailySpeech : null;
+    return {
+      version: 1,
+      updatedAt: Number(raw.updatedAt) || 0,
+      verifications: raw.verifications && typeof raw.verifications === "object" && !Array.isArray(raw.verifications) ? raw.verifications : {},
+      requestUpdates: raw.requestUpdates && typeof raw.requestUpdates === "object" && !Array.isArray(raw.requestUpdates) ? raw.requestUpdates : {},
+      postReplies: raw.postReplies && typeof raw.postReplies === "object" && !Array.isArray(raw.postReplies) ? raw.postReplies : {},
+      autoPosts: Array.isArray(raw.autoPosts) ? raw.autoPosts.filter((p) => p && typeof p === "object" && p.text) : [],
+      dailySpeech: ds && typeof ds.date === "string" && typeof ds.text === "string" && ds.text
+        ? { date: ds.date, text: ds.text, at: Number(ds.at) || 0 }
+        : null
+    };
+  }
+
+  function loadUmiData() {
+    return normalizeUmiData(readJson(UMI_KEY, null));
+  }
+
+  let umiData = loadUmiData();
+
+  function reloadUmiData() {
+    umiData = loadUmiData();
+  }
+
+  // 検算印の根拠：対象エントリの canonical JSON の FNV-1a ハッシュ（cron 側と同一手順）
+  function canonicalStringify(value) {
+    if (value === null || value === undefined) return "null";
+    if (Array.isArray(value)) return `[${value.map(canonicalStringify).join(",")}]`;
+    if (typeof value === "object") {
+      const keys = Object.keys(value).sort();
+      return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalStringify(value[k])}`).join(",")}}`;
+    }
+    return JSON.stringify(value);
+  }
+
+  function fingerprintEntry(entry) {
+    if (!entry || typeof entry !== "object") return null;
+    const s = canonicalStringify(entry);
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h.toString(16).padStart(8, "0");
+  }
+
+  // 依頼の実効状態（requestUpdates があれば因果的にそれが勝つ。時刻比較はしない）
+  function getEffectiveRequest(req) {
+    const upd = umiData.requestUpdates[String(req.id)] || null;
+    if (upd && typeof upd === "object") {
+      return {
+        status: typeof upd.status === "string" && upd.status ? upd.status : "進行中",
+        note: typeof upd.note === "string" ? upd.note : "",
+        question: typeof upd.question === "string" ? upd.question : "",
+        questionId: typeof upd.questionId === "string" ? upd.questionId : "",
+        at: Number(upd.at) || 0,
+        fromUmi: true
+      };
+    }
+    const rawStatus = typeof req.status === "string" && req.status ? req.status : "受付待ち";
+    return {
+      status: rawStatus === "待機中" ? "受付待ち" : rawStatus,
+      note: typeof req.note === "string" ? req.note : "",
+      question: "",
+      questionId: "",
+      at: Number(req.at) || 0,
+      fromUmi: false
+    };
+  }
+
+  function isRequestAnswered(req, eff) {
+    return Boolean(
+      eff && eff.status === "要確認" && eff.questionId &&
+      req.answer && typeof req.answer === "object" && req.answer.questionId === eff.questionId
+    );
+  }
+
+  function hasUnansweredConfirm() {
+    return mainData.requests.some((r) => {
+      if (!r) return false;
+      const eff = getEffectiveRequest(r);
+      return eff.status === "要確認" && !isRequestAnswered(r, eff);
+    });
+  }
+
   function loadTimetableProgress() {
     const raw = readJson(TIMETABLE_KEY, {});
     return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
@@ -623,6 +726,101 @@
     // 3. 他アプリ同期トリガー
     syncExternalApp("timetable");
     syncExternalApp("calendar");
+  }
+
+  /* ============================================================
+     6.5 バイト打刻の shift_clock ミラーリング
+     HUD の work エントリ { in, breaks:[{start,end}], out, memo } を
+     shift_clock の stamps 形式 [{type:'in'|'out'|'back'|'end', time}] へ変換し、
+     dt_shift_clock_v1 の当日レコードへ反映する。
+     - shift_clock 側で直接打たれた打刻は消さないよう、直前の HUD エントリから
+       生成した打刻だけを差し引いてから新しい打刻を足す（多重集合で照合）
+     - 予定シフト（rec.shift）や設定など打刻以外のフィールドには触れない
+     - メモは rec.memo に保持する（shift_clock は未知フィールドを無視する）
+     ============================================================ */
+  function loadShiftClockData() {
+    const raw = readJson(SHIFT_CLOCK_KEY, null);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    return raw;
+  }
+
+  function workEntryToStamps(entry) {
+    const stamps = [];
+    if (!entry || typeof entry !== "object") return stamps;
+    if (entry.in) stamps.push({ type: "in", time: String(entry.in) });
+    if (Array.isArray(entry.breaks)) {
+      entry.breaks.forEach((b) => {
+        if (!b || typeof b !== "object") return;
+        if (b.start) stamps.push({ type: "out", time: String(b.start) });
+        if (b.end) stamps.push({ type: "back", time: String(b.end) });
+      });
+    }
+    if (entry.out) stamps.push({ type: "end", time: String(entry.out) });
+    stamps.sort((a, b) => a.time.localeCompare(b.time));
+    return stamps;
+  }
+
+  function mirrorWorkToShiftClock(dateStr, prevEntry, nextEntry) {
+    const nextStamps = workEntryToStamps(nextEntry);
+    const nextMemo = nextEntry && typeof nextEntry.memo === "string" ? nextEntry.memo : "";
+    // ローカル未作成なら shift_clock のデフォルト形で作る（設定値は shift_clock 側の初期値と同一）
+    const data = loadShiftClockData() ||
+      { hourlyRate: 1200, nightBonus: 1.25, nightStart: 22, transportFee: 0, records: {} };
+    if (!data.records || typeof data.records !== "object" || Array.isArray(data.records)) {
+      data.records = {};
+    }
+
+    let rec = data.records[dateStr];
+    const hadRec = !!rec && typeof rec === "object";
+    if (!hadRec) {
+      if (nextStamps.length === 0 && !nextMemo) return;
+      rec = { stamps: [] };
+      data.records[dateStr] = rec;
+    }
+    if (!Array.isArray(rec.stamps)) rec.stamps = [];
+
+    // 直前の HUD 打刻分だけを差し引く（shift_clock 側の直接打刻は残す）
+    const oldCounts = new Map();
+    workEntryToStamps(prevEntry).forEach((s) => {
+      const k = `${s.type}|${s.time}`;
+      oldCounts.set(k, (oldCounts.get(k) || 0) + 1);
+    });
+    if (oldCounts.size > 0) {
+      rec.stamps = rec.stamps.filter((s) => {
+        if (!s || typeof s !== "object") return true;
+        const k = `${s.type}|${s.time}`;
+        const c = oldCounts.get(k) || 0;
+        if (c > 0) {
+          oldCounts.set(k, c - 1);
+          return false;
+        }
+        return true;
+      });
+    }
+
+    nextStamps.forEach((s) => rec.stamps.push({ type: s.type, time: s.time }));
+    rec.stamps.sort((a, b) => String(a.time || "").localeCompare(String(b.time || "")));
+
+    // メモは HUD が書いた分だけを追随させる
+    const prevMemo = prevEntry && typeof prevEntry.memo === "string" ? prevEntry.memo : "";
+    if (nextMemo) {
+      rec.memo = nextMemo;
+    } else if (rec.memo && prevMemo && rec.memo === prevMemo) {
+      delete rec.memo;
+    }
+
+    // 打刻もメモも予定も無い日はレコード自体を残さない
+    const hasShift = rec.shift && typeof rec.shift === "object" &&
+      (rec.shift.start || rec.shift.end || rec.shift.memo);
+    if (rec.stamps.length === 0 && !rec.memo && !hasShift) {
+      delete data.records[dateStr];
+    }
+
+    try {
+      localStorage.setItem(SHIFT_CLOCK_KEY, JSON.stringify(data));
+      window.dispatchEvent(new CustomEvent("dt-d1-local-change", { detail: { appKey: "shift_clock" } }));
+    } catch (_) {}
+    syncExternalApp("shift_clock");
   }
 
   /* ============================================================
@@ -860,16 +1058,25 @@
       `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}` +
       `&current=temperature_2m,weather_code&hourly=temperature_2m,precipitation_probability,weather_code` +
       `&timezone=Asia%2FTokyo&forecast_days=2`;
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
-    try {
-      const res = await fetch(url, { signal: controller?.signal, cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      return parseOpenMeteoResponse(json, jst);
-    } finally {
-      if (timer) clearTimeout(timer);
+    // 一過性の通信失敗（片地点だけ「取得失敗」になる主因）で即エラーにせず、
+    // 短い間隔を置いて最大3回まで試す。各回の打ち切りは従来どおり10秒。
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 900));
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
+      try {
+        const res = await fetch(url, { signal: controller?.signal, cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        return parseOpenMeteoResponse(json, jst);
+      } catch (error) {
+        lastError = error;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
+    throw lastError || new Error("weather fetch failed");
   }
 
   async function refreshWeather(isManual = false) {
@@ -935,9 +1142,8 @@
       });
     }
 
-    // 2. 依頼に「要確認」あり
-    const hasConfirmReq = mainData.requests.some((r) => r && r.status === "要確認");
-    if (hasConfirmReq) {
+    // 2. 依頼に「要確認（未回答）」あり
+    if (hasUnansweredConfirm()) {
       queue.push({
         id: "confirm",
         label: "要確認",
@@ -962,7 +1168,20 @@
       });
     }
 
-    // 4. 通常（時間帯別）
+    // 4. 朝の案内（うみが毎朝書く当日セリフ。05:00〜11:30 のみ）
+    const ds = umiData.dailySpeech;
+    const hourFloat = jst.hhNum + jst.mmNum / 60;
+    if (ds && ds.date === jst.dateStr && ds.text && hourFloat >= 5 && hourFloat < 11.5) {
+      if (mainData.settings.speechFrequency !== "quiet" || queue.length === 0) {
+        queue.push({
+          id: "daily",
+          label: "朝の案内",
+          text: ds.text
+        });
+      }
+    }
+
+    // 5. 通常（時間帯別）
     if (mainData.settings.speechFrequency !== "quiet" || queue.length === 0) {
       queue.push({
         id: "normal",
@@ -1634,7 +1853,9 @@
       return catOk && (!q || hay.includes(q));
     });
 
-    resultCount.textContent = `該当 ${filtered.length}件`;
+    resultCount.textContent = data.truncated
+      ? `該当 ${filtered.length}件 · 直近${Number(data.returnedCount) || filtered.length}件のみ表示（全${Number(data.totalCount) || "?"}件）`
+      : `該当 ${filtered.length}件`;
     clearBtn.hidden = !(q || state.finCategory !== "すべて");
 
     const frag = document.createDocumentFragment();
@@ -1712,12 +1933,23 @@
     list.replaceChildren(frag);
   }
 
+  function resolvePostReply(p) {
+    if (p && p.reply && p.reply.text) return p.reply;
+    const rep = umiData.postReplies[String(p && p.id)];
+    if (rep && rep.text) return rep;
+    return null;
+  }
+
   function renderPosts() {
     const jst = getJstNow();
     const list = document.getElementById("postsList");
-    const sorted = [...mainData.posts].sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
+    const ownPosts = mainData.posts.map((p) => ({ ...p, auto: false }));
+    const autoPosts = mainData.settings.autoPost
+      ? umiData.autoPosts.map((p) => ({ id: p.id, at: Number(p.at) || 0, text: p.text, auto: true, star: false }))
+      : [];
+    const sorted = [...ownPosts, ...autoPosts].sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
 
-    const hasReplies = sorted.some((p) => p && p.reply && p.reply.text);
+    const hasReplies = sorted.some((p) => !p.auto && resolvePostReply(p));
     const navDot = document.getElementById("postsNavDot");
     if (navDot) navDot.hidden = !hasReplies;
 
@@ -1732,41 +1964,48 @@
       frag.appendChild(el("li", { className: "hud-empty", text: "つぶやきはまだありません" }));
     } else {
       sorted.forEach((p) => {
-        const hasReply = Boolean(p.reply && p.reply.text);
+        const reply = p.auto ? null : resolvePostReply(p);
+        const hasReply = Boolean(reply);
+        const actions = [];
+        if (p.auto) {
+          actions.push(el("span", { className: "pill-tag", text: "うみ・朝の自動つぶやき" }));
+        } else {
+          actions.push(
+            el("span", {
+              className: hasReply ? "pill-tag" : "pill-tag pill-tag--muted",
+              text: hasReply ? "うみ返信あり" : "返信待ち"
+            }),
+            el("button", {
+              type: "button",
+              className: "row-action-btn",
+              dataset: { starPost: p.id },
+              attrs: {
+                "aria-pressed": String(Boolean(p.star)),
+                "aria-label": p.star ? "お気に入りを解除" : "お気に入りに追加"
+              },
+              text: p.star ? "★" : "☆"
+            }),
+            el("button", {
+              type: "button",
+              className: "row-action-btn row-action-btn--danger",
+              dataset: { deletePost: p.id },
+              attrs: { "aria-label": "つぶやきを削除" },
+              text: "削除"
+            })
+          );
+        }
         const children = [
           el("div", { className: "sec-head", style: { margin: "0" } }, [
             el("span", { className: "sec-meta mono", text: formatEpochJst(p.at, jst.dateStr) }),
-            el("div", { className: "row-actions" }, [
-              el("span", {
-                className: hasReply ? "pill-tag" : "pill-tag pill-tag--muted",
-                text: hasReply ? "うみ返信あり" : "返信待ち"
-              }),
-              el("button", {
-                type: "button",
-                className: "row-action-btn",
-                dataset: { starPost: p.id },
-                attrs: {
-                  "aria-pressed": String(Boolean(p.star)),
-                  "aria-label": p.star ? "お気に入りを解除" : "お気に入りに追加"
-                },
-                text: p.star ? "★" : "☆"
-              }),
-              el("button", {
-                type: "button",
-                className: "row-action-btn row-action-btn--danger",
-                dataset: { deletePost: p.id },
-                attrs: { "aria-label": "つぶやきを削除" },
-                text: "削除"
-              })
-            ])
+            el("div", { className: "row-actions" }, actions)
           ]),
           el("p", { className: "diary-prose", text: p.text || "" })
         ];
         if (hasReply) {
-          const replyTime = p.reply.at ? ` (${formatEpochJst(p.reply.at, jst.dateStr)})` : "";
+          const replyTime = reply.at ? ` (${formatEpochJst(reply.at, jst.dateStr)})` : "";
           children.push(el("div", {
             className: "post-reply",
-            text: `うみ${replyTime}：${p.reply.text}`
+            text: `うみ${replyTime}：${reply.text}`
           }));
         }
         frag.appendChild(el("li", { className: "diary-entry" }, children));
@@ -1778,9 +2017,22 @@
   function renderRequests() {
     const jst = getJstNow();
     const list = document.getElementById("reqList");
-    const sorted = [...mainData.requests].sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
-    const activeItems = sorted.filter((r) => r.status !== "完了");
-    const doneItems = sorted.filter((r) => r.status === "完了");
+    const decorated = mainData.requests.filter(Boolean).map((req) => {
+      const eff = getEffectiveRequest(req);
+      return { req, eff, answered: isRequestAnswered(req, eff) };
+    });
+    const activeItems = decorated
+      .filter((d) => d.eff.status !== "完了")
+      .sort((a, b) => {
+        const pinA = a.eff.status === "要確認" && !a.answered ? 0 : 1;
+        const pinB = b.eff.status === "要確認" && !b.answered ? 0 : 1;
+        if (pinA !== pinB) return pinA - pinB;
+        return Math.max(Number(b.req.at) || 0, b.eff.at) - Math.max(Number(a.req.at) || 0, a.eff.at);
+      });
+    const doneItems = decorated
+      .filter((d) => d.eff.status === "完了")
+      .sort((a, b) => Math.max(Number(b.req.at) || 0, b.eff.at) - Math.max(Number(a.req.at) || 0, a.eff.at));
+    const unansweredConfirm = decorated.some((d) => d.eff.status === "要確認" && !d.answered);
 
     document.getElementById("reqTabActive").textContent = `進行中 (${activeItems.length})`;
     document.getElementById("reqTabDone").textContent = `完了 (${doneItems.length})`;
@@ -1790,15 +2042,35 @@
     if (orbBadge) {
       orbBadge.textContent = String(activeItems.length);
       orbBadge.hidden = activeItems.length === 0;
+      orbBadge.classList.toggle("badge--alert", unansweredConfirm);
     }
     if (headerBadge) {
       headerBadge.textContent = String(activeItems.length);
       headerBadge.hidden = activeItems.length === 0;
+      headerBadge.classList.toggle("badge--alert", unansweredConfirm);
     }
     document.getElementById("orbRequestsBtn").setAttribute(
       "aria-label",
-      activeItems.length > 0 ? `依頼シートを開く（進行中${activeItems.length}件）` : "依頼シートを開く"
+      unansweredConfirm
+        ? "依頼シートを開く（確認が必要な依頼があります）"
+        : activeItems.length > 0 ? `依頼シートを開く（進行中${activeItems.length}件）` : "依頼シートを開く"
     );
+
+    // 巡回の死活表示（フッター）
+    const footer = document.getElementById("reqFooterNote");
+    if (footer) {
+      let text = "送信した依頼は「受付待ち」で保存され、うみの巡回（30分毎）で状態が更新されます。";
+      if (umiData.updatedAt) {
+        text += ` 最終巡回 ${formatEpochJst(umiData.updatedAt, jst.dateStr) || ""}。`;
+        const staleMs = Date.now() - umiData.updatedAt;
+        if (staleMs > 2 * 3600000 && jst.hhNum >= 6 && jst.hhNum < 24) {
+          text += "巡回が止まっている可能性があります。";
+        }
+      } else {
+        text += "うみの巡回はまだ始まっていません。";
+      }
+      footer.textContent = text;
+    }
 
     const target = state.reqView === "active" ? activeItems : doneItems;
     const frag = document.createDocumentFragment();
@@ -1808,17 +2080,18 @@
         text: state.reqView === "active" ? "進行中の依頼はありません" : "完了した依頼はありません"
       }));
     } else {
-      target.forEach((req) => {
-        const pillClass = req.status === "要確認"
+      target.forEach(({ req, eff, answered }) => {
+        const displayStatus = answered ? "回答済み" : eff.status;
+        const pillClass = displayStatus === "要確認"
           ? "pill-tag pill-tag--danger"
-          : req.status === "完了"
+          : displayStatus === "完了"
             ? "pill-tag pill-tag--muted"
             : "pill-tag";
         const children = [
           el("div", { className: "sec-head", style: { margin: "0" } }, [
             el("strong", { style: { fontSize: "12.5px" }, text: req.title || "(無題)" }),
             el("div", { className: "row-actions" }, [
-              el("span", { className: pillClass, text: req.status || "待機中" }),
+              el("span", { className: pillClass, text: displayStatus }),
               el("button", {
                 type: "button",
                 className: "row-action-btn row-action-btn--danger",
@@ -1832,8 +2105,45 @@
         if (req.body) {
           children.push(el("p", { className: "diary-prose", text: req.body }));
         }
-        if (req.note) {
-          children.push(el("div", { className: "post-reply", text: req.note }));
+        if (eff.note) {
+          children.push(el("div", { className: "post-reply", text: `うみ：${eff.note}` }));
+        }
+        if (eff.status === "要確認" && eff.question) {
+          children.push(el("div", { className: "post-reply req-question", text: `うみからの確認：${eff.question}` }));
+          if (answered) {
+            children.push(el("div", { className: "req-answer-done" }, [
+              el("p", { className: "diary-prose", text: `あなたの回答：${req.answer.text}` }),
+              el("div", { className: "hud-form-row" }, [
+                el("span", { className: "sec-meta mono", text: `${formatEpochJst(req.answer.at, jst.dateStr) || ""} 送信済み` }),
+                el("button", {
+                  type: "button",
+                  className: "row-action-btn",
+                  dataset: { answerEdit: req.id },
+                  text: "回答を修正"
+                })
+              ]),
+              el("p", { className: "sec-meta", text: "次の巡回でうみが確認し、作業を再開いたします。" })
+            ]));
+          }
+          if (!answered || state.answerEditingId === String(req.id)) {
+            children.push(el("form", {
+              className: "hud-inline-form req-answer-form",
+              dataset: { answerForm: req.id },
+              attrs: { "aria-label": "確認への回答" }
+            }, [
+              el("label", { className: "hud-field-label", text: "回答" }, [
+                el("textarea", {
+                  className: "hud-textarea",
+                  attrs: { rows: "2", required: "required", placeholder: "回答を入力" },
+                  dataset: { answerInput: req.id },
+                  text: answered ? req.answer.text : ""
+                })
+              ]),
+              el("div", { className: "hud-form-row" }, [
+                el("button", { type: "submit", className: "btn-primary pressable", text: answered ? "回答を送り直す" : "回答を送信" })
+              ])
+            ]));
+          }
         }
         children.push(el("span", { className: "sec-meta mono", text: formatEpochJst(req.at, jst.dateStr) }));
         frag.appendChild(el("li", { className: "diary-entry" }, children));
@@ -1950,6 +2260,8 @@
       }
     }
 
+    renderVerifyStatus(jst, todayAtt, todayWork);
+
     const list = document.getElementById("recordLogList");
     const frag = document.createDocumentFragment();
     if (logs.length === 0) {
@@ -1968,7 +2280,66 @@
         ]));
       });
     }
+    // うみの補正・注記（検算印が現在の記録と一致している場合だけ）
+    const ver = umiData.verifications[jst.dateStr];
+    if (ver && (ver.status === "fixed" || ver.status === "attention") && Array.isArray(ver.notes)) {
+      const fpA = fingerprintEntry(todayAtt);
+      const fpW = fingerprintEntry(todayWork);
+      const fpMatch = ver.fingerprints &&
+        (ver.fingerprints.attendance ?? null) === fpA &&
+        (ver.fingerprints.work ?? null) === fpW;
+      if (fpMatch) {
+        ver.notes.forEach((note) => {
+          frag.appendChild(el("li", { className: "hud-row verify-note-row" }, [
+            el("div", { className: "row-main" }, [
+              el("span", { className: "row-title", text: String(note) }),
+              el("span", { className: "row-sub", text: ver.status === "fixed" ? "うみ補正" : "うみ注記" })
+            ]),
+            el("div", { className: "row-right" }, [
+              el("span", { className: "mono sec-meta", text: formatEpochJst(ver.at, jst.dateStr) || "" })
+            ])
+          ]));
+        });
+      }
+    }
     list.replaceChildren(frag);
+  }
+
+  // 系統別（出席／バイト）のうみ確認状態
+  function renderVerifyStatus(jst, todayAtt, todayWork) {
+    const wrap = document.getElementById("verifyStatus");
+    if (!wrap) return;
+    const ver = umiData.verifications[jst.dateStr] || null;
+    const lines = [];
+    const systems = [
+      { key: "attendance", label: "出席", entry: todayAtt },
+      { key: "work", label: "バイト", entry: todayWork }
+    ];
+    systems.forEach(({ key, label, entry }) => {
+      if (!entry) return;
+      const fp = fingerprintEntry(entry);
+      const matched = Boolean(ver && ver.fingerprints && (ver.fingerprints[key] ?? null) === fp);
+      let text;
+      if (matched && ver.status === "verified") {
+        text = `${label}：確認済み ${formatEpochJst(ver.at, jst.dateStr) || ""}`;
+      } else if (matched && ver.status === "fixed") {
+        text = `${label}：補正済み ${formatEpochJst(ver.at, jst.dateStr) || ""}`;
+      } else if (matched && ver.status === "attention") {
+        text = `${label}：確認済み・注記`;
+      } else if (matched && ver.status === "failed") {
+        text = `${label}：確認待ち（再確認中）`;
+      } else {
+        const night = jst.hhNum >= 23 || jst.hhNum < 6;
+        text = `${label}：確認待ち（${night ? "明朝以降に照合します" : "次の巡回で照合します"}）`;
+      }
+      lines.push(el("div", {
+        className: "verify-line mono",
+        dataset: { state: matched ? ver.status : "pending" },
+        text
+      }));
+    });
+    wrap.replaceChildren(...lines);
+    wrap.hidden = lines.length === 0;
   }
 
   function renderGateway() {
@@ -2091,20 +2462,29 @@
     // 3. 進行中の依頼・最新つぶやき
     const museBody = document.getElementById("digestMuseBody");
     const museFrag = document.createDocumentFragment();
-    const activeReq = [...mainData.requests]
-      .filter((r) => r && r.status !== "完了")
-      .sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))[0];
-    if (activeReq) {
+    const activeReqDecorated = mainData.requests
+      .filter(Boolean)
+      .map((r) => ({ req: r, eff: getEffectiveRequest(r), answered: isRequestAnswered(r, getEffectiveRequest(r)) }))
+      .filter((d) => d.eff.status !== "完了")
+      .sort((a, b) => {
+        const pinA = a.eff.status === "要確認" && !a.answered ? 0 : 1;
+        const pinB = b.eff.status === "要確認" && !b.answered ? 0 : 1;
+        if (pinA !== pinB) return pinA - pinB;
+        return (Number(b.req.at) || 0) - (Number(a.req.at) || 0);
+      })[0];
+    if (activeReqDecorated) {
+      const { req: activeReq, eff: activeEff, answered: activeAnswered } = activeReqDecorated;
+      const activeStatus = activeAnswered ? "回答済み" : activeEff.status;
       museFrag.appendChild(el("div", {
-        className: `hud-row${activeReq.status === "要確認" ? " hud-row--danger" : ""}`
+        className: `hud-row${activeStatus === "要確認" ? " hud-row--danger" : ""}`
       }, [
         el("div", { className: "row-main" }, [
           el("span", { className: "row-title", text: activeReq.title || "(無題)" }),
           el("span", { className: "row-sub", text: formatEpochJst(activeReq.at, jst.dateStr) })
         ]),
         el("span", {
-          className: `pill-tag ${activeReq.status === "要確認" ? "pill-tag--danger" : ""}`,
-          text: activeReq.status || "待機中"
+          className: `pill-tag ${activeStatus === "要確認" ? "pill-tag--danger" : ""}`,
+          text: activeStatus
         })
       ]));
     }
@@ -2113,7 +2493,7 @@
       museFrag.appendChild(el("div", { className: "hud-row" }, [
         el("div", { className: "row-main" }, [
           el("span", { className: "row-title", text: latestPost.text || "" }),
-          el("span", { className: "row-sub", text: latestPost.reply?.text ? "うみ返信あり · つぶやき" : "返信待ち · つぶやき" })
+          el("span", { className: "row-sub", text: resolvePostReply(latestPost) ? "うみ返信あり · つぶやき" : "返信待ち · つぶやき" })
         ]),
         el("button", {
           type: "button",
@@ -2489,8 +2869,14 @@
     }
   });
 
-  // 吹き出しタップで優先度キュー巡回
-  document.getElementById("speechBtn").addEventListener("click", () => {
+  // 吹き出しタップ：カウンタ部は常に巡回、本文は表示中が「要確認」なら依頼シートへ直行
+  document.getElementById("speechBtn").addEventListener("click", (e) => {
+    const current = state.speechQueue[state.speechIndex] || state.speechQueue[0];
+    const onCounter = e.target.closest("#speechCycleHint");
+    if (current && current.id === "confirm" && !onCounter) {
+      openOverlay("requests", e.currentTarget);
+      return;
+    }
     if (state.speechQueue.length <= 1) return;
     state.speechIndex = (state.speechIndex + 1) % state.speechQueue.length;
     renderSpeech();
@@ -2668,6 +3054,10 @@
     const memo = memoEl.value.trim();
     const action = state.shiftAction;
 
+    const prevWorkEntry = mainData.work[jst.dateStr] && typeof mainData.work[jst.dateStr] === "object"
+      ? JSON.parse(JSON.stringify(mainData.work[jst.dateStr]))
+      : null;
+
     if (!mainData.work[jst.dateStr] || typeof mainData.work[jst.dateStr] !== "object") {
       mainData.work[jst.dateStr] = { in: null, breaks: [], out: null, memo: "" };
     }
@@ -2691,8 +3081,10 @@
     if (memo) {
       entry.memo = entry.memo ? `${entry.memo} / ${memo}` : memo;
     }
+    entry.updatedAt = Date.now();
 
     if (saveMainData()) {
+      mirrorWorkToShiftClock(jst.dateStr, prevWorkEntry, entry);
       memoEl.value = "";
       renderRecordLogs();
       showToast(`バイト「${action}」(${jst.hmText})を記録しました`);
@@ -2894,7 +3286,7 @@
       at: Date.now(),
       title,
       body,
-      status: "待機中",
+      status: "受付待ち",
       note: ""
     });
     if (saveMainData()) {
@@ -2906,20 +3298,58 @@
       setRequestView("active");
       renderHomeDigest();
       rebuildSpeechQueue(true);
-      showToast("依頼を送信しました（待機中）");
+      showToast("依頼を送信しました（受付待ち）");
     }
   });
 
   document.getElementById("reqList").addEventListener("click", (e) => {
+    const editBtn = e.target.closest("[data-answer-edit]");
+    if (editBtn) {
+      state.answerEditingId = editBtn.dataset.answerEdit;
+      renderRequests();
+      const input = document.querySelector(`[data-answer-input="${CSS.escape(state.answerEditingId)}"]`);
+      if (input) input.focus();
+      return;
+    }
     const delBtn = e.target.closest("[data-delete-request]");
     if (!delBtn) return;
     const id = delBtn.dataset.deleteRequest;
+    const targetReq = mainData.requests.find((r) => String(r.id) === id);
+    if (targetReq) {
+      const eff = getEffectiveRequest(targetReq);
+      if (eff.status === "進行中" || eff.status === "要確認") {
+        if (!window.confirm("うみが対応中の依頼です。取り消しますか？")) return;
+      }
+    }
     mainData.requests = mainData.requests.filter((r) => String(r.id) !== id);
     if (saveMainData()) {
+      if (state.answerEditingId === id) state.answerEditingId = null;
       renderRequests();
       renderHomeDigest();
       rebuildSpeechQueue(false);
       showToast("依頼を削除しました");
+    }
+  });
+
+  document.getElementById("reqList").addEventListener("submit", (e) => {
+    const form = e.target.closest("[data-answer-form]");
+    if (!form) return;
+    e.preventDefault();
+    const id = form.dataset.answerForm;
+    const req = mainData.requests.find((r) => String(r.id) === id);
+    if (!req) return;
+    const eff = getEffectiveRequest(req);
+    if (!eff.questionId) return;
+    const input = form.querySelector("[data-answer-input]");
+    const text = input ? input.value.trim() : "";
+    if (!text) return;
+    req.answer = { questionId: eff.questionId, text, at: Date.now() };
+    if (saveMainData()) {
+      state.answerEditingId = null;
+      renderRequests();
+      renderHomeDigest();
+      rebuildSpeechQueue(false);
+      showToast("回答を送信しました");
     }
   });
 
@@ -2955,8 +3385,9 @@
 
   // 他タブ・D1プルによる最新化
   window.addEventListener("storage", (e) => {
-    if ([MAIN_KEY, HOUSEHOLD_KEY, TIMETABLE_KEY, CHRONO_KEY, DEADLINE_KEY].includes(e.key)) {
+    if ([MAIN_KEY, HOUSEHOLD_KEY, UMI_KEY, TIMETABLE_KEY, CHRONO_KEY, DEADLINE_KEY].includes(e.key)) {
       reloadMainData();
+      reloadUmiData();
       renderAllDataViews();
     }
   });
@@ -2965,6 +3396,7 @@
     const key = e.detail?.appKey;
     if (["umi_hud", "timetable", "calendar", "deadline"].includes(key)) {
       reloadMainData();
+      reloadUmiData();
       renderAllDataViews();
     }
   });
@@ -2974,6 +3406,7 @@
     if (["umi_hud", "timetable", "calendar", "deadline"].includes(key)) {
       e.preventDefault();
       reloadMainData();
+      reloadUmiData();
       renderAllDataViews();
     }
   });
@@ -3010,6 +3443,7 @@
   // 起動時に他アプリ最新化を試行（未接続なら無視）
   syncExternalApp("timetable");
   syncExternalApp("calendar");
+  syncExternalApp("shift_clock");
 
   // Open-Meteo 天気取得 & 30分ごと更新
   refreshWeather(false);

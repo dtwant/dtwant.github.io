@@ -747,7 +747,7 @@
     const syncKey = storage.getItem('dt_sync_gateway_key') || '';
     // This D1-native tool starts syncing when opened with a configured gateway.
     // General pages still limit all-tool runs to explicitly enabled tools.
-    const allowed = provider === 'd1' || (appKey === 'score_book' && provider === null
+    const allowed = provider === 'd1' || ((appKey === 'score_book' || appKey === 'umi_hud') && provider === null
       && appKeyFromPath(root.location?.pathname) === appKey);
     if (!allowed || !/^https:\/\/[^\s/]+(?:\/[^\s]*)?$/.test(baseUrl) || syncKey.length < 32) return null;
     return { baseUrl, syncKey };
@@ -1944,9 +1944,9 @@
     if (!root.localStorage) return;
     if (root[RUNTIME_STARTED_KEY]) return root.DTD1Runtime;
     root[RUNTIME_STARTED_KEY] = true;
-    if (appKey === 'score_book' && connectionSettings(appKey, root.localStorage)
-      && root.localStorage.getItem('dt_sync_provider_score_book') === null) {
-      try { root.localStorage.setItem('dt_sync_provider_score_book', 'd1'); } catch (_) { /* the open tool can still sync */ }
+    if ((appKey === 'score_book' || appKey === 'umi_hud') && connectionSettings(appKey, root.localStorage)
+      && root.localStorage.getItem(`dt_sync_provider_${appKey}`) === null) {
+      try { root.localStorage.setItem(`dt_sync_provider_${appKey}`, 'd1'); } catch (_) { /* the open tool can still sync */ }
     }
     if (appKey && appKey !== 'focus_lab') installLegacyJsonBinGuard(appKey);
     let timer = null;
@@ -2041,7 +2041,7 @@
       enabledAppKeys: () => enabledAppKeys(root.localStorage),
       isLegacySyncDisabled: key => isLegacySyncDisabled(key, root.localStorage),
       isRecoveryHeld: key => isRecoveryHeld(root.localStorage, key),
-      isEnabled: key => key === 'score_book'
+      isEnabled: key => (key === 'score_book' || key === 'umi_hud')
         ? Boolean(connectionSettings(key, root.localStorage))
         : root.localStorage?.getItem(`dt_sync_provider_${key}`) === 'd1',
       notifyLocalChange
