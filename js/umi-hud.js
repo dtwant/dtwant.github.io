@@ -128,6 +128,7 @@
     lastTriggerEl: null,
     lastScheduleMinuteKey: "",
     lastSpeechHourKey: "",
+    lastFlankMinuteKey: "",
     weather: {
       kagoshima: { status: "loading", data: null },
       hayato: { status: "loading", data: null },
@@ -446,10 +447,27 @@
       requestUpdates: {},
       postReplies: {},
       autoPosts: [],
-      dailySpeech: null
+      dailySpeech: null,
+      aiUsage: null
     };
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return empty;
     const ds = raw.dailySpeech && typeof raw.dailySpeech === "object" ? raw.dailySpeech : null;
+    const au = raw.aiUsage && typeof raw.aiUsage === "object" && !Array.isArray(raw.aiUsage) ? raw.aiUsage : null;
+    const aiServices = au && Array.isArray(au.services)
+      ? au.services
+          .filter((sv) => sv && typeof sv === "object" && typeof sv.name === "string" && sv.name)
+          .map((sv) => ({
+            id: typeof sv.id === "string" ? sv.id : "",
+            name: sv.name,
+            weeklyRemainingPct: Number.isFinite(Number(sv.weeklyRemainingPct)) && sv.weeklyRemainingPct !== null
+              ? Math.max(0, Math.min(100, Math.round(Number(sv.weeklyRemainingPct))))
+              : null,
+            fiveHourRemainingPct: Number.isFinite(Number(sv.fiveHourRemainingPct)) && sv.fiveHourRemainingPct !== null
+              ? Math.max(0, Math.min(100, Math.round(Number(sv.fiveHourRemainingPct))))
+              : null
+          }))
+          .filter((sv) => sv.weeklyRemainingPct !== null)
+      : [];
     return {
       version: 1,
       updatedAt: Number(raw.updatedAt) || 0,
@@ -459,6 +477,11 @@
       autoPosts: Array.isArray(raw.autoPosts) ? raw.autoPosts.filter((p) => p && typeof p === "object" && p.text) : [],
       dailySpeech: ds && typeof ds.date === "string" && typeof ds.text === "string" && ds.text
         ? { date: ds.date, text: ds.text, at: Number(ds.at) || 0 }
+        : null,
+      // AI残量は巡回（Muse）が ai-usage-widget/collect.py の収集値を書き込む。
+      // services が空なら「取得できていない」として flank のカード自体を出さない
+      aiUsage: au && aiServices.length
+        ? { updatedAt: Number(au.updatedAt) || 0, services: aiServices }
         : null
     };
   }
@@ -1222,6 +1245,90 @@
   const ringSecArc = document.getElementById("ringSecArc");
   const RING_CIRCUMFERENCE = 2 * Math.PI * 108;
 
+  /* ============================================================
+     10b. flank（左右計器帯）— シートには無い情報だけを出す
+     左＝期末試験・右＝冬休み＋AI残量。
+     区切りの日付は学校カレンダーに基づく固定日、AI残量は巡回が
+     dt_umi_hud_umi.aiUsage に書いた収集値（ページは読むだけ）
+     ============================================================ */
+  const FINALS_START_STR = "2027-01-25";
+  const WINTER_START_STR = "2026-12-26";
+  const flankFinalsDays = document.getElementById("flankFinalsDays");
+  const flankWinterDays = document.getElementById("flankWinterDays");
+  const flankAiCard = document.getElementById("flankAiCard");
+  const flankAiRows = document.getElementById("flankAiRows");
+  const flankAiAsOf = document.getElementById("flankAiAsOf");
+
+  // リング拡張レイヤーの目盛りを生成（内周60分割＝秒刻み / 外周36分割＝10°刻み）
+  (function buildRingTicks() {
+    const NS = "http://www.w3.org/2000/svg";
+    const build = (parent, count, rInner, rOuter, longEvery, wLong, wShort, opLong, opShort) => {
+      if (!parent) return;
+      for (let i = 0; i < count; i++) {
+        const a = (i * (360 / count) * Math.PI) / 180;
+        const isLong = i % longEvery === 0;
+        const r1 = isLong ? rInner : rInner + (rOuter - rInner) * 0.45;
+        const line = document.createElementNS(NS, "line");
+        line.setAttribute("x1", (150 + r1 * Math.sin(a)).toFixed(1));
+        line.setAttribute("y1", (150 - r1 * Math.cos(a)).toFixed(1));
+        line.setAttribute("x2", (150 + rOuter * Math.sin(a)).toFixed(1));
+        line.setAttribute("y2", (150 - rOuter * Math.cos(a)).toFixed(1));
+        line.setAttribute("stroke", "#4cc9f0");
+        line.setAttribute("stroke-width", isLong ? wLong : wShort);
+        line.setAttribute("opacity", isLong ? opLong : opShort);
+        parent.appendChild(line);
+      }
+    };
+    build(document.getElementById("ringTicksInner"), 60, 114, 120, 5, 1.2, 0.8, 0.48, 0.22);
+    build(document.getElementById("ringTicksOuter"), 36, 152, 158, 3, 1.2, 0.9, 0.45, 0.26);
+  })();
+
+  function updateFlankMinute(jst) {
+    // 学期の区切りは実日付から計算する（捏造値ではなくカレンダー固定日までの実日数）
+    const todayEpoch = parseJstEpoch(jst.dateStr, "00:00");
+    const daysTo = (targetStr) =>
+      Math.round((parseJstEpoch(targetStr, "00:00") - todayEpoch) / 86400000);
+    if (flankFinalsDays) flankFinalsDays.textContent = String(Math.max(0, daysTo(FINALS_START_STR)));
+    if (flankWinterDays) flankWinterDays.textContent = String(Math.max(0, daysTo(WINTER_START_STR)));
+  }
+
+  // AI残量カード：umiData.aiUsage が無ければカード自体を出さない（取得不可を装わない）
+  function renderFlankAiUsage() {
+    if (!flankAiCard || !flankAiRows) return;
+    const au = umiData.aiUsage;
+    if (!au || !au.services.length) {
+      flankAiCard.hidden = true;
+      flankAiRows.textContent = "";
+      return;
+    }
+    flankAiRows.textContent = "";
+    for (const sv of au.services) {
+      const row = document.createElement("div");
+      row.className = "flank-ai-row";
+      const name = document.createElement("span");
+      name.className = "flank-ai-name mono";
+      name.textContent = sv.name.toUpperCase();
+      const bar = document.createElement("span");
+      bar.className = "flank-ai-bar";
+      const fill = document.createElement("span");
+      fill.className = "flank-ai-fill";
+      if (sv.weeklyRemainingPct <= 20) fill.classList.add("is-low");
+      fill.style.width = `${sv.weeklyRemainingPct}%`;
+      bar.appendChild(fill);
+      const pct = document.createElement("span");
+      pct.className = "flank-ai-pct mono";
+      pct.textContent = `${sv.weeklyRemainingPct}%`;
+      row.append(name, bar, pct);
+      flankAiRows.appendChild(row);
+    }
+    if (flankAiAsOf) {
+      const stale = au.updatedAt && (Date.now() - au.updatedAt > 6 * 3600 * 1000);
+      const asOf = au.updatedAt ? formatEpochJst(au.updatedAt, getJstNow().dateStr) : "";
+      flankAiAsOf.textContent = asOf ? `${asOf}時点${stale ? "・古い値" : ""}` : "";
+    }
+    flankAiCard.hidden = false;
+  }
+
   function syncScheduleWithClock(jst) {
     const nowMin = jst.totalMin;
     const mergedToday = getDayMergedSchedule(jst.dateStr, jst.wdJp);
@@ -1314,6 +1421,11 @@
     const progress = jst.ssNum / 60;
     const offset = RING_CIRCUMFERENCE * (1 - progress);
     ringSecArc.style.strokeDashoffset = offset.toFixed(2);
+
+    if (state.lastFlankMinuteKey !== jst.minuteKey) {
+      state.lastFlankMinuteKey = jst.minuteKey;
+      updateFlankMinute(jst);
+    }
 
     if (state.lastScheduleMinuteKey !== jst.minuteKey) {
       state.lastScheduleMinuteKey = jst.minuteKey;
@@ -2523,6 +2635,7 @@
     renderRecordLogs();
     renderGateway();
     renderHomeDigest();
+    renderFlankAiUsage();
     syncScheduleWithClock(jst);
     rebuildSpeechQueue(true);
   }

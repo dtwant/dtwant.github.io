@@ -839,6 +839,246 @@ ul, ol {
   clip-path: polygon(3px 0, 100% 0, 100% calc(100% - 3px), calc(100% - 3px) 100%, 0 100%, 0 3px);
 }
 
+/* ============================================================
+   flank（立ち絵左右の計器帯）＋リング拡張レイヤー
+   左＝期末試験・右＝冬休み＋AI残量
+   シートには無い情報だけを出す。装飾は pointer-events: none・
+   顔の内径には何も置かない
+   ============================================================ */
+.hud-rings-ext {
+  opacity: 0.55;
+  position: absolute;
+  left: 50%;
+  top: calc(4px - var(--ring-size) * 0.16);
+  width: calc(var(--ring-size) * 1.32);
+  height: calc(var(--ring-size) * 1.32);
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 2;
+}
+.ring-deg-labels text {
+  text-anchor: middle;
+  fill: rgba(76, 201, 240, 0.44);
+  font-size: 11px;
+}
+/* --- flank コンテナ --- */
+.hud-flank {
+  position: absolute;
+  top: 6px;
+  z-index: 3;
+  width: clamp(56px, 16vw, 64px);
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+  user-select: none;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+}
+.hud-flank--left {
+  left: 0;
+  bottom: 10px;
+}
+.hud-flank--right {
+  right: 0;
+  bottom: 142px;
+}
+.hud-flank .flank-b {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+/* 左 flank は FINALS 1点のみ：列の縦中央に置き、1点でも間延びさせない */
+.hud-flank--left .flank-b {
+  justify-content: center;
+}
+/* --- AI残量（右 flank 下段・巡回が書いた aiUsage を読むだけ） --- */
+.flank-ai-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 3px;
+}
+.flank-ai-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.flank-ai-name {
+  flex: 0 0 auto;
+  font-size: 7.5px;
+  letter-spacing: 0.04em;
+  color: var(--hud-muted);
+  white-space: nowrap;
+}
+.flank-ai-bar {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 3px;
+  background: rgba(76, 201, 240, 0.16);
+}
+.flank-ai-fill {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: rgba(76, 201, 240, 0.85);
+}
+.flank-ai-fill.is-low {
+  background: var(--hud-danger);
+}
+.flank-ai-pct {
+  flex: 0 0 auto;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--hud-text);
+  white-space: nowrap;
+}
+
+/* --- 要点カード（左=学期の区切り / 右=冬休み＋AI残量） --- */
+.flank-b-card {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 5px 5px;
+  background: rgba(10, 31, 58, 0.55);
+  border: 1px solid rgba(76, 201, 240, 0.30);
+}
+.hud-flank--left .flank-b-card {
+  clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
+}
+.hud-flank--right .flank-b-card {
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+}
+.flank-b-tag {
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  color: var(--hud-muted);
+  white-space: nowrap;
+}
+.flank-b-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--hud-text);
+  white-space: nowrap;
+}
+.flank-b-value {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: nowrap;
+  gap: 1px;
+  margin-top: 1px;
+  white-space: nowrap;
+}
+.flank-b-value b {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--hud-text);
+}
+.flank-b-pre,
+.flank-b-unit {
+  font-size: 8px;
+  color: var(--hud-muted);
+  white-space: nowrap;
+}
+.flank-b-sub {
+  font-size: 8px;
+  color: var(--hud-muted);
+  opacity: 0.85;
+  white-space: nowrap;
+}
+.flank-b-bar {
+  display: block;
+  height: 4px;
+  margin-top: 3px;
+  background: rgba(76, 201, 240, 0.16);
+}
+.flank-b-fill {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: rgba(76, 201, 240, 0.85);
+}
+
+/* --- flank の帯域別退避・間引き --- */
+/* シート展開時（スマホ縦）：flank は完全退避し、拡張リングは減光＋縮小追随 */
+@media (max-width: 767px) and (orientation: portrait), (max-width: 767px) and (min-height: 541px) {
+  .hud-shell[data-mobile-sheet-open="true"] .hud-flank--left {
+    transform: translateX(-14px);
+    opacity: 0;
+    visibility: hidden;
+  }
+  .hud-shell[data-mobile-sheet-open="true"] .hud-flank--right {
+    transform: translateX(14px);
+    opacity: 0;
+    visibility: hidden;
+  }
+  .hud-shell[data-mobile-sheet-open="true"] .hud-rings-ext {
+    width: calc(min(176px, 46vw) * 1.32);
+    height: calc(min(176px, 46vw) * 1.32);
+    top: calc(min(176px, 46vw) * -0.16);
+    opacity: 0.24;
+  }
+}
+/* タブレット縦：シート展開時のリング縮小（240px）に拡張レイヤーも追随 */
+@media (min-width: 768px) and (max-width: 1279px) and (orientation: portrait) and (min-height: 541px) {
+  .hud-shell[data-mobile-sheet-open="true"] .hud-rings-ext {
+    width: calc(240px * 1.32);
+    height: calc(240px * 1.32);
+    top: calc(240px * -0.16);
+  }
+  .hud-flank {
+    width: 76px;
+  }
+}
+/* タブレット横：flank を少し広げる */
+@media (min-width: 768px) and (max-width: 1279px) and (orientation: landscape) and (min-height: 541px) {
+  .hud-flank {
+    width: 76px;
+  }
+}
+/* 低丈 541-620px：間引き（右の副カード＝AI残量を落とす。左 FINALS は主カードとして残す） */
+@media (max-height: 620px) and (min-height: 541px) {
+  .flank-b-card--sub {
+    display: none;
+  }
+  .hud-flank--right {
+    bottom: 138px;
+  }
+}
+/* 極低丈（横向き帯域D・縦向き圧縮）：flank と最外周は完全オフ */
+@media (orientation: landscape) and (max-height: 540px) {
+  .hud-flank,
+  .ring-deg-labels {
+    display: none;
+  }
+}
+@media (orientation: portrait) and (max-height: 540px) {
+  .hud-flank,
+  .ring-deg-labels {
+    display: none;
+  }
+}
+/* PC：flank を広げ、右はオーブ（縦中央）を上下に回避 */
+@media (min-width: 1280px) and (min-height: 541px) {
+  .hud-flank {
+    width: 84px;
+    top: 12px;
+  }
+  .hud-flank--left {
+    bottom: 18px;
+  }
+  .hud-flank--right {
+    bottom: 18px;
+  }
+}
+@media (min-width: 1440px) and (min-height: 541px) {
+  .hud-flank {
+    width: 96px;
+  }
+}
+
 /* 帯域A（スマホ縦・狭幅下半分シート帯）でシートが開いているときの顔保護レイアウト */
 @media (max-width: 767px) and (orientation: portrait), (max-width: 767px) and (min-height: 541px) {
   .hud-shell[data-mobile-sheet-open="true"] .telemetry-collapsible {
