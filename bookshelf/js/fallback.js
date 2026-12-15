@@ -5,7 +5,7 @@
 //   tabcache  … タブ別キャッシュ（履歴・しおり。§4.2-5）
 //   meta      … 単調シーケンス採番・移行記録などの小さな状態
 // 純粋な判定（分類・圧縮・flush 計画・バッジ）は fallback-core.js 側に置く。
-import { progressSemantic, progressPayloadHash, deriveMigrationOpId, compactOps, axisStatus } from "./fallback-core.js?build=20261215111545351-22592d6f";
+import { progressSemantic, progressPayloadHash, deriveMigrationOpId, compactOps, axisStatus } from "./fallback-core.js?build=20261215032920793-a5c18d31";
 
 const DB_NAME = "bookshelf-fallback";
 const DB_VERSION = 1;
@@ -240,6 +240,28 @@ export async function updateProgressOp(opId, patch) {
 }
 export async function removeProgressOp(opId) { await delOne("ops", opId); clearTerminalOp(opId); }
 
+/* 付け替え（2026-12-15）: 本が再編で別 ID になった op を、現行本の ID・版へ付け替える。
+   op_id は新規に発行する: サーバーの受理記録は op_id 全体で引かれ、意味内容（本・版）が
+   変わると hash が食い違って OP_PAYLOAD_MISMATCH になるため、旧 op_id のままでは
+   付け替え先でも受理されない。seq・位置・created_at は引き継ぎ、順序と内容を保つ。
+   旧レコードの削除と新レコードの登録は同一トランザクションで行う（間に落ちても
+   op が消えないように）。戻り値: 新しい op レコード（対象が無ければ null） */
+export async function rebindProgressOp(opId, patch) {
+  const cur = await getOne("ops", opId);
+  if (!cur) return null;
+  const next = {
+    ...cur, ...patch,
+    op_id: "op-" + (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${cur.seq}`),
+    state: "queued", hold_reason: null, attempts: 0, last_error_kind: null,
+    rebound_from_file_id: cur.file_id,
+    updated_at: nowSec(),
+  };
+  next.payload_hash = progressPayloadHash(next);
+  await tx(["ops"], "readwrite", (m) => { m.ops.delete(cur.op_id); m.ops.put(next); });
+  clearTerminalOp(cur.op_id);
+  return next;
+}
+
 /* 未送信件数の内訳（§3.2 pending 軸） */
 export async function pendingCounts(readerId = null) {
   const ops = await listProgressOps(readerId);
@@ -265,6 +287,16 @@ export async function pendingHoldReasons(readerId = null) {
     reasons[r] = (reasons[r] || 0) + 1;
   }
   return reasons;
+}
+
+/* held（保留）op の明細: 設定タブで「何が残っているか」を本・ページまで出すための
+   読み取り（2026-12-15）。書き込みはしない。 */
+export async function pendingHeldOps(readerId = null) {
+  const ops = await listProgressOps(readerId);
+  return ops.filter((o) => o.state === "held").map((o) => ({
+    op_id: o.op_id, file_id: o.file_id, hold_reason: o.hold_reason || "held",
+    book_title: o.book_title || null, page: o.page, through_page: o.through_page ?? o.page,
+  }));
 }
 
 /* 旧形式（localStorage の読み手×本キー退避）からの移行（§5.1）:

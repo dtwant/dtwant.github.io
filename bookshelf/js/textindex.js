@@ -8,12 +8,12 @@
    通ったもの」だけを使う。ページ数だけの一致では使わない。
    検証不合格のキャッシュ・索引は破棄し、自動の取り直しは同一セッション
    （このページの生存期間）で1回まで。それでも合わなければ failed 表示に倒す。 */
-import { api, ApiError } from "./api.js?build=20261215111545351-22592d6f";
+import { api, ApiError } from "./api.js?build=20261215032920793-a5c18d31";
 import {
   TEXT_SPEC, validateFetchedIndex, validateIndexShape, sha256HexOfTexts,
   deriveTextVersion, buildNormPages,
-} from "./textsearch-core.js?build=20261215111545351-22592d6f";
-import { logSearchEvent } from "./searchlog.js?build=20261215111545351-22592d6f";
+} from "./textsearch-core.js?build=20261215032920793-a5c18d31";
+import { logSearchEvent } from "./searchlog.js?build=20261215032920793-a5c18d31";
 
 const DB_NAME = "bookshelf-texts";
 const DB_VERSION = 1;

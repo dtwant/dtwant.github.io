@@ -12,8 +12,8 @@
    - getSession() は this.readerId を必ず同期する（他タブ切替の追随）。
    状態系レスポンスはキャッシュしない（Cache-Control: private, no-store はサーバー側契約）。 */
 
-import { classifyFailure } from "./fallback-core.js?build=20261215111545351-22592d6f";
-import { TEXT_LIMITS } from "./textsearch-core.js?build=20261215111545351-22592d6f";
+import { classifyFailure } from "./fallback-core.js?build=20261215032920793-a5c18d31";
+import { TEXT_LIMITS } from "./textsearch-core.js?build=20261215032920793-a5c18d31";
 
 export class ApiError extends Error {
   constructor(status, code, server, data) {
@@ -362,6 +362,9 @@ class Api {
     return data;
   }
   getShelf() { return this.request("GET", "/api/shelf"); }
+  /* 全件書き出し（本カタログは missing の本も含む）。未送信 op の付け替え先を
+     探す時だけ使う（reader.js の flush。重いので常用しない） */
+  getExport() { return this.request("GET", "/api/export"); }
   sync(force = false) { return this.request("POST", "/api/sync", force ? { force: true } : {}); }
   getContinueReading() { return this.request("GET", "/api/continue-reading"); }
   /* ラウンド12 Phase 1: 開封計時の相関 ID（X-Open-Corr）を任意で付ける。

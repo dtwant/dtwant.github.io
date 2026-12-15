@@ -17,29 +17,29 @@
    - スクラブバー・ティックは開き方向（RTL）で反転する。
    - 競合ピル／リターンピルは紙面を押し下げないオーバーレイ配置。
    - 描画は前タスクをキャンセルしてから行う。HUD は中央タップで収納できる。 */
-import { api, ApiError, apiUrl, deviceId } from "./api.js?build=20261215111545351-22592d6f";
-import * as fb from "./fallback.js?build=20261215111545351-22592d6f";
-import { classifyFailure, planFlush, progressCovers, progressPayloadHash } from "./fallback-core.js?build=20261215111545351-22592d6f";
-import * as pages from "./pages.js?build=20261215111545351-22592d6f";
-import { openSheet, toast } from "./sheet.js?build=20261215111545351-22592d6f";
-import { deviceLabel, openConsultSheet } from "./consult.js?build=20261215111545351-22592d6f";
-import { detectFrac, cropToFrac } from "./trim.js?build=20261215111545351-22592d6f";
+import { api, ApiError, apiUrl, deviceId } from "./api.js?build=20261215032920793-a5c18d31";
+import * as fb from "./fallback.js?build=20261215032920793-a5c18d31";
+import { classifyFailure, planFlush, progressCovers, progressPayloadHash } from "./fallback-core.js?build=20261215032920793-a5c18d31";
+import * as pages from "./pages.js?build=20261215032920793-a5c18d31";
+import { openSheet, toast } from "./sheet.js?build=20261215032920793-a5c18d31";
+import { deviceLabel, openConsultSheet } from "./consult.js?build=20261215032920793-a5c18d31";
+import { detectFrac, cropToFrac } from "./trim.js?build=20261215032920793-a5c18d31";
 import {
   assembleImagePdf, canvasToBlobChecked, isAbortError, isToBlobNullError,
   isVersionChangedError, throwIfAborted,
-} from "./export-pdf.js?build=20261215111545351-22592d6f";
-import { recordOpenFailure, recordOpenTiming, recordScrollTiming, newCorrelationId } from "./openlog.js?build=20261215111545351-22592d6f";
-import { ensureTextIndex, textSearchStopped } from "./textindex.js?build=20261215111545351-22592d6f";
-import { normQuery, searchPages } from "./textsearch-core.js?build=20261215111545351-22592d6f";
-import { logSearchEvent } from "./searchlog.js?build=20261215111545351-22592d6f";
-import { startRangeDocument } from "./range-doc.js?build=20261215111545351-22592d6f";
-import { takeWarm, discardWarmEntry } from "./warm.js?build=20261215111545351-22592d6f";
+} from "./export-pdf.js?build=20261215032920793-a5c18d31";
+import { recordOpenFailure, recordOpenTiming, recordScrollTiming, newCorrelationId } from "./openlog.js?build=20261215032920793-a5c18d31";
+import { ensureTextIndex, textSearchStopped } from "./textindex.js?build=20261215032920793-a5c18d31";
+import { normQuery, searchPages } from "./textsearch-core.js?build=20261215032920793-a5c18d31";
+import { logSearchEvent } from "./searchlog.js?build=20261215032920793-a5c18d31";
+import { startRangeDocument } from "./range-doc.js?build=20261215032920793-a5c18d31";
+import { takeWarm, discardWarmEntry } from "./warm.js?build=20261215032920793-a5c18d31";
 import {
   ACTUAL_SCALE, MIN_PCT, MAX_PCT, pctOfScale, scaleOfPct, fitScale, maxScaleForPages,
   outputDensity, clampManualScale, clampPan, zoomStorageKey, parseZoomPref,
   serializeZoomPref, effectiveMode as effectiveZoomMode, zoomAfterStep, zoomCacheKey, fracSignature,
   FIT_LABELS, FIT_SHORT,
-} from "./zoom.js?build=20261215111545351-22592d6f";
+} from "./zoom.js?build=20261215032920793-a5c18d31";
 
 const PENDING_PREFIX = "bookshelf.pendingProgress."; // + readerId + "." + fileId
 const RESUME_CONFIRM_DAYS = 30;
@@ -56,8 +56,8 @@ async function destroyPdfDoc(task, pdf) {
 let pdfjsLibPromise = null;
 export function loadPdfjs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261215111545351-22592d6f").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261215111545351-22592d6f", import.meta.url).href;
+    pdfjsLibPromise = import("../vendor/pdfjs/pdf.min.mjs?build=20261215032920793-a5c18d31").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs?build=20261215032920793-a5c18d31", import.meta.url).href;
       return lib;
     });
   }
@@ -124,6 +124,9 @@ export function listPending() {
    サーバー進捗が op の位置をカバーしていれば解消済みとして消す（§8-19／2026-12-15 改修）。
    競合時も同じカバー判定で解消する。付け替え先の版が取れない・カバーも判定できない
    op は held のまま残し、設定タブの内訳に理由つきで残す（無言で捨てない）。
+   本自体が恒久的に存在しない（open が 404／410）op は一過性の失敗と区別し、
+   同一タイトルの現行本への付け替え・解消を試み、できなければ理由
+   「本が見つからない」の保留として設定タブから本人が破棄できるようにする（§8-21）。
    戻り値: { sent, remaining, skipped }（バッジの「n件送信済み」表示に使う） */
 export async function flushPendingProgress() {
   const result = { sent: 0, remaining: 0, skipped: 0 };
@@ -143,6 +146,78 @@ export async function flushPendingProgress() {
     for (const op of rawOps) {
       if (op.state === "sending") { await fb.updateProgressOp(op.op_id, { state: "unknown", last_error_kind: "interrupted" }).catch(() => {}); op.state = "unknown"; }
     }
+    // 恒久的に存在しない本（open が 404 NOT_FOUND／410 GONE）の切り分け（2026-12-15）。
+    // 一過性の通信失敗と違い、待っても本は戻らないため、「判定不能として触らない」
+    // のままだと op が永久に残りバッジが消えなかった（§8-21 で確定した設計の穴）。
+    const isMissingBookError = (e) => e instanceof ApiError
+      && ((e.status === 404 && (e.code === "NOT_FOUND" || !e.code)) || (e.status === 410 && (e.code === "GONE" || !e.code)));
+    const removeOpFully = async (op) => {
+      await fb.removeProgressOp(op.op_id).catch(() => {});
+      for (const mid of op.merged_ids || []) await fb.removeProgressOp(mid).catch(() => {});
+      clearPending(op.reader_id, op.file_id, op);
+    };
+    // 本カタログ（missing の本も含む）は export から取る。重いので flush 内で最初に
+    // 必要になった時だけ1回引き、結果（失敗含む）は flush の間だけ保持する。
+    let catalogCache;
+    const loadCatalog = async () => {
+      if (catalogCache !== undefined) return catalogCache;
+      try {
+        const ex = await api.getExport();
+        const books = ex && ex.shared && Array.isArray(ex.shared.books) ? ex.shared.books : null;
+        catalogCache = books ? new Map(books.map((b) => [b.file_id, b])) : null;
+      } catch (_) { catalogCache = null; }
+      return catalogCache;
+    };
+    /* 存在しない本の op の解決: 同一タイトルの現行本（live）が1冊だけあれば、その本の
+       サーバー進捗が op の位置をカバーしていれば解消済みとして消し、カバーして
+       いなければ、ガード（タイトル完全一致＝候補選定の条件そのもの／op の位置が
+       現行本の総ページ以内）を満たす場合に限り現行本の ID・現在版へ付け替えて
+       queued へ戻す（この後の送信で通常どおり送られる）。
+       候補が無い・複数ある・現行本が引けない・ガードを満たさない場合は
+       held（book_not_found）にし、理由と本のタイトルを設定タブの内訳へ残す
+       （無言の自動削除はしない。破棄は設定タブで本人が行う）。
+       戻り値: "resolved" | "rebound" | "held" */
+    const resolveMissingBookOp = async (op) => {
+      const catalog = await loadCatalog();
+      const oldRow = catalog ? catalog.get(op.file_id) : null;
+      const title = (oldRow && oldRow.title) || op.book_title || null;
+      let candidate = null;
+      if (catalog && title) {
+        const cands = [...catalog.values()].filter((b) => b.file_id !== op.file_id && !b.missing_at && b.title === title);
+        if (cands.length === 1) candidate = cands[0];
+      }
+      if (candidate) {
+        let cand = null;
+        try { cand = await api.getBook(candidate.file_id); } catch (_) { cand = null; }
+        if (cand && cand.content_version) {
+          if (progressCovers(cand.my_progress, op)) {
+            await removeOpFully(op);
+            op.state = "__resolved"; // held 回収側の後段から外す目印（送信側では未使用）
+            result.sent += 1;
+            return "resolved";
+          }
+          const total = cand.total_pages ?? cand.book?.total_pages ?? null;
+          const opMax = Math.max(op.page ?? 0, op.through_page ?? op.page ?? 0);
+          if (total != null && opMax >= 1 && opMax <= total) {
+            const oldFileId = op.file_id;
+            const rebound = await fb.rebindProgressOp(op.op_id, {
+              file_id: candidate.file_id, content_version: cand.content_version,
+              base_revision: cand.my_progress?.revision ?? 0,
+            }).catch(() => null);
+            if (rebound) {
+              clearPending(op.reader_id, oldFileId, op); // 旧 ID 側の退避も（位置が一致する場合だけ）片付ける
+              Object.assign(op, rebound);
+              return "rebound";
+            }
+          }
+        }
+      }
+      const patch = { state: "held", hold_reason: "book_not_found" };
+      if (title) patch.book_title = title;
+      await fb.updateProgressOp(op.op_id, patch).catch(() => {});
+      Object.assign(op, patch);
+      return "held";
+    };
     // held（版変化・内容不一致）の解消（2026-12-15 改修）: 従来 held は送信対象に
     // 二度と戻らず、版が進んだ本の古い進捗が1件残るだけで「未送信あり」が永久に
     // 消えなかった。本ごとに現在版とサーバー進捗を引き、判定できるものだけ処理する:
@@ -151,26 +226,36 @@ export async function flushPendingProgress() {
     //    （ページ位置などの進捗内容は保持する。この後の planFlush で通常どおり送られる）
     //  - payload_mismatch でカバーされていない → op_id が別の内容で受理済みの異常系。
     //    付け替え再送は二重適用と切り分けられないため触らず、held のまま内訳表示に残す
-    // open が引けない（通信失敗・本が無い等）場合も判定不能として触らない。
-    const heldOps = rawOps.filter((o) => o.state === "held" && (o.hold_reason === "version_changed" || o.hold_reason === "payload_mismatch"));
+    // open が一過性に引けない（通信失敗等）場合は判定不能として触らない。
+    // 404／410（本が恒久的に存在しない）は一過性と区別し、resolveMissingBookOp で
+    // 現行本への付け替え等を試みる（解消できなければ book_not_found として残す）。
+    // book_not_found の op も open だけは毎回試す: 本が同じ ID で戻ってきた場合は
+    // 通常の回収（カバー判定・現在版への付け替え）で自己回復できるようにするため。
+    const heldOps = rawOps.filter((o) => o.state === "held" && (o.hold_reason === "version_changed" || o.hold_reason === "payload_mismatch" || o.hold_reason === "book_not_found"));
     if (heldOps.length) {
       const openByFile = new Map();
       for (const op of heldOps) {
         if (!openByFile.has(op.file_id)) {
-          try { openByFile.set(op.file_id, await api.openBook(op.file_id)); }
-          catch (_) { openByFile.set(op.file_id, null); }
+          try { openByFile.set(op.file_id, { open: await api.openBook(op.file_id) }); }
+          catch (e) { openByFile.set(op.file_id, { missing: isMissingBookError(e) }); }
         }
-        const open = openByFile.get(op.file_id);
+        const entry = openByFile.get(op.file_id);
+        if (entry.missing) {
+          // 既に book_not_found でタイトルも判明している op は、カタログを引き直さず
+          // 保留のままにする（出口は設定タブからの本人破棄）。タイトル未判明の
+          // ものだけ解決を再試行する（前回カタログ取得に失敗していた場合の回復）
+          if (op.hold_reason !== "book_not_found" || !op.book_title) await resolveMissingBookOp(op);
+          continue;
+        }
+        const open = entry.open;
         if (!open) continue;
         if (progressCovers(open.my_progress, op)) {
-          await fb.removeProgressOp(op.op_id).catch(() => {});
-          for (const mid of op.merged_ids || []) await fb.removeProgressOp(mid).catch(() => {});
-          clearPending(op.reader_id, op.file_id, op);
+          await removeOpFully(op);
           op.state = "__resolved"; // 後段（順序判定・planFlush）の対象から外す目印
           result.sent += 1;
           continue;
         }
-        if (op.hold_reason === "version_changed") {
+        if (op.hold_reason === "version_changed" || op.hold_reason === "book_not_found") {
           const patch = {
             state: "queued", hold_reason: null,
             content_version: open.content_version,
@@ -197,7 +282,12 @@ export async function flushPendingProgress() {
     }
     const { sendable, skipped } = planFlush(ops, Math.floor(Date.now() / 1000));
     result.skipped += skipped.length;
-    for (const op of sendable) {
+    /* 1件の送信試行。戻り値: "sent" | "resolved" | "kept" | "missing" | "auth"。
+       "missing" は open／PUT が 404 NOT_FOUND／410 GONE を返した（本が恒久的に
+       存在しない）場合で、この時点では op の状態をまだ動かしていない
+       （呼び出し側の resolveMissingBookOp で付け替え・解消・保留を決める）。
+       それ以外の失敗は従来どおり、ここで種別を記録して op を残す。 */
+    const attemptSendOp = async (op) => {
       try {
         const open = await api.openBook(op.file_id);
         if (open.content_version !== op.content_version) {
@@ -207,11 +297,9 @@ export async function flushPendingProgress() {
           // OP_PAYLOAD_MISMATCH になった場合は従来どおり held（payload_mismatch）に倒れ、
           // 次回 flush の回収でカバー判定だけ再試行される（無言で捨てない）。
           if (progressCovers(open.my_progress, op)) {
-            await fb.removeProgressOp(op.op_id);
-            for (const mid of op.merged_ids || []) await fb.removeProgressOp(mid).catch(() => {});
-            clearPending(op.reader_id, op.file_id, op);
+            await removeOpFully(op);
             result.sent += 1;
-            continue;
+            return "resolved";
           }
           const patch = {
             content_version: open.content_version,
@@ -233,20 +321,21 @@ export async function flushPendingProgress() {
         for (const mid of op.merged_ids || []) await fb.removeProgressOp(mid).catch(() => {});
         clearPending(op.reader_id, op.file_id, op);
         result.sent += 1;
+        return "sent";
       } catch (err) {
+        // 本が恒久的に存在しない場合は、書き込み失敗として観測せず呼び出し側へ返す
+        if (isMissingBookError(err)) return "missing";
         if (err instanceof ApiError && err.code === "OP_PAYLOAD_MISMATCH") {
           // 同じ op_id で内容が違う＝再送しても永遠に受理されない。queued に戻すと
           // 起動のたびに再送を繰り返すため、終端の保留にする（レビュー r1 指摘）
           await fb.updateProgressOp(op.op_id, { state: "held", hold_reason: "payload_mismatch" }).catch(() => {});
           result.skipped += 1;
-          continue;
+          return "kept";
         }
         if (err instanceof ApiError && err.code === "REVISION_CONFLICT" && err.server && progressCovers(err.server, op)) {
-          await fb.removeProgressOp(op.op_id).catch(() => {});
-          for (const mid of op.merged_ids || []) await fb.removeProgressOp(mid).catch(() => {});
-          clearPending(op.reader_id, op.file_id, op); // サーバーが同位置か先まで保存済みなら解消済み（従来は完全一致のみだった）
+          await removeOpFully(op); // サーバーが同位置か先まで保存済みなら解消済み（従来は完全一致のみだった）
           result.sent += 1;
-          continue;
+          return "resolved";
         }
         const kind = classifyFailure(err);
         flushFailKind = kind;
@@ -254,8 +343,28 @@ export async function flushPendingProgress() {
         // 構造化 401 は認証失効として送信を止める（§3.3）。それ以外は種別を記録して次へ
         const nextState = (kind === "offline" || kind === "timeout") ? "unknown" : "queued";
         await fb.updateProgressOp(op.op_id, { state: nextState, last_error_kind: kind }).catch(() => {});
-        if (kind === "auth") break;
+        return kind === "auth" ? "auth" : "kept";
       }
+    };
+    for (const op of sendable) {
+      let outcome = await attemptSendOp(op);
+      if (outcome === "missing") {
+        const r = await resolveMissingBookOp(op);
+        if (r === "rebound") {
+          // 付け替え先の現行本へ、この flush の中で再送する
+          outcome = await attemptSendOp(op);
+          if (outcome === "missing") {
+            // 付け替え先でも本が引けない異常系: 保留にして理由を残す
+            const patch = { state: "held", hold_reason: "book_not_found" };
+            await fb.updateProgressOp(op.op_id, patch).catch(() => {});
+            Object.assign(op, patch);
+            result.skipped += 1;
+          }
+        } else if (r === "held") {
+          result.skipped += 1;
+        }
+      }
+      if (outcome === "auth") break;
     }
   });
   if (lock.skipped) result.skipped += 1; // 他タブが送信中。そのタブの結果に委ねる
@@ -271,11 +380,25 @@ export async function flushPendingProgress() {
   return result;
 }
 
+/* 保留 op の本人破棄（2026-12-15）: 設定タブの「見つからない本」導線からのみ呼ばれる。
+   対象 op と、圧縮で取り込まれた実レコードを一緒に消し、同じ位置の端末退避も
+   （位置が一致する場合だけ）消す。サーバー保存済みの進捗には触れないため、
+   破棄で失われるのは端末に残っていた未送信の位置だけ。 */
+export async function discardProgressOp(opId) {
+  const ops = await fb.listProgressOps(null).catch(() => []);
+  const op = ops.find((o) => o.op_id === opId);
+  if (!op) return false;
+  await fb.removeProgressOp(op.op_id).catch(() => {});
+  for (const mid of op.merged_ids || []) await fb.removeProgressOp(mid).catch(() => {});
+  clearPending(op.reader_id, op.file_id, op);
+  return true;
+}
+
 /* 端末保存（オフライン）から open ペイロード相当を組み立てる（ラウンド6、design-v3 §37）。
    スナップショットは保存時点のもので、設定・進捗・しおりはそこから復元する。
    同じ版のローカル退避（サーバー未送信の位置）があれば、そちらを優先して失わない。 */
 async function buildOfflineOpen(meta) {
-  const offline = await import("./offline.js?build=20261215111545351-22592d6f");
+  const offline = await import("./offline.js?build=20261215032920793-a5c18d31");
   const blob = await offline.getBlob(meta.file_id);
   if (!blob) return null;
   const man = meta.snapshot || {};
@@ -978,7 +1101,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       } catch (openErr) {
         // 認可・版などの確定エラーは保存で誤魔化さない。通信不達（NETWORK）は端末保存へ落とす
         if (openErr instanceof ApiError && openErr.code !== "NETWORK") throw openErr;
-        const saved = await import("./offline.js?build=20261215111545351-22592d6f").then((m) => m.getSaved(fileId)).catch(() => null);
+        const saved = await import("./offline.js?build=20261215032920793-a5c18d31").then((m) => m.getSaved(fileId)).catch(() => null);
         const built = saved ? await buildOfflineOpen(saved).catch(() => null) : null;
         if (!built) throw openErr;
         open = built.open; offlineBlob = built.blob; if (built.readerId) R.readerId = built.readerId;
@@ -994,7 +1117,7 @@ export async function openReader(fileId, hooks, opts = {}) {
       R.load.el.setAttribute("aria-label", pages.displayTitle(open.book) + " を読み込み中");
       const clothT = R.load.el.querySelector(".rl-cloth-title");
       if (clothT) clothT.textContent = pages.displayTitle(open.book);
-      import("./covers.js?build=20261215111545351-22592d6f").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
+      import("./covers.js?build=20261215032920793-a5c18d31").then((m) => m.peekCover({ file_id: fileId, content_version: open.content_version, cover_page: open.book.cover_page })).then((hit) => {
         if (!hit) return;
         const L = R.load;
         if (!L || L.gen !== loadGen) return; // 閉じた／開き直した後の遅延到着は捨てる
@@ -4807,7 +4930,7 @@ async function renderReaderOfflineSection(R, container) {
   container.innerHTML = `<div class="seg-group-label">オフライン保存</div><p class="seg-note">状態を確認しています…</p>`;
   let offline, core;
   try {
-    [offline, core] = await Promise.all([import("./offline.js?build=20261215111545351-22592d6f"), import("./offline-core.js?build=20261215111545351-22592d6f")]);
+    [offline, core] = await Promise.all([import("./offline.js?build=20261215032920793-a5c18d31"), import("./offline-core.js?build=20261215032920793-a5c18d31")]);
   } catch { container.innerHTML = ""; return; }
   installOfflineHooks(offline);
   let starting = false; // 保存ボタン押下からジョブ記録が立つまでの間つなぎ
