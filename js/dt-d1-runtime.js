@@ -17,7 +17,8 @@
   const PATHS = [
     [/\/0723\/manga(?:\/|$)/, 'manga'], [/\/0723\/novel(?:\/|$)/, 'novel'],
     [/\/0723\/movie(?:\/|$)/, 'movie'], [/\/0723\/feeding(?:\/|$)/, 'feeding'],
-    [/\/project-x\/timetable(?:\/|$)/, 'timetable'], [/\/0723\/diary(?:\/|$)/, 'diary'],
+    [/\/project-x\/timetable(?:\/|$)/, 'timetable'], [/\/0723\/umi-hud(?:\/|$)/, 'umi_hud'],
+    [/\/0723\/diary(?:\/|$)/, 'diary'],
     [/\/0723\/action_log(?:\/|$)/, 'task_calendar'], [/\/0723\/calendar(?:\/|$)/, 'calendar'],
     [/\/0723\/report-card(?:\/|$)/, 'report_card'], [/\/0723\/score-book(?:\/|$)/, 'score_book'],
     [/\/lab\/deadline(?:_test)?(?:\/|$)/, 'deadline'],
@@ -34,7 +35,7 @@
     'task_calendar', 'calendar', 'report_card', 'score_book', 'deadline', 'tasklist',
     'payment', 'vocal_range', 'library', 'attendance', 'weight_log',
     'shift_clock', 'taskmanage', 'math_memo', 'ritual_grid', 'oshi',
-    'habit_heatmap', 'biome_archive', 'dqm4_synth'
+    'habit_heatmap', 'biome_archive', 'dqm4_synth', 'umi_hud'
   ];
   const STATE_PREFIX = 'dt_d1_sync_state_';
   const CONFLICT_PREFIX = 'dt_d1_sync_conflict_';

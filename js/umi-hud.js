@@ -1,0 +1,3019 @@
+(() => {
+  "use strict";
+
+  /* ============================================================
+     1. 定数・スキーマ・時間割定義（2年後期固定）
+     ============================================================ */
+  const MAIN_KEY = "dt_umi_hud_main";
+  const HOUSEHOLD_KEY = "dt_umi_hud_household";
+  const TIMETABLE_KEY = "dt_subject_progress_data";
+  const CHRONO_KEY = "dt_chrono_grid_v1";
+  const DEADLINE_KEY = "dt_deadline_v5";
+
+  const WEEKDAYS_JP = ["日", "月", "火", "水", "木", "金", "土"];
+  const WEEKDAYS_EN = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+  const WEEK_ORDER = ["月", "火", "水", "木", "金", "土", "日"];
+
+  const PERIOD_DEFS = Object.freeze([
+    { num: 1, label: "1限", start: "08:50", end: "10:20", startMin: 530, endMin: 620 },
+    { num: 2, label: "2限", start: "10:30", end: "12:00", startMin: 630, endMin: 720 },
+    { num: 3, label: "3限", start: "13:00", end: "14:30", startMin: 780, endMin: 870 },
+    { num: 4, label: "4限", start: "14:40", end: "16:10", startMin: 880, endMin: 970 }
+  ]);
+
+  const DEADLINE_PERIOD_TIMES = Object.freeze({
+    "1": "08:50",
+    "2": "10:30",
+    "3": "13:00",
+    "4": "14:40",
+    "5": "16:20",
+    end: "23:59"
+  });
+
+  // 2年後期 固定時間割（H.R は出席記録対象外）
+  const TIMETABLE_GRID = Object.freeze({
+    "月": ["物理2B", "微分積分2", "英語2B", "保健体育"],
+    "火": ["英語2B", "論理回路2", "古典探求", null],
+    "水": ["線形代数2", "英語論理", "電子計算機1", "H.R"],
+    "木": ["自然科学", "情報処理2", "化学4", null],
+    "金": ["微分積分2", "倫理2", "工学実習2", "工学実習2"],
+    "土": [],
+    "日": []
+  });
+
+  // 通年科目の前期確定ベースライン（loss 換算）
+  const YEAR_BASELINES = Object.freeze({
+    "自然科学": 10,
+    "保健体育": 10,
+    "情報処理2": 6
+  });
+
+  const EXCLUDED_SUBJECTS = new Set(["H.R", "H.R."]);
+
+  const DEFAULT_GATEWAY = Object.freeze({
+    moodle: "https://moodle.kagoshima-ct.ac.jp/moodle/",
+    dtwant: "https://dtwant.github.io/",
+    bookshelf: "https://dtwant.github.io/bookshelf/",
+    teams: "https://teams.microsoft.com",
+    gmail: "https://mail.google.com",
+    drive: "https://drive.google.com",
+    moneyforward: "https://moneyforward.com/login"
+  });
+
+  const GATEWAY_TILES = Object.freeze([
+    { key: "moodle", name: "Moodle", sub: "課題・資料確認", tag: "Web" },
+    { key: "dtwant", name: "dtwant", sub: "ポータル・各ツール", tag: "Web" },
+    { key: "bookshelf", name: "本棚", sub: "蔵書・閲覧", tag: "Web" },
+    { key: "teams", name: "Teams", sub: "連絡・通知", tag: "App" },
+    { key: "gmail", name: "Gmail", sub: "メール確認", tag: "App" },
+    { key: "drive", name: "Drive", sub: "ファイル管理", tag: "App" }
+  ]);
+
+  const APP_SCHEMES = Object.freeze({
+    teams: "msteams://",
+    gmail: "googlegmail://",
+    drive: "googledrive://"
+  });
+
+  const WEATHER_LOCATIONS = Object.freeze({
+    kagoshima: { key: "kagoshima", name: "鹿児島市", short: "鹿児島", lat: 31.5602, lon: 130.5581 },
+    hayato: { key: "hayato", name: "霧島市 隼人", short: "隼人", lat: 31.9960, lon: 130.7383 }
+  });
+
+  const KIND_LABELS = Object.freeze({
+    class: "授業",
+    shift: "バイト",
+    deadline: "締切",
+    other: "予定"
+  });
+
+  const ATTEND_LABELS = Object.freeze({
+    present: "出席",
+    late: "遅刻",
+    absent: "欠席",
+    partial: "一部"
+  });
+
+  const ATTEND_TO_PANEL = Object.freeze({
+    present: "active",
+    late: "delayed",
+    absent: "offline"
+  });
+
+  const PARTIAL_CYCLE = ["present", "late", "absent"];
+
+  /* ============================================================
+     2. 状態モデル
+     ============================================================ */
+  const state = {
+    activeTab: "home",
+    activeOverlay: null,
+    sheetExpanded: false,
+    speechIndex: 0,
+    speechQueue: [],
+    schoolView: "today",
+    selectedWeekday: "月",
+    finView: "month",
+    finQuery: "",
+    finCategory: "すべて",
+    maskAssets: false,
+    recView: "attend",
+    attendStatus: "present",
+    partialPeriods: { "1": "present", "2": "present", "3": "present", "4": "present" },
+    shiftAction: "出勤",
+    reqView: "active",
+    lastTriggerEl: null,
+    lastScheduleMinuteKey: "",
+    lastSpeechHourKey: "",
+    weather: {
+      kagoshima: { status: "loading", data: null },
+      hayato: { status: "loading", data: null },
+      fetchedAt: null
+    }
+  };
+
+  /* ============================================================
+     3. DOMヘルパー・フォーマット
+     ============================================================ */
+  function el(tag, opts = {}, children = []) {
+    const node = document.createElement(tag);
+    if (opts.className) node.className = opts.className;
+    if (opts.id) node.id = opts.id;
+    if (opts.type) node.type = opts.type;
+    if (opts.title) node.title = opts.title;
+    if (opts.text !== undefined) node.textContent = String(opts.text);
+    if (opts.style) {
+      if (typeof opts.style === "string") {
+        node.setAttribute("style", opts.style);
+      } else {
+        Object.assign(node.style, opts.style);
+      }
+    }
+    if (opts.dataset) {
+      Object.entries(opts.dataset).forEach(([k, v]) => {
+        if (v !== undefined && v !== null) node.dataset[k] = String(v);
+      });
+    }
+    if (opts.attrs) {
+      Object.entries(opts.attrs).forEach(([k, v]) => {
+        if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+      });
+    }
+    const list = Array.isArray(children) ? children : [children];
+    list.forEach((child) => {
+      if (child === null || child === undefined || child === false) return;
+      if (typeof child === "string" || typeof child === "number") {
+        node.appendChild(document.createTextNode(String(child)));
+      } else {
+        node.appendChild(child);
+      }
+    });
+    return node;
+  }
+
+  const hudShell = document.getElementById("hudShell");
+  const sheetHost = document.getElementById("sheetHost");
+  const hudToast = document.getElementById("hudToast");
+  const srAnnouncer = document.getElementById("srAnnouncer");
+
+  const panels = {
+    "home-digest": document.getElementById("panel-home-digest"),
+    diary: document.getElementById("panel-diary"),
+    posts: document.getElementById("panel-posts"),
+    school: document.getElementById("panel-school"),
+    finance: document.getElementById("panel-finance"),
+    weather: document.getElementById("panel-weather"),
+    record: document.getElementById("panel-record"),
+    gateway: document.getElementById("panel-gateway"),
+    requests: document.getElementById("panel-requests")
+  };
+
+  const navButtons = Array.from(document.querySelectorAll("[data-nav-tab]"));
+  const WIDE_PANE_MQ = window.matchMedia(
+    "(min-width: 1280px) and (min-height: 541px), (min-width: 768px) and (max-width: 1279px) and (orientation: landscape) and (min-height: 541px)"
+  );
+
+  let toastTimer = null;
+  function showToast(msg) {
+    if (!hudToast) return;
+    hudToast.textContent = msg;
+    hudToast.hidden = false;
+    if (srAnnouncer) {
+      srAnnouncer.textContent = "";
+      requestAnimationFrame(() => {
+        srAnnouncer.textContent = msg;
+      });
+    }
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      hudToast.hidden = true;
+    }, 2800);
+  }
+
+  function formatYen(num, forceSign = false) {
+    const n = Number(num);
+    if (!Number.isFinite(n)) return "--";
+    const abs = Math.abs(Math.round(n)).toLocaleString("ja-JP");
+    if (n < 0) return `-¥${abs}`;
+    if (forceSign && n > 0) return `+¥${abs}`;
+    return `¥${abs}`;
+  }
+
+  function genId(prefix) {
+    return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function parseHM(hm) {
+    if (typeof hm !== "string") return null;
+    const m = hm.trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return null;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+    return h * 60 + min;
+  }
+
+  /* ============================================================
+     4. JST日時ユーティリティ
+     ============================================================ */
+  const JST_PARTS_FMT = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Tokyo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23"
+  });
+  const EN_SHORT_WD_INDEX = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+  function getJstNow(date = new Date()) {
+    const parts = Object.fromEntries(
+      JST_PARTS_FMT.formatToParts(date).map((p) => [p.type, p.value])
+    );
+    const year = Number(parts.year);
+    const month = Number(parts.month);
+    const day = Number(parts.day);
+    const hhNum = Number(parts.hour) % 24;
+    const mmNum = Number(parts.minute);
+    const ssNum = Number(parts.second);
+    const wdIdx = EN_SHORT_WD_INDEX[parts.weekday] ?? 0;
+    const hh = String(hhNum).padStart(2, "0");
+    const mm = String(mmNum).padStart(2, "0");
+    const ss = String(ssNum).padStart(2, "0");
+    const dateStr = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    return {
+      year,
+      month,
+      day,
+      dateStr,
+      wdIdx,
+      wdJp: WEEKDAYS_JP[wdIdx],
+      hhNum,
+      mmNum,
+      ssNum,
+      hh,
+      mm,
+      ss,
+      hmText: `${hh}:${mm}`,
+      secText: `:${ss}`,
+      totalMin: hhNum * 60 + mmNum,
+      minuteKey: `${dateStr}-${hh}:${mm}`,
+      hourKey: `${dateStr}-${hh}`
+    };
+  }
+
+  function addDaysToDateStr(dateStr, deltaDays) {
+    const base = new Date(`${dateStr}T12:00:00+09:00`);
+    if (Number.isNaN(base.getTime())) return dateStr;
+    base.setUTCDate(base.getUTCDate() + deltaDays);
+    return getJstNow(base).dateStr;
+  }
+
+  function getWeekDateMap(jst) {
+    // 月曜を週頭(0)〜日曜(6)として今週の日付マップを作成
+    const offsetFromMon = (jst.wdIdx + 6) % 7;
+    const mondayStr = addDaysToDateStr(jst.dateStr, -offsetFromMon);
+    const map = {};
+    WEEK_ORDER.forEach((wd, i) => {
+      map[wd] = addDaysToDateStr(mondayStr, i);
+    });
+    return map;
+  }
+
+  function parseJstEpoch(dateStr, timeStr = "23:59") {
+    if (!dateStr || typeof dateStr !== "string") return Number.POSITIVE_INFINITY;
+    const t = /^\d{1,2}:\d{2}$/.test(String(timeStr || ""))
+      ? String(timeStr).padStart(5, "0")
+      : "23:59";
+    const ms = Date.parse(`${dateStr}T${t}:00+09:00`);
+    return Number.isFinite(ms) ? ms : Number.POSITIVE_INFINITY;
+  }
+
+  function formatEpochJst(ms, todayDateStr) {
+    if (!ms) return "";
+    const d = typeof ms === "number" ? new Date(ms) : new Date(ms);
+    if (Number.isNaN(d.getTime())) return "";
+    const j = getJstNow(d);
+    if (todayDateStr && j.dateStr === todayDateStr) return j.hmText;
+    return `${j.month}/${j.day} ${j.hmText}`;
+  }
+
+  function formatDateJp(dateStr) {
+    if (!dateStr || typeof dateStr !== "string") return "";
+    const d = new Date(`${dateStr}T12:00:00+09:00`);
+    if (Number.isNaN(d.getTime())) return dateStr;
+    const j = getJstNow(d);
+    return `${j.year}/${String(j.month).padStart(2, "0")}/${String(j.day).padStart(2, "0")} (${j.wdJp})`;
+  }
+
+  function formatRemainMinutes(diffMin) {
+    if (diffMin <= 0) return "まもなく";
+    const h = Math.floor(diffMin / 60);
+    const m = diffMin % 60;
+    if (h > 0 && m > 0) return `あと${h}h${m}m`;
+    if (h > 0) return `あと${h}h`;
+    return `あと${m}m`;
+  }
+
+  /* ============================================================
+     5. D1 / localStorage データ層
+     ============================================================ */
+  function readJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw === null || raw === undefined || raw === "") return fallback;
+      const parsed = JSON.parse(raw);
+      return parsed !== null && parsed !== undefined ? parsed : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function createDefaultMainData() {
+    return {
+      version: 1,
+      diary: [],
+      posts: [],
+      requests: [],
+      work: {},
+      attendance: {},
+      schedule: [],
+      settings: {
+        speechFrequency: "normal",
+        weatherLocation: "kagoshima",
+        autoPost: true,
+        gateway: { ...DEFAULT_GATEWAY }
+      }
+    };
+  }
+
+  function normalizeMainData(raw) {
+    const def = createDefaultMainData();
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return def;
+    const rawSettings = raw.settings && typeof raw.settings === "object" ? raw.settings : {};
+    const rawGw = rawSettings.gateway && typeof rawSettings.gateway === "object" ? rawSettings.gateway : {};
+    return {
+      version: 1,
+      diary: Array.isArray(raw.diary) ? raw.diary : [],
+      posts: Array.isArray(raw.posts) ? raw.posts : [],
+      requests: Array.isArray(raw.requests) ? raw.requests : [],
+      work: raw.work && typeof raw.work === "object" && !Array.isArray(raw.work) ? raw.work : {},
+      attendance: raw.attendance && typeof raw.attendance === "object" && !Array.isArray(raw.attendance) ? raw.attendance : {},
+      schedule: Array.isArray(raw.schedule) ? raw.schedule : [],
+      settings: {
+        speechFrequency: rawSettings.speechFrequency === "quiet" ? "quiet" : "normal",
+        weatherLocation: rawSettings.weatherLocation === "hayato" ? "hayato" : "kagoshima",
+        autoPost: typeof rawSettings.autoPost === "boolean" ? rawSettings.autoPost : true,
+        gateway: {
+          moodle: typeof rawGw.moodle === "string" && rawGw.moodle.trim() ? rawGw.moodle.trim() : DEFAULT_GATEWAY.moodle,
+          dtwant: typeof rawGw.dtwant === "string" && rawGw.dtwant.trim() ? rawGw.dtwant.trim() : DEFAULT_GATEWAY.dtwant,
+          bookshelf: typeof rawGw.bookshelf === "string" && rawGw.bookshelf.trim() ? rawGw.bookshelf.trim() : DEFAULT_GATEWAY.bookshelf,
+          teams: typeof rawGw.teams === "string" && rawGw.teams.trim() ? rawGw.teams.trim() : DEFAULT_GATEWAY.teams,
+          gmail: typeof rawGw.gmail === "string" && rawGw.gmail.trim() ? rawGw.gmail.trim() : DEFAULT_GATEWAY.gmail,
+          drive: typeof rawGw.drive === "string" && rawGw.drive.trim() ? rawGw.drive.trim() : DEFAULT_GATEWAY.drive,
+          moneyforward: typeof rawGw.moneyforward === "string" && rawGw.moneyforward.trim() ? rawGw.moneyforward.trim() : DEFAULT_GATEWAY.moneyforward
+        }
+      }
+    };
+  }
+
+  let mainData = normalizeMainData(readJson(MAIN_KEY, null));
+
+  function reloadMainData() {
+    mainData = normalizeMainData(readJson(MAIN_KEY, null));
+  }
+
+  function saveMainData() {
+    try {
+      localStorage.setItem(MAIN_KEY, JSON.stringify(mainData));
+      window.dispatchEvent(new CustomEvent("dt-d1-local-change", { detail: { appKey: "umi_hud" } }));
+      return true;
+    } catch (_) {
+      showToast("ローカル保存に失敗しました");
+      return false;
+    }
+  }
+
+  function loadHouseholdData() {
+    const raw = readJson(HOUSEHOLD_KEY, null);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const hasKnownField =
+      raw.updatedAt !== undefined ||
+      raw.month !== undefined ||
+      raw.totalOut !== undefined ||
+      raw.totalAssets !== undefined ||
+      Array.isArray(raw.categories) ||
+      Array.isArray(raw.accounts) ||
+      Array.isArray(raw.transactions);
+    return hasKnownField ? raw : null;
+  }
+
+  function loadTimetableProgress() {
+    const raw = readJson(TIMETABLE_KEY, {});
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  }
+
+  function loadChronoData() {
+    const raw = readJson(CHRONO_KEY, {});
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  }
+
+  function loadDeadlinesRaw() {
+    const raw = readJson(DEADLINE_KEY, []);
+    return Array.isArray(raw) ? raw : [];
+  }
+
+  function syncExternalApp(appKey) {
+    try {
+      const fn = window.DTD1Runtime?.syncAppNow;
+      if (typeof fn === "function") {
+        Promise.resolve(fn(appKey)).catch(() => {});
+      }
+    } catch (_) {
+      // 未接続時は無視
+    }
+  }
+
+  /* ============================================================
+     6. 欠課リスク計算・出席ミラーリング
+     ============================================================ */
+  function getTimetableSubjectsMeta() {
+    const counts = new Map();
+    WEEK_ORDER.forEach((wd) => {
+      (TIMETABLE_GRID[wd] || []).forEach((subj) => {
+        if (!subj || EXCLUDED_SUBJECTS.has(subj)) return;
+        counts.set(subj, (counts.get(subj) || 0) + 1);
+      });
+    });
+    return counts;
+  }
+
+  function computeAbsenceRisks() {
+    const progressData = loadTimetableProgress();
+    const subjectWeeklyCounts = getTimetableSubjectsMeta();
+    const list = [];
+
+    subjectWeeklyCounts.forEach((weeklyCount, subject) => {
+      const subjData = progressData[subject] && typeof progressData[subject] === "object"
+        ? progressData[subject]
+        : {};
+      let panelLoss = 0;
+      Object.values(subjData).forEach((entry) => {
+        if (!entry || typeof entry !== "object") return;
+        if (entry.status === "delayed") panelLoss += 1;
+        else if (entry.status === "offline") panelLoss += 2;
+      });
+      const isFullYear = Object.prototype.hasOwnProperty.call(YEAR_BASELINES, subject);
+      const baseline = isFullYear ? YEAR_BASELINES[subject] : 0;
+      const totalLoss = baseline + panelLoss;
+      const limit = (isFullYear || weeklyCount >= 2) ? 20 : 10;
+      const remain = Math.max(0, Math.floor((limit - totalLoss) / 2));
+      const note = remain === 0 ? "上限到達" : remain === 1 ? "あと1回" : remain === 2 ? "注意圏" : "余裕あり";
+      list.push({
+        subject,
+        totalLoss,
+        limit,
+        remain,
+        note
+      });
+    });
+
+    list.sort((a, b) => {
+      if (a.remain !== b.remain) return a.remain - b.remain;
+      const ratioDiff = (b.totalLoss / b.limit) - (a.totalLoss / a.limit);
+      if (ratioDiff !== 0) return ratioDiff;
+      return a.subject.localeCompare(b.subject, "ja");
+    });
+    return list;
+  }
+
+  function formatLossHalf(loss) {
+    return loss % 2 === 0 ? String(loss / 2) : (loss / 2).toFixed(1);
+  }
+
+  function getDayClassSlots(wdJp) {
+    const row = TIMETABLE_GRID[wdJp] || [];
+    const slots = [];
+    PERIOD_DEFS.forEach((def, idx) => {
+      const subject = row[idx];
+      if (!subject) return;
+      slots.push({
+        period: def.num,
+        periodLabel: def.label,
+        time: `${def.start}-${def.end}`,
+        start: def.start,
+        startMin: def.startMin,
+        endMin: def.endMin,
+        subject,
+        isHR: EXCLUDED_SUBJECTS.has(subject)
+      });
+    });
+    return slots;
+  }
+
+  function mirrorAttendanceToPanelAndChrono(dateStr, wdJp, type, periodsMap) {
+    const daySlots = getDayClassSlots(wdJp).filter((s) => !s.isHR);
+    const nowTs = Date.now();
+
+    // 1. 時間割パネル（dt_subject_progress_data）へミラー
+    if (daySlots.length > 0) {
+      const panelData = loadTimetableProgress();
+      const bySubject = new Map();
+      daySlots.forEach((slot) => {
+        if (!bySubject.has(slot.subject)) bySubject.set(slot.subject, []);
+        bySubject.get(slot.subject).push(slot);
+      });
+
+      bySubject.forEach((occurrences, subject) => {
+        if (!panelData[subject] || typeof panelData[subject] !== "object") {
+          panelData[subject] = {};
+        }
+        const subjMap = panelData[subject];
+        const numericKeys = Object.keys(subjMap)
+          .map((k) => Number(k))
+          .filter((n) => Number.isInteger(n) && n >= 1)
+          .sort((a, b) => a - b);
+        let maxIdx = numericKeys.length > 0 ? numericKeys[numericKeys.length - 1] : 0;
+
+        const matchingDateKeys = numericKeys.filter((k) => subjMap[String(k)]?.date === dateStr);
+        const claimed = new Set();
+
+        occurrences.forEach((occ, i) => {
+          const attType = type === "partial" ? (periodsMap[String(occ.period)] || "present") : type;
+          const panelStatus = ATTEND_TO_PANEL[attType] || "active";
+
+          let targetIdx = null;
+          if (i < matchingDateKeys.length) {
+            targetIdx = matchingDateKeys[i];
+          } else {
+            for (let k = 1; k <= maxIdx; k++) {
+              if (claimed.has(k)) continue;
+              const existing = subjMap[String(k)];
+              if (!existing || !existing.date) {
+                targetIdx = k;
+                break;
+              }
+            }
+            if (targetIdx === null) {
+              maxIdx += 1;
+              targetIdx = maxIdx;
+            }
+          }
+          claimed.add(targetIdx);
+          subjMap[String(targetIdx)] = {
+            date: dateStr,
+            status: panelStatus,
+            memo: "",
+            updated_at: nowTs
+          };
+        });
+      });
+
+      try {
+        localStorage.setItem(TIMETABLE_KEY, JSON.stringify(panelData));
+      } catch (_) {}
+    }
+
+    // 2. chrono（dt_chrono_grid_v1）へミラー（既存 events 等は壊さない）
+    const chrono = loadChronoData();
+    if (!chrono.attendance || typeof chrono.attendance !== "object" || Array.isArray(chrono.attendance)) {
+      chrono.attendance = {};
+    }
+    if (!chrono.attendance_ts || typeof chrono.attendance_ts !== "object" || Array.isArray(chrono.attendance_ts)) {
+      chrono.attendance_ts = {};
+    }
+    let chronoStatus = type;
+    if (type === "partial") {
+      const p1 = periodsMap["1"] || "present";
+      const otherPeriods = daySlots.length > 0
+        ? daySlots.filter((s) => s.period !== 1).map((s) => String(s.period))
+        : ["2", "3", "4"];
+      const othersAllPresent = otherPeriods.every((p) => (periodsMap[p] || "present") === "present");
+      chronoStatus = (p1 === "absent" && othersAllPresent) ? "late" : "present";
+    }
+    chrono.attendance[dateStr] = chronoStatus;
+    chrono.attendance_ts[dateStr] = nowTs;
+    try {
+      localStorage.setItem(CHRONO_KEY, JSON.stringify(chrono));
+    } catch (_) {}
+
+    // 3. 他アプリ同期トリガー
+    syncExternalApp("timetable");
+    syncExternalApp("calendar");
+  }
+
+  /* ============================================================
+     7. 予定・締切マージ
+     ============================================================ */
+  function getMergedDeadlines(nowMs = Date.now()) {
+    const items = [];
+    loadDeadlinesRaw().forEach((d) => {
+      if (!d || typeof d !== "object") return;
+      const time = DEADLINE_PERIOD_TIMES[String(d.period || "end")] || "23:59";
+      const dueEpoch = parseJstEpoch(d.date, time);
+      const diffMs = dueEpoch - nowMs;
+      const days = Number.isFinite(diffMs) ? Math.floor(diffMs / 86400000) : null;
+      items.push({
+        id: String(d.id ?? genId("dl")),
+        title: String(d.title || "無題の締切"),
+        sub: String(d.course || "締切管理"),
+        priority: String(d.priority || "mid"),
+        date: String(d.date || ""),
+        time,
+        dueEpoch,
+        diffMs,
+        days,
+        source: "deadline_v5"
+      });
+    });
+
+    mainData.schedule
+      .filter((s) => s && s.kind === "deadline")
+      .forEach((s) => {
+        const time = s.time || "23:59";
+        const dueEpoch = parseJstEpoch(s.date, time);
+        const diffMs = dueEpoch - nowMs;
+        const days = Number.isFinite(diffMs) ? Math.floor(diffMs / 86400000) : null;
+        items.push({
+          id: String(s.id),
+          title: String(s.title || "締切"),
+          sub: "HUD予定",
+          priority: "mid",
+          date: String(s.date || ""),
+          time,
+          dueEpoch,
+          diffMs,
+          days,
+          source: "hud"
+        });
+      });
+
+    items.sort((a, b) => a.dueEpoch - b.dueEpoch);
+    return items;
+  }
+
+  function formatDeadlineBadge(dl, todayDateStr) {
+    if (!Number.isFinite(dl.dueEpoch)) return "期限未設定";
+    if (dl.diffMs <= 0) return "期限超過";
+    if (dl.date === todayDateStr) return `本日 ${dl.time}`;
+    const hours = Math.floor(dl.diffMs / 3600000);
+    if (hours < 24) return `あと${Math.max(1, hours)}h`;
+    const days = Math.ceil(dl.diffMs / 86400000);
+    return `あと${days}日`;
+  }
+
+  function getDayMergedSchedule(dateStr, wdJp) {
+    const items = [];
+    // 1. 固定時間割
+    getDayClassSlots(wdJp).forEach((slot) => {
+      items.push({
+        source: "timetable",
+        id: `tt_${wdJp}_${slot.period}`,
+        time: slot.start,
+        endTime: slot.time.slice(6),
+        startMin: slot.startMin,
+        endMin: slot.endMin,
+        title: slot.subject,
+        sub: `${slot.periodLabel} · ${slot.time}`,
+        kind: "class",
+        period: slot.period
+      });
+    });
+
+    // 2. chrono events（表示専用・deleted 除外）
+    const chrono = loadChronoData();
+    const chronoDayEvents = chrono.events && typeof chrono.events === "object" && Array.isArray(chrono.events[dateStr])
+      ? chrono.events[dateStr]
+      : [];
+    chronoDayEvents.forEach((ev) => {
+      if (!ev || ev.deleted) return;
+      const startMin = parseHM(ev.time);
+      items.push({
+        source: "chrono",
+        id: String(ev.id || genId("ch")),
+        time: ev.time || "終日",
+        endTime: null,
+        startMin,
+        endMin: startMin !== null ? startMin + 60 : null,
+        title: String(ev.title || "(無題)"),
+        sub: ev.color === "class" ? "授業予定 (Chrono)" : "Chrono予定",
+        kind: ev.color === "class" ? "class" : "other"
+      });
+    });
+
+    // 3. HUD自前予定
+    mainData.schedule
+      .filter((s) => s && s.date === dateStr)
+      .forEach((s) => {
+        const startMin = parseHM(s.time);
+        items.push({
+          source: "hud",
+          id: String(s.id),
+          time: s.time || "終日",
+          endTime: null,
+          startMin,
+          endMin: startMin !== null ? startMin + 60 : null,
+          title: String(s.title || "(無題)"),
+          sub: `${KIND_LABELS[s.kind] || "予定"} (HUD)`,
+          kind: s.kind || "other"
+        });
+      });
+
+    items.sort((a, b) => {
+      const am = a.startMin === null ? 9999 : a.startMin;
+      const bm = b.startMin === null ? 9999 : b.startMin;
+      return am - bm;
+    });
+    return items;
+  }
+
+  /* ============================================================
+     8. Open-Meteo 天気取得（鹿児島・隼人 独立取得）
+     ============================================================ */
+  function wmoToShort(code) {
+    const c = Number(code);
+    if (c === 0) return "晴";
+    if (c === 1 || c === 2) return "晴曇";
+    if (c === 3) return "曇";
+    if (c === 45 || c === 48) return "霧";
+    if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) return "雨";
+    if ((c >= 71 && c <= 77) || c === 85 || c === 86) return "雪";
+    if (c >= 95 && c <= 99) return "雷雨";
+    return "曇";
+  }
+
+  function wmoToCondition(code) {
+    const c = Number(code);
+    if (c === 0) return "快晴";
+    if (c === 1) return "晴れ";
+    if (c === 2) return "晴れ時々曇り";
+    if (c === 3) return "曇り";
+    if (c === 45 || c === 48) return "霧";
+    if (c >= 51 && c <= 57) return "霧雨";
+    if (c >= 61 && c <= 67) return "雨";
+    if (c >= 71 && c <= 77) return "雪";
+    if (c >= 80 && c <= 82) return "にわか雨";
+    if (c === 85 || c === 86) return "雪";
+    if (c >= 95 && c <= 99) return "雷雨";
+    return "曇り";
+  }
+
+  function parseOpenMeteoResponse(json, jst) {
+    if (!json || !json.current || !json.hourly || !Array.isArray(json.hourly.time)) {
+      throw new Error("invalid weather payload");
+    }
+    const curTemp = Number(json.current.temperature_2m);
+    const curCode = Number(json.current.weather_code);
+    if (!Number.isFinite(curTemp)) throw new Error("invalid temp");
+
+    const times = json.hourly.time;
+    const temps = json.hourly.temperature_2m || [];
+    const pops = json.hourly.precipitation_probability || [];
+    const codes = json.hourly.weather_code || [];
+
+    // 今日の降水確率最大
+    let todayMaxPop = 0;
+    let hasTodayPop = false;
+    const hourlyParsed = [];
+    for (let i = 0; i < times.length; i++) {
+      const tStr = String(times[i]);
+      const pop = Number(pops[i]);
+      const temp = Number(temps[i]);
+      const code = Number(codes[i]);
+      const epoch = Date.parse(`${tStr}:00+09:00`);
+      if (tStr.startsWith(jst.dateStr) && Number.isFinite(pop)) {
+        hasTodayPop = true;
+        if (pop > todayMaxPop) todayMaxPop = pop;
+      }
+      hourlyParsed.push({
+        timeStr: tStr,
+        hourLabel: `${tStr.slice(11, 13)}時`,
+        epoch,
+        temp: Number.isFinite(temp) ? Math.round(temp) : null,
+        pop: Number.isFinite(pop) ? Math.round(pop) : 0,
+        code
+      });
+    }
+
+    const nowMs = Date.now();
+    const curHourFloor = Date.parse(`${jst.dateStr}T${jst.hh}:00:00+09:00`);
+    let startIdx = hourlyParsed.findIndex((h) => Number.isFinite(h.epoch) && h.epoch >= curHourFloor);
+    if (startIdx < 0) startIdx = 0;
+
+    // 3時間刻み 6スロット
+    const slots3h = [];
+    for (let step = 0; step < 6; step++) {
+      const idx = startIdx + step * 3;
+      const item = hourlyParsed[idx];
+      if (!item) break;
+      slots3h.push({
+        hour: item.hourLabel,
+        icon: wmoToShort(item.code),
+        temp: item.temp !== null ? `${item.temp}°` : "--°",
+        pop: `${item.pop}%`,
+        popNum: item.pop,
+        high: item.pop >= 50
+      });
+    }
+
+    // これから3時間以内に precipitation_probability >= 50 があるか
+    const limitMs = nowMs + 3 * 3600 * 1000;
+    const rainWithin3h = hourlyParsed.some(
+      (h) => Number.isFinite(h.epoch) && h.epoch >= curHourFloor && h.epoch <= limitMs && h.pop >= 50
+    );
+
+    return {
+      currentTemp: Math.round(curTemp),
+      currentCode: curCode,
+      condition: wmoToCondition(curCode),
+      todayMaxPop: hasTodayPop ? Math.round(todayMaxPop) : 0,
+      slots3h,
+      rainWithin3h
+    };
+  }
+
+  async function fetchLocationWeather(loc, jst) {
+    const url =
+      `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}` +
+      `&current=temperature_2m,weather_code&hourly=temperature_2m,precipitation_probability,weather_code` +
+      `&timezone=Asia%2FTokyo&forecast_days=2`;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
+    try {
+      const res = await fetch(url, { signal: controller?.signal, cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      return parseOpenMeteoResponse(json, jst);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function refreshWeather(isManual = false) {
+    const jst = getJstNow();
+    // 片方の失敗で前回表示を残さないため、再取得開始時に loading へ戻す
+    state.weather.kagoshima = { status: "loading", data: null };
+    state.weather.hayato = { status: "loading", data: null };
+    renderWeather();
+
+    const [kagRes, hayRes] = await Promise.allSettled([
+      fetchLocationWeather(WEATHER_LOCATIONS.kagoshima, jst),
+      fetchLocationWeather(WEATHER_LOCATIONS.hayato, jst)
+    ]);
+
+    state.weather.kagoshima = kagRes.status === "fulfilled"
+      ? { status: "ok", data: kagRes.value }
+      : { status: "error", data: null };
+
+    state.weather.hayato = hayRes.status === "fulfilled"
+      ? { status: "ok", data: hayRes.value }
+      : { status: "error", data: null };
+
+    state.weather.fetchedAt = getJstNow().hmText;
+    renderWeather();
+    rebuildSpeechQueue(false);
+    if (isManual) {
+      const bothFail = state.weather.kagoshima.status === "error" && state.weather.hayato.status === "error";
+      showToast(bothFail ? "天気を取得できませんでした" : "天気を更新しました");
+    }
+  }
+
+  function isRainApproaching() {
+    return Boolean(
+      (state.weather.kagoshima.status === "ok" && state.weather.kagoshima.data?.rainWithin3h) ||
+      (state.weather.hayato.status === "ok" && state.weather.hayato.data?.rainWithin3h)
+    );
+  }
+
+  /* ============================================================
+     9. セリフ（吹き出し）優先度キュー（短い敬語）
+     ============================================================ */
+  function buildNormalGreeting(jst) {
+    const h = jst.hhNum;
+    if (h >= 5 && h < 11) {
+      return "おはようございます。本日の予定をご確認ください";
+    }
+    if (h >= 11 && h < 18) {
+      return "お疲れさまです。午後の予定が近づいております";
+    }
+    return "お疲れさまでした。明日の準備はお済みですか";
+  }
+
+  function rebuildSpeechQueue(keepIndex = false) {
+    const jst = getJstNow();
+    const queue = [];
+
+    // 1. 雨接近（これから3時間以内に降水確率50%以上）
+    if (isRainApproaching()) {
+      queue.push({
+        id: "rain",
+        label: "雨接近",
+        text: "雨が近づいております。傘をお忘れなく"
+      });
+    }
+
+    // 2. 依頼に「要確認」あり
+    const hasConfirmReq = mainData.requests.some((r) => r && r.status === "要確認");
+    if (hasConfirmReq) {
+      queue.push({
+        id: "confirm",
+        label: "要確認",
+        text: "ご確認いただきたい依頼がございます"
+      });
+    }
+
+    // 3. 締切3日以内
+    const nowMs = Date.now();
+    const soonDeadline = getMergedDeadlines(nowMs).find(
+      (dl) => Number.isFinite(dl.diffMs) && dl.diffMs >= 0 && dl.diffMs <= 3 * 86400000
+    );
+    if (soonDeadline) {
+      const days = Math.max(0, Math.ceil(soonDeadline.diffMs / 86400000));
+      const text = days === 0
+        ? `${soonDeadline.title}の締切は本日です`
+        : `${soonDeadline.title}の締切まで、あと${days}日です`;
+      queue.push({
+        id: "deadline",
+        label: "締切",
+        text
+      });
+    }
+
+    // 4. 通常（時間帯別）
+    if (mainData.settings.speechFrequency !== "quiet" || queue.length === 0) {
+      queue.push({
+        id: "normal",
+        label: "通常",
+        text: buildNormalGreeting(jst)
+      });
+    }
+
+    const prevTopId = state.speechQueue[0]?.id;
+    state.speechQueue = queue;
+    if (!keepIndex || prevTopId !== queue[0]?.id || state.speechIndex >= queue.length) {
+      state.speechIndex = 0;
+    }
+    renderSpeech();
+  }
+
+  function renderSpeech() {
+    const badge = document.getElementById("speechBadge");
+    const text = document.getElementById("speechText");
+    const hint = document.getElementById("speechCycleHint");
+    if (!badge || !text || !hint || state.speechQueue.length === 0) return;
+    const item = state.speechQueue[state.speechIndex] || state.speechQueue[0];
+    badge.textContent = item.label;
+    badge.dataset.prio = item.id;
+    text.textContent = item.text;
+    hint.textContent = `${state.speechIndex + 1}/${state.speechQueue.length}`;
+  }
+
+  /* ============================================================
+     10. 実時刻クロック & 次の予定ストリップ
+     ============================================================ */
+  const clockHM = document.getElementById("clockHM");
+  const clockSec = document.getElementById("clockSec");
+  const inlineClockHM = document.getElementById("inlineClockHM");
+  const inlineClockSec = document.getElementById("inlineClockSec");
+  const headerDate = document.getElementById("headerDate");
+  const clockFullDate = document.getElementById("clockFullDate");
+  const ringSecArc = document.getElementById("ringSecArc");
+  const RING_CIRCUMFERENCE = 2 * Math.PI * 108;
+
+  function syncScheduleWithClock(jst) {
+    const nowMin = jst.totalMin;
+    const mergedToday = getDayMergedSchedule(jst.dateStr, jst.wdJp);
+
+    let activeEvent = null;
+    let nextEvent = null;
+    let secondEvent = null;
+
+    for (const ev of mergedToday) {
+      if (ev.startMin === null) continue;
+      const endMin = ev.endMin !== null ? ev.endMin : ev.startMin + 60;
+      if (!activeEvent && nowMin >= ev.startMin && nowMin < endMin) {
+        activeEvent = ev;
+      } else if (nowMin < ev.startMin) {
+        if (!nextEvent) nextEvent = ev;
+        else if (!secondEvent) secondEvent = ev;
+      }
+    }
+
+    const upcomingDeadlines = getMergedDeadlines(Date.now()).filter(
+      (dl) => Number.isFinite(dl.diffMs) && dl.diffMs > 0
+    );
+    const nearestDeadline = upcomingDeadlines[0] || null;
+
+    const nextTagEl = document.getElementById("nextTag");
+    const nextTimeEl = document.getElementById("nextTime");
+    const nextTitleEl = document.getElementById("nextTitle");
+    const nextRemainEl = document.getElementById("nextRemain");
+    const nextSecTimeEl = document.getElementById("nextSecondaryTime");
+    const nextSecTitleEl = document.getElementById("nextSecondaryTitle");
+    const nextSecTagEl = document.getElementById("nextSecondaryTag");
+
+    if (activeEvent) {
+      const left = Math.max(1, (activeEvent.endMin || activeEvent.startMin + 60) - nowMin);
+      nextTagEl.textContent = "NOW";
+      nextTimeEl.textContent = activeEvent.time;
+      nextTitleEl.textContent = activeEvent.title;
+      nextRemainEl.textContent = `進行中 残${formatRemainMinutes(left).replace(/^あと/, "")}`;
+      nextRemainEl.dataset.urgent = String(left <= 15);
+    } else if (nextEvent) {
+      const diff = nextEvent.startMin - nowMin;
+      nextTagEl.textContent = "NEXT";
+      nextTimeEl.textContent = nextEvent.time;
+      nextTitleEl.textContent = nextEvent.title;
+      nextRemainEl.textContent = formatRemainMinutes(diff);
+      nextRemainEl.dataset.urgent = String(diff <= 15);
+    } else {
+      const tomorrowStr = addDaysToDateStr(jst.dateStr, 1);
+      const tomorrowWd = WEEKDAYS_JP[(jst.wdIdx + 1) % 7];
+      const tomorrowEvents = getDayMergedSchedule(tomorrowStr, tomorrowWd);
+      const tomorrowFirst = tomorrowEvents[0] || null;
+      nextTagEl.textContent = "NEXT";
+      nextTimeEl.textContent = tomorrowFirst ? tomorrowFirst.time : "--:--";
+      nextTitleEl.textContent = tomorrowFirst
+        ? `明日(${tomorrowWd}) ${tomorrowFirst.title}`
+        : `明日(${tomorrowWd}) の予定なし`;
+      nextRemainEl.textContent = "本日終了";
+      nextRemainEl.dataset.urgent = "false";
+    }
+
+    // PC補助行：次点予定または直近締切カウントダウン
+    const secondaryEvent = activeEvent ? nextEvent : secondEvent;
+    if (nearestDeadline && (!secondaryEvent || nearestDeadline.diffMs <= 3 * 86400000)) {
+      nextSecTimeEl.textContent = formatDeadlineBadge(nearestDeadline, jst.dateStr);
+      nextSecTitleEl.textContent = nearestDeadline.title;
+      nextSecTagEl.textContent = "締切";
+    } else if (secondaryEvent) {
+      nextSecTimeEl.textContent = secondaryEvent.time;
+      nextSecTitleEl.textContent = secondaryEvent.title;
+      nextSecTagEl.textContent = KIND_LABELS[secondaryEvent.kind] || "予定";
+    } else {
+      nextSecTimeEl.textContent = "--:--";
+      nextSecTitleEl.textContent = "後続の予定なし";
+      nextSecTagEl.textContent = "予定";
+    }
+
+    renderTodayTimetable(jst);
+  }
+
+  let clockTimerId = null;
+  function updateClock() {
+    const jst = getJstNow();
+    clockHM.textContent = jst.hmText;
+    clockSec.textContent = jst.secText;
+    inlineClockHM.textContent = jst.hmText;
+    inlineClockSec.textContent = jst.secText;
+    headerDate.textContent = `${jst.month}/${jst.day} (${jst.wdJp})`;
+    clockFullDate.textContent = `${jst.year}.${String(jst.month).padStart(2, "0")}.${String(jst.day).padStart(2, "0")} ${WEEKDAYS_EN[jst.wdIdx]} JST`;
+
+    const progress = jst.ssNum / 60;
+    const offset = RING_CIRCUMFERENCE * (1 - progress);
+    ringSecArc.style.strokeDashoffset = offset.toFixed(2);
+
+    if (state.lastScheduleMinuteKey !== jst.minuteKey) {
+      state.lastScheduleMinuteKey = jst.minuteKey;
+      syncScheduleWithClock(jst);
+    }
+    if (state.lastSpeechHourKey !== jst.hourKey) {
+      state.lastSpeechHourKey = jst.hourKey;
+      rebuildSpeechQueue(true);
+    }
+  }
+
+  function scheduleClockTick() {
+    clearTimeout(clockTimerId);
+    const delay = 1000 - (Date.now() % 1000) + 12;
+    clockTimerId = setTimeout(() => {
+      updateClock();
+      scheduleClockTick();
+    }, delay);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      updateClock();
+      scheduleClockTick();
+    }
+  });
+
+  /* ============================================================
+     11. 各シートの描画関数
+     ============================================================ */
+  function renderWeather() {
+    const kag = state.weather.kagoshima;
+    const hay = state.weather.hayato;
+
+    // テレメトリゲージ上部 2地点
+    const kagTempEl = document.getElementById("weatherKagoshimaTemp");
+    const kagPopEl = document.getElementById("weatherKagoshimaPop");
+    const hayTempEl = document.getElementById("weatherHayatoTemp");
+    const hayPopEl = document.getElementById("weatherHayatoPop");
+
+    if (kag.status === "ok" && kag.data) {
+      kagTempEl.textContent = `${kag.data.currentTemp}°`;
+      kagPopEl.textContent = `${kag.data.todayMaxPop}%`;
+    } else if (kag.status === "error") {
+      kagTempEl.textContent = "取得失敗";
+      kagPopEl.textContent = "--";
+    } else {
+      kagTempEl.textContent = "--°";
+      kagPopEl.textContent = "--%";
+    }
+
+    if (hay.status === "ok" && hay.data) {
+      hayTempEl.textContent = `${hay.data.currentTemp}°`;
+      hayPopEl.textContent = `${hay.data.todayMaxPop}%`;
+    } else if (hay.status === "error") {
+      hayTempEl.textContent = "取得失敗";
+      hayPopEl.textContent = "--";
+    } else {
+      hayTempEl.textContent = "--°";
+      hayPopEl.textContent = "--%";
+    }
+
+    // ゲージバー・PC推移（設定の主地点を使用。失敗時は空表示で他地点で埋めない）
+    const primaryKey = mainData.settings.weatherLocation === "hayato" ? "hayato" : "kagoshima";
+    const primary = state.weather[primaryKey];
+    const gaugeBar = document.getElementById("weatherGaugeBar");
+    const pcTimeline = document.getElementById("weatherPcTimeline");
+
+    if (primary.status === "ok" && primary.data && primary.data.slots3h.length > 0) {
+      const segFrag = document.createDocumentFragment();
+      primary.data.slots3h.slice(0, 6).forEach((s) => {
+        const level = Math.max(0.18, Math.min(1, s.popNum / 100));
+        segFrag.appendChild(el("span", {
+          className: "weather-gauge-seg",
+          dataset: s.high ? { rain: "high" } : {},
+          style: s.high ? {} : { "--seg-level": level.toFixed(2) }
+        }));
+      });
+      gaugeBar.replaceChildren(segFrag);
+
+      const pcFrag = document.createDocumentFragment();
+      primary.data.slots3h.slice(0, 4).forEach((s) => {
+        pcFrag.appendChild(el("div", { className: "weather-pc-slot" }, [
+          el("span", { text: s.hour }),
+          el("strong", { text: s.temp }),
+          el("span", { style: s.high ? { color: "var(--hud-danger)" } : {}, text: s.pop })
+        ]));
+      });
+      pcTimeline.replaceChildren(pcFrag);
+    } else {
+      const segFrag = document.createDocumentFragment();
+      for (let i = 0; i < 6; i++) {
+        segFrag.appendChild(el("span", { className: "weather-gauge-seg", style: { "--seg-level": "0.12" } }));
+      }
+      gaugeBar.replaceChildren(segFrag);
+      pcTimeline.replaceChildren(
+        el("div", {
+          className: "weather-pc-slot",
+          style: { gridColumn: "1 / -1", color: "var(--hud-muted)" },
+          text: primary.status === "error" ? "取得できませんでした" : "取得中…"
+        })
+      );
+    }
+
+    // 天気シート詳細（2地点独立描画）
+    const updatedChip = document.getElementById("weatherUpdatedChip");
+    if (kag.status === "loading" && hay.status === "loading") {
+      updatedChip.textContent = "取得中…";
+    } else if (state.weather.fetchedAt) {
+      updatedChip.textContent = `${state.weather.fetchedAt}更新`;
+    }
+
+    const renderCityDetail = (locState, ids) => {
+      const card = document.getElementById(ids.card);
+      const condEl = document.getElementById(ids.cond);
+      const tempEl = document.getElementById(ids.temp);
+      const metaEl = document.getElementById(ids.meta);
+      const subEl = document.getElementById(ids.sub);
+      const gridEl = document.getElementById(ids.grid);
+
+      if (locState.status === "ok" && locState.data) {
+        const d = locState.data;
+        card.style.borderColor = d.rainWithin3h ? "var(--hud-border-danger)" : "";
+        condEl.className = `pill-tag ${d.rainWithin3h ? "pill-tag--danger" : ""} mono`;
+        condEl.textContent = d.rainWithin3h ? "雨接近" : d.condition;
+        tempEl.textContent = `${d.currentTemp}°C`;
+        metaEl.textContent = `今日最大降水 ${d.todayMaxPop}% · ${d.condition}`;
+        subEl.style.color = d.rainWithin3h ? "var(--hud-danger)" : "";
+        subEl.textContent = d.rainWithin3h ? "3時間以内に降水確率50%以上" : "気温 / 降水確率";
+
+        const frag = document.createDocumentFragment();
+        d.slots3h.forEach((s) => {
+          frag.appendChild(el("div", {
+            className: "weather-3h-cell",
+            dataset: s.high ? { rain: "high" } : {}
+          }, [
+            el("span", { style: { color: "var(--hud-muted)" }, text: s.hour }),
+            el("span", { text: s.icon }),
+            el("strong", { style: { color: "var(--hud-text)" }, text: s.temp }),
+            el("span", { style: { color: s.high ? "var(--hud-danger)" : "var(--hud-cyan)" }, text: s.pop })
+          ]));
+        });
+        gridEl.replaceChildren(frag);
+      } else if (locState.status === "error") {
+        card.style.borderColor = "var(--hud-border-danger)";
+        condEl.className = "pill-tag pill-tag--danger mono";
+        condEl.textContent = "取得失敗";
+        tempEl.textContent = "--";
+        metaEl.textContent = "取得できませんでした";
+        subEl.style.color = "var(--hud-danger)";
+        subEl.textContent = "取得できませんでした";
+        gridEl.replaceChildren(
+          el("div", {
+            className: "hud-empty",
+            style: { gridColumn: "1 / -1" },
+            text: "取得できませんでした"
+          })
+        );
+      } else {
+        card.style.borderColor = "";
+        condEl.className = "pill-tag pill-tag--muted mono";
+        condEl.textContent = "取得中";
+        tempEl.textContent = "--°C";
+        metaEl.textContent = "取得中…";
+        subEl.style.color = "";
+        subEl.textContent = "気温 / 降水確率";
+        gridEl.replaceChildren(
+          el("div", {
+            className: "hud-empty",
+            style: { gridColumn: "1 / -1" },
+            text: "取得中…"
+          })
+        );
+      }
+    };
+
+    renderCityDetail(kag, {
+      card: "weatherCardKagoshima",
+      cond: "weatherCondKagoshima",
+      temp: "weatherTempKagoshima",
+      meta: "weatherMetaKagoshima",
+      sub: "weatherKagoshimaSub",
+      grid: "weatherKagoshimaGrid"
+    });
+    renderCityDetail(hay, {
+      card: "weatherCardHayato",
+      cond: "weatherCondHayato",
+      temp: "weatherTempHayato",
+      meta: "weatherMetaHayato",
+      sub: "weatherHayatoSub",
+      grid: "weatherHayatoGrid"
+    });
+  }
+
+  function renderAbsenceRisks() {
+    const risks = computeAbsenceRisks();
+    const limitCount = risks.filter((r) => r.remain === 0).length;
+    const metaEl = document.getElementById("absenceLimitMeta");
+    metaEl.textContent = limitCount > 0 ? `上限 ${limitCount}科目` : "上限なし";
+
+    const riskGrid = document.getElementById("absenceRiskGrid");
+    const frag = document.createDocumentFragment();
+    risks.forEach((item) => {
+      const level = item.remain === 0 ? "limit" : item.remain === 1 ? "warn" : "safe";
+      const remText = item.remain === 0 ? "! 上限" : `残${item.remain}`;
+      const safeRemain = Math.min(item.remain, 3);
+      const slits = [0, 1, 2].map((idx) =>
+        el("span", { className: "risk-slit", dataset: { on: idx < safeRemain } })
+      );
+      const card = el("article", { className: "risk-card", dataset: { level } }, [
+        el("div", { className: "risk-card-top" }, [
+          el("span", { className: "risk-subj", title: item.subject, text: item.subject }),
+          el("span", { className: "risk-rem mono", text: remText })
+        ]),
+        el("div", { className: "risk-slits", attrs: { "aria-label": `欠課余裕3目盛り中${safeRemain}` } }, slits),
+        el("div", { className: "risk-sub mono" }, [
+          el("span", { text: `欠課 ${formatLossHalf(item.totalLoss)}/${item.limit / 2}` }),
+          el("span", { text: item.note })
+        ])
+      ]);
+      frag.appendChild(card);
+    });
+    riskGrid.replaceChildren(frag);
+  }
+
+  function renderDeadlines() {
+    const jst = getJstNow();
+    const list = getMergedDeadlines(Date.now());
+    document.getElementById("deadlineCountMeta").textContent = `${list.length}件`;
+
+    const deadlineList = document.getElementById("deadlineList");
+    const frag = document.createDocumentFragment();
+    if (list.length === 0) {
+      frag.appendChild(el("li", { className: "hud-empty", text: "登録されている締切はありません" }));
+    } else {
+      list.forEach((d) => {
+        const urgent = Number.isFinite(d.diffMs) && d.diffMs <= 24 * 3600 * 1000;
+        const badgeText = formatDeadlineBadge(d, jst.dateStr);
+        const rightChildren = [
+          el("span", {
+            className: `pill-tag ${urgent ? "pill-tag--danger" : "pill-tag--muted"} mono`,
+            text: badgeText
+          })
+        ];
+        if (d.source === "hud") {
+          rightChildren.push(el("button", {
+            type: "button",
+            className: "row-action-btn row-action-btn--danger",
+            dataset: { deleteSchedule: d.id },
+            attrs: { "aria-label": `${d.title}を削除` },
+            text: "削除"
+          }));
+        }
+        frag.appendChild(el("li", {
+          className: `hud-row${urgent ? " hud-row--danger" : ""}`
+        }, [
+          el("div", { className: "row-main" }, [
+            el("span", { className: "row-title", text: d.title }),
+            el("span", { className: "row-sub", text: `${d.sub}${d.date ? ` · ${d.date} ${d.time}` : ""}` })
+          ]),
+          el("div", { className: "row-right" }, rightChildren)
+        ]));
+      });
+    }
+    deadlineList.replaceChildren(frag);
+  }
+
+  function renderTodayTimetable(jst = getJstNow()) {
+    const todayList = document.getElementById("todayTimetableList");
+    const slots = getDayClassSlots(jst.wdJp);
+    const todayAtt = mainData.attendance[jst.dateStr] || null;
+    const nowMin = jst.totalMin;
+    const frag = document.createDocumentFragment();
+
+    if (slots.length === 0) {
+      frag.appendChild(el("li", { className: "hud-empty", text: `本日（${jst.wdJp}）の授業はありません` }));
+    } else {
+      let foundNext = false;
+      slots.forEach((slot) => {
+        let isCurrent = false;
+        let statusLabel = "予定";
+        if (nowMin >= slot.endMin) {
+          if (!slot.isHR && todayAtt) {
+            const pState = todayAtt.type === "partial"
+              ? (todayAtt.periods?.[String(slot.period)] || "present")
+              : todayAtt.type;
+            statusLabel = ATTEND_LABELS[pState] || "終了";
+          } else {
+            statusLabel = "終了";
+          }
+        } else if (nowMin >= slot.startMin && nowMin < slot.endMin) {
+          isCurrent = true;
+          statusLabel = "受講中";
+        } else if (!foundNext) {
+          foundNext = true;
+          isCurrent = true;
+          statusLabel = "次の講義";
+        }
+        frag.appendChild(el("li", { className: `hud-row${isCurrent ? " hud-row--active" : ""}` }, [
+          el("div", { className: "row-main" }, [
+            el("span", { className: "row-title" }, [
+              el("span", { className: "mono", style: { color: "var(--hud-cyan)", marginRight: "6px" }, text: slot.periodLabel }),
+              slot.subject
+            ]),
+            el("span", { className: "row-sub mono", text: slot.time })
+          ]),
+          el("span", { className: `pill-tag ${isCurrent ? "" : "pill-tag--muted"}`, text: statusLabel })
+        ]));
+      });
+    }
+    todayList.replaceChildren(frag);
+  }
+
+  function initWeekdayPills() {
+    const pillsEl = document.getElementById("weekdayPills");
+    const frag = document.createDocumentFragment();
+    WEEK_ORDER.forEach((day) => {
+      frag.appendChild(el("button", {
+        type: "button",
+        className: "weekday-pill",
+        dataset: { weekday: day },
+        attrs: { "aria-pressed": String(day === state.selectedWeekday) },
+        text: day
+      }));
+    });
+    pillsEl.replaceChildren(frag);
+  }
+
+  function updateWeekdayPillsState() {
+    document.querySelectorAll("#weekdayPills [data-weekday]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.weekday === state.selectedWeekday));
+    });
+  }
+
+  function renderWeekSchedule() {
+    const jst = getJstNow();
+    const weekMap = getWeekDateMap(jst);
+    const targetDate = weekMap[state.selectedWeekday] || jst.dateStr;
+    const schedDateInput = document.getElementById("schedDateInput");
+    if (schedDateInput && document.getElementById("scheduleAddForm").hidden) {
+      schedDateInput.value = targetDate;
+    }
+
+    const items = getDayMergedSchedule(targetDate, state.selectedWeekday);
+    const weekList = document.getElementById("weekScheduleList");
+    const frag = document.createDocumentFragment();
+    if (items.length === 0) {
+      frag.appendChild(el("li", {
+        className: "hud-empty",
+        text: `${formatDateJp(targetDate)} の予定はありません`
+      }));
+    } else {
+      items.forEach((ev) => {
+        const rightChildren = [
+          el("span", { className: "pill-tag pill-tag--muted mono", text: ev.time })
+        ];
+        if (ev.source === "hud") {
+          rightChildren.push(el("button", {
+            type: "button",
+            className: "row-action-btn row-action-btn--danger",
+            dataset: { deleteSchedule: ev.id },
+            attrs: { "aria-label": `${ev.title}を削除` },
+            text: "削除"
+          }));
+        }
+        frag.appendChild(el("li", { className: "hud-row" }, [
+          el("div", { className: "row-main" }, [
+            el("span", { className: "row-title", text: ev.title }),
+            el("span", { className: "row-sub", text: ev.sub })
+          ]),
+          el("div", { className: "row-right" }, rightChildren)
+        ]));
+      });
+    }
+    weekList.replaceChildren(frag);
+  }
+
+  function renderFinance() {
+    const data = loadHouseholdData();
+    const chip = document.getElementById("financeSyncChip");
+    const emptyEl = document.getElementById("financeEmptyState");
+    const contentEl = document.getElementById("financeContent");
+
+    if (!data) {
+      chip.textContent = "Muse連携待ち";
+      emptyEl.hidden = false;
+      contentEl.hidden = true;
+      return;
+    }
+
+    const jst = getJstNow();
+    const updatedStr = formatEpochJst(data.updatedAt, jst.dateStr);
+    chip.textContent = updatedStr ? `Muse連携 ${updatedStr}` : "Muse連携";
+    emptyEl.hidden = true;
+    contentEl.hidden = false;
+
+    const totalOut = Number(data.totalOut);
+    const totalIn = Number(data.totalIn);
+    const prevOut = Number(data.prevMonthOut);
+    const monthLabel = typeof data.month === "string" && data.month ? `${data.month} 支出合計` : "今月の支出合計";
+    document.getElementById("finMonthLabel").textContent = monthLabel;
+    document.getElementById("finTotalOut").textContent = Number.isFinite(totalOut) ? formatYen(totalOut) : "--";
+
+    const diffEl = document.getElementById("finPrevDiff");
+    const meterEl = document.getElementById("finMeterFill");
+    if (Number.isFinite(totalOut) && Number.isFinite(prevOut) && prevOut > 0) {
+      const diff = totalOut - prevOut;
+      const pct = ((diff / prevOut) * 100).toFixed(1);
+      diffEl.textContent = `前月比 ${formatYen(diff, true)} (${diff > 0 ? "+" : ""}${pct}%)`;
+      diffEl.dataset.over = String(diff > 0);
+      const fillRatio = Math.max(0, Math.min(100, Math.round((totalOut / prevOut) * 100)));
+      meterEl.style.width = `${fillRatio}%`;
+      meterEl.className = `meter-fill${diff > 0 ? " meter-fill--danger" : ""}`;
+    } else {
+      diffEl.textContent = "";
+      diffEl.dataset.over = "false";
+      meterEl.style.width = "0%";
+      meterEl.className = "meter-fill";
+    }
+
+    document.getElementById("finIncomeMeta").textContent = Number.isFinite(totalIn)
+      ? `収入 ${formatYen(totalIn)}`
+      : "収入 --";
+    document.getElementById("finPrevMeta").textContent = Number.isFinite(prevOut)
+      ? `前月支出 ${formatYen(prevOut)}`
+      : "前月支出 --";
+
+    // うみ付箋（実データ要約・捏造なし）
+    const stickyWrap = document.getElementById("financeStickyWrap");
+    const stickyText = document.getElementById("financeStickyText");
+    if (Number.isFinite(totalOut) && Number.isFinite(prevOut) && prevOut > 0) {
+      const diff = totalOut - prevOut;
+      stickyWrap.hidden = false;
+      stickyText.textContent = diff <= 0
+        ? `今月の支出は前月より${formatYen(Math.abs(diff))}抑えられております。`
+        : `今月の支出は前月より${formatYen(diff)}増えております。内訳をご確認ください。`;
+    } else if (Number.isFinite(totalOut)) {
+      stickyWrap.hidden = false;
+      stickyText.textContent = `今月の支出合計は${formatYen(totalOut)}です。`;
+    } else {
+      stickyWrap.hidden = true;
+    }
+
+    // カテゴリ別内訳
+    const categories = Array.isArray(data.categories) ? data.categories : [];
+    document.getElementById("finCatMeta").textContent = `${categories.length}件`;
+    const catEl = document.getElementById("financeCategoryBars");
+    const catFrag = document.createDocumentFragment();
+    if (categories.length === 0) {
+      catFrag.appendChild(el("div", { className: "hud-empty", text: "カテゴリ別内訳データはありません" }));
+    } else {
+      const denom = Number.isFinite(totalOut) && totalOut > 0
+        ? totalOut
+        : Math.max(1, ...categories.map((c) => Math.abs(Number(c.amount) || 0)));
+      categories.forEach((cat) => {
+        const amt = Number(cat.amount) || 0;
+        const pct = Math.max(0, Math.min(100, Math.round((Math.abs(amt) / denom) * 100)));
+        catFrag.appendChild(el("div", { className: "cat-row" }, [
+          el("span", { text: String(cat.name || "その他") }),
+          el("div", { className: "meter-track", attrs: { "aria-hidden": "true" } }, [
+            el("div", { className: "meter-fill", style: { width: `${pct}%` } })
+          ]),
+          el("span", { className: "cat-amount mono", text: formatYen(amt) })
+        ]));
+      });
+    }
+    catEl.replaceChildren(catFrag);
+
+    // 資産タブ
+    renderFinanceAssets(data);
+
+    // 明細検索タブ
+    const txs = Array.isArray(data.transactions) ? data.transactions : [];
+    const uniqueCats = ["すべて", ...Array.from(new Set(txs.map((t) => String(t.category || "")).filter(Boolean)))];
+    if (!uniqueCats.includes(state.finCategory)) state.finCategory = "すべて";
+    const filterWrap = document.getElementById("finCategoryFilters");
+    const filterFrag = document.createDocumentFragment();
+    uniqueCats.forEach((cat) => {
+      filterFrag.appendChild(el("button", {
+        type: "button",
+        className: "mini-chip-btn",
+        dataset: { finCat: cat },
+        attrs: { "aria-pressed": String(cat === state.finCategory) },
+        text: cat
+      }));
+    });
+    filterWrap.replaceChildren(filterFrag);
+    renderFinanceTxList(data);
+  }
+
+  function renderFinanceAssets(data = loadHouseholdData()) {
+    const totalAssetsEl = document.getElementById("totalAssetsValue");
+    const maskBtn = document.getElementById("maskAssetsBtn");
+    const assetsList = document.getElementById("assetsList");
+    if (!data) return;
+
+    const total = Number(data.totalAssets);
+    totalAssetsEl.textContent = state.maskAssets
+      ? "¥•••,•••"
+      : (Number.isFinite(total) ? formatYen(total) : "--");
+    maskBtn.textContent = state.maskAssets ? "残高を表示" : "残高を隠す";
+    maskBtn.setAttribute("aria-pressed", String(state.maskAssets));
+
+    const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+    const frag = document.createDocumentFragment();
+    if (accounts.length === 0) {
+      frag.appendChild(el("li", { className: "hud-empty", text: "口座データはありません" }));
+    } else {
+      accounts.forEach((acc) => {
+        frag.appendChild(el("li", { className: "hud-row" }, [
+          el("div", { className: "row-main" }, [
+            el("span", { className: "row-title", text: String(acc.name || "口座") })
+          ]),
+          el("span", {
+            className: "mono",
+            style: { fontWeight: "700" },
+            text: state.maskAssets ? "¥••,•••" : formatYen(acc.balance)
+          })
+        ]));
+      });
+    }
+    assetsList.replaceChildren(frag);
+  }
+
+  function renderFinanceTxList(data = loadHouseholdData()) {
+    const txList = document.getElementById("financeTxList");
+    const resultCount = document.getElementById("finResultCount");
+    const clearBtn = document.getElementById("finClearSearchBtn");
+    if (!data) return;
+
+    const txs = Array.isArray(data.transactions) ? data.transactions : [];
+    const q = state.finQuery.trim().toLowerCase();
+    const filtered = txs.filter((tx) => {
+      const cat = String(tx.category || "");
+      const catOk = state.finCategory === "すべて" || cat === state.finCategory;
+      const hay = `${tx.name || ""} ${cat} ${tx.note || ""} ${tx.date || ""}`.toLowerCase();
+      return catOk && (!q || hay.includes(q));
+    });
+
+    resultCount.textContent = `該当 ${filtered.length}件`;
+    clearBtn.hidden = !(q || state.finCategory !== "すべて");
+
+    const frag = document.createDocumentFragment();
+    if (filtered.length === 0) {
+      frag.appendChild(el("li", {
+        className: "hud-empty",
+        text: txs.length === 0 ? "明細データはありません" : "該当する明細はありません"
+      }));
+    } else {
+      filtered.forEach((tx) => {
+        const amt = Number(tx.amount) || 0;
+        const isIncome = amt > 0;
+        const subParts = [];
+        if (tx.category) subParts.push(tx.category);
+        if (tx.note) subParts.push(tx.note);
+        frag.appendChild(el("li", { className: "hud-row" }, [
+          el("div", { className: "row-main" }, [
+            el("span", { className: "row-title", text: String(tx.name || "明細") }),
+            el("span", { className: "row-sub" }, [
+              el("span", { className: "mono", text: String(tx.date || "") }),
+              subParts.length > 0 ? ` · ${subParts.join(" · ")}` : ""
+            ])
+          ]),
+          el("span", {
+            className: "mono",
+            style: { fontWeight: "700", color: isIncome ? "var(--hud-cyan)" : "var(--hud-text)" },
+            text: formatYen(amt, true)
+          })
+        ]));
+      });
+    }
+    txList.replaceChildren(frag);
+  }
+
+  function renderDiary() {
+    const list = document.getElementById("diaryList");
+    const sorted = [...mainData.diary].sort((a, b) => {
+      const cmp = String(b.date || "").localeCompare(String(a.date || ""));
+      if (cmp !== 0) return cmp;
+      return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+    });
+    document.getElementById("diaryCountMeta").textContent = `${sorted.length}件`;
+
+    const frag = document.createDocumentFragment();
+    if (sorted.length === 0) {
+      frag.appendChild(el("li", { className: "hud-empty", text: "日記はまだありません" }));
+    } else {
+      sorted.forEach((entry) => {
+        const children = [
+          el("div", { className: "sec-head", style: { margin: "0" } }, [
+            el("span", { className: "sec-meta mono", text: formatDateJp(entry.date) }),
+            el("div", { className: "row-actions" }, [
+              el("button", {
+                type: "button",
+                className: "row-action-btn",
+                dataset: { editDiary: entry.id },
+                text: "編集"
+              }),
+              el("button", {
+                type: "button",
+                className: "row-action-btn row-action-btn--danger",
+                dataset: { deleteDiary: entry.id },
+                text: "削除"
+              })
+            ])
+          ])
+        ];
+        if (entry.title) {
+          children.push(el("strong", { style: { fontSize: "13px" }, text: entry.title }));
+        }
+        children.push(el("p", { className: "diary-prose", text: entry.body || "" }));
+        frag.appendChild(el("li", { className: "diary-entry" }, children));
+      });
+    }
+    list.replaceChildren(frag);
+  }
+
+  function renderPosts() {
+    const jst = getJstNow();
+    const list = document.getElementById("postsList");
+    const sorted = [...mainData.posts].sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
+
+    const hasReplies = sorted.some((p) => p && p.reply && p.reply.text);
+    const navDot = document.getElementById("postsNavDot");
+    if (navDot) navDot.hidden = !hasReplies;
+
+    const autoPostBtn = document.getElementById("autoPostToggleBtn");
+    if (autoPostBtn) {
+      autoPostBtn.setAttribute("aria-pressed", String(Boolean(mainData.settings.autoPost)));
+      autoPostBtn.textContent = mainData.settings.autoPost ? "ON" : "OFF";
+    }
+
+    const frag = document.createDocumentFragment();
+    if (sorted.length === 0) {
+      frag.appendChild(el("li", { className: "hud-empty", text: "つぶやきはまだありません" }));
+    } else {
+      sorted.forEach((p) => {
+        const hasReply = Boolean(p.reply && p.reply.text);
+        const children = [
+          el("div", { className: "sec-head", style: { margin: "0" } }, [
+            el("span", { className: "sec-meta mono", text: formatEpochJst(p.at, jst.dateStr) }),
+            el("div", { className: "row-actions" }, [
+              el("span", {
+                className: hasReply ? "pill-tag" : "pill-tag pill-tag--muted",
+                text: hasReply ? "うみ返信あり" : "返信待ち"
+              }),
+              el("button", {
+                type: "button",
+                className: "row-action-btn",
+                dataset: { starPost: p.id },
+                attrs: {
+                  "aria-pressed": String(Boolean(p.star)),
+                  "aria-label": p.star ? "お気に入りを解除" : "お気に入りに追加"
+                },
+                text: p.star ? "★" : "☆"
+              }),
+              el("button", {
+                type: "button",
+                className: "row-action-btn row-action-btn--danger",
+                dataset: { deletePost: p.id },
+                attrs: { "aria-label": "つぶやきを削除" },
+                text: "削除"
+              })
+            ])
+          ]),
+          el("p", { className: "diary-prose", text: p.text || "" })
+        ];
+        if (hasReply) {
+          const replyTime = p.reply.at ? ` (${formatEpochJst(p.reply.at, jst.dateStr)})` : "";
+          children.push(el("div", {
+            className: "post-reply",
+            text: `うみ${replyTime}：${p.reply.text}`
+          }));
+        }
+        frag.appendChild(el("li", { className: "diary-entry" }, children));
+      });
+    }
+    list.replaceChildren(frag);
+  }
+
+  function renderRequests() {
+    const jst = getJstNow();
+    const list = document.getElementById("reqList");
+    const sorted = [...mainData.requests].sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
+    const activeItems = sorted.filter((r) => r.status !== "完了");
+    const doneItems = sorted.filter((r) => r.status === "完了");
+
+    document.getElementById("reqTabActive").textContent = `進行中 (${activeItems.length})`;
+    document.getElementById("reqTabDone").textContent = `完了 (${doneItems.length})`;
+
+    const orbBadge = document.getElementById("requestsCountBadge");
+    const headerBadge = document.getElementById("headerRequestsCountBadge");
+    if (orbBadge) {
+      orbBadge.textContent = String(activeItems.length);
+      orbBadge.hidden = activeItems.length === 0;
+    }
+    if (headerBadge) {
+      headerBadge.textContent = String(activeItems.length);
+      headerBadge.hidden = activeItems.length === 0;
+    }
+    document.getElementById("orbRequestsBtn").setAttribute(
+      "aria-label",
+      activeItems.length > 0 ? `依頼シートを開く（進行中${activeItems.length}件）` : "依頼シートを開く"
+    );
+
+    const target = state.reqView === "active" ? activeItems : doneItems;
+    const frag = document.createDocumentFragment();
+    if (target.length === 0) {
+      frag.appendChild(el("li", {
+        className: "hud-empty",
+        text: state.reqView === "active" ? "進行中の依頼はありません" : "完了した依頼はありません"
+      }));
+    } else {
+      target.forEach((req) => {
+        const pillClass = req.status === "要確認"
+          ? "pill-tag pill-tag--danger"
+          : req.status === "完了"
+            ? "pill-tag pill-tag--muted"
+            : "pill-tag";
+        const children = [
+          el("div", { className: "sec-head", style: { margin: "0" } }, [
+            el("strong", { style: { fontSize: "12.5px" }, text: req.title || "(無題)" }),
+            el("div", { className: "row-actions" }, [
+              el("span", { className: pillClass, text: req.status || "待機中" }),
+              el("button", {
+                type: "button",
+                className: "row-action-btn row-action-btn--danger",
+                dataset: { deleteRequest: req.id },
+                attrs: { "aria-label": `${req.title}を削除` },
+                text: "削除"
+              })
+            ])
+          ])
+        ];
+        if (req.body) {
+          children.push(el("p", { className: "diary-prose", text: req.body }));
+        }
+        if (req.note) {
+          children.push(el("div", { className: "post-reply", text: req.note }));
+        }
+        children.push(el("span", { className: "sec-meta mono", text: formatEpochJst(req.at, jst.dateStr) }));
+        frag.appendChild(el("li", { className: "diary-entry" }, children));
+      });
+    }
+    list.replaceChildren(frag);
+  }
+
+  function renderPartialPeriodsPicker() {
+    const jst = getJstNow();
+    const grid = document.getElementById("periodPickerGrid");
+    const dayRow = TIMETABLE_GRID[jst.wdJp] || [];
+    const frag = document.createDocumentFragment();
+
+    PERIOD_DEFS.forEach((def, idx) => {
+      const subj = dayRow[idx];
+      const pKey = String(def.num);
+      const isExcluded = !subj || EXCLUDED_SUBJECTS.has(subj);
+      const pState = isExcluded ? "none" : (state.partialPeriods[pKey] || "present");
+      const btn = el("button", {
+        type: "button",
+        className: "period-btn mono",
+        dataset: { period: pKey, pState },
+        attrs: {
+          disabled: isExcluded ? "disabled" : null,
+          "aria-label": isExcluded
+            ? `${def.label} 対象外`
+            : `${def.label} ${subj} 現在${ATTEND_LABELS[pState]}。押して切替`
+        }
+      }, [
+        el("span", { text: def.label }),
+        el("span", {
+          className: "period-btn-sub",
+          text: isExcluded ? (subj || "なし") : ATTEND_LABELS[pState]
+        })
+      ]);
+      frag.appendChild(btn);
+    });
+    grid.replaceChildren(frag);
+  }
+
+  function renderRecordLogs() {
+    const jst = getJstNow();
+    const todayAtt = mainData.attendance[jst.dateStr] || null;
+    const todayWork = mainData.work[jst.dateStr] || null;
+
+    // 記録バー：出席状態
+    const attStatusEl = document.getElementById("recordAttendStatus");
+    if (todayAtt) {
+      if (todayAtt.type === "partial") {
+        const vals = Object.values(todayAtt.periods || {});
+        const absCount = vals.filter((v) => v === "absent").length;
+        const lateCount = vals.filter((v) => v === "late").length;
+        attStatusEl.textContent = absCount > 0 ? `一部(欠${absCount})` : lateCount > 0 ? `一部(遅${lateCount})` : "一部";
+        attStatusEl.dataset.alert = String(absCount > 0);
+      } else {
+        attStatusEl.textContent = ATTEND_LABELS[todayAtt.type] || "記録済";
+        attStatusEl.dataset.alert = String(todayAtt.type === "absent");
+      }
+    } else {
+      attStatusEl.textContent = "未記録";
+      attStatusEl.dataset.alert = "false";
+    }
+
+    // 記録バー：バイト状態
+    const shiftStatusEl = document.getElementById("recordShiftStatus");
+    if (todayWork) {
+      const openBreak = Array.isArray(todayWork.breaks)
+        ? todayWork.breaks.find((b) => b && b.start && !b.end)
+        : null;
+      if (todayWork.out) {
+        shiftStatusEl.textContent = `退勤 ${todayWork.out}`;
+      } else if (openBreak) {
+        shiftStatusEl.textContent = `休憩 ${openBreak.start}`;
+      } else if (todayWork.in) {
+        shiftStatusEl.textContent = `出勤 ${todayWork.in}`;
+      } else {
+        shiftStatusEl.textContent = "未打刻";
+      }
+    } else {
+      const todayShift = mainData.schedule.find((s) => s && s.date === jst.dateStr && s.kind === "shift");
+      shiftStatusEl.textContent = todayShift && todayShift.time ? `予定 ${todayShift.time}` : "未打刻";
+    }
+
+    // 本日の記録ログ
+    const logs = [];
+    if (todayAtt) {
+      let detail = `本日：${ATTEND_LABELS[todayAtt.type] || todayAtt.type}`;
+      if (todayAtt.type === "partial" && todayAtt.periods) {
+        const parts = Object.entries(todayAtt.periods)
+          .sort(([a], [b]) => Number(a) - Number(b))
+          .map(([p, v]) => `${p}限:${ATTEND_LABELS[v] || v}`);
+        if (parts.length > 0) detail = `一部（${parts.join(" / ")}）`;
+      }
+      if (todayAtt.memo) detail += ` · ${todayAtt.memo}`;
+      logs.push({
+        time: formatEpochJst(todayAtt.updatedAt, jst.dateStr) || "--:--",
+        kind: "出席",
+        detail
+      });
+    }
+    if (todayWork) {
+      if (todayWork.out) {
+        logs.push({ time: todayWork.out, kind: "バイト", detail: `退勤${todayWork.memo ? ` · ${todayWork.memo}` : ""}` });
+      }
+      if (Array.isArray(todayWork.breaks)) {
+        [...todayWork.breaks].reverse().forEach((b) => {
+          if (b?.end) logs.push({ time: b.end, kind: "バイト", detail: "休憩終了" });
+          if (b?.start) logs.push({ time: b.start, kind: "バイト", detail: "休憩開始" });
+        });
+      }
+      if (todayWork.in) {
+        logs.push({ time: todayWork.in, kind: "バイト", detail: `出勤${todayWork.memo && !todayWork.out ? ` · ${todayWork.memo}` : ""}` });
+      }
+    }
+
+    const list = document.getElementById("recordLogList");
+    const frag = document.createDocumentFragment();
+    if (logs.length === 0) {
+      frag.appendChild(el("li", { className: "hud-empty", text: "本日の記録はまだありません" }));
+    } else {
+      logs.forEach((log) => {
+        frag.appendChild(el("li", { className: "hud-row" }, [
+          el("div", { className: "row-main" }, [
+            el("span", { className: "row-title", text: log.detail }),
+            el("span", { className: "row-sub", text: `${log.kind}記録` })
+          ]),
+          el("div", { className: "row-right" }, [
+            el("span", { className: "pill-tag pill-tag--muted", text: "保存済" }),
+            el("span", { className: "mono sec-meta", text: log.time })
+          ])
+        ]));
+      });
+    }
+    list.replaceChildren(frag);
+  }
+
+  function renderGateway() {
+    const grid = document.getElementById("gatewayTilesGrid");
+    const frag = document.createDocumentFragment();
+    GATEWAY_TILES.forEach((tile) => {
+      const configuredUrl = mainData.settings.gateway[tile.key] || DEFAULT_GATEWAY[tile.key];
+      const isCustom = configuredUrl !== DEFAULT_GATEWAY[tile.key];
+      const tag = isCustom ? "Custom" : tile.tag;
+      frag.appendChild(el("button", {
+        type: "button",
+        className: "gateway-tile pressable",
+        dataset: { gatewayKey: tile.key }
+      }, [
+        el("div", { className: "gateway-tile-top" }, [
+          el("span", { className: "gateway-tile-name", text: tile.name }),
+          el("span", { className: "pill-tag pill-tag--muted mono", text: tag })
+        ]),
+        el("span", { className: "gateway-tile-sub", text: tile.sub })
+      ]));
+    });
+    grid.replaceChildren(frag);
+
+    // 設定フォーム同期
+    const locSel = document.getElementById("settingWeatherLocation");
+    const freqSel = document.getElementById("settingSpeechFrequency");
+    if (locSel) locSel.value = mainData.settings.weatherLocation;
+    if (freqSel) freqSel.value = mainData.settings.speechFrequency;
+    document.querySelectorAll("[data-setting-gw]").forEach((input) => {
+      const key = input.dataset.settingGw;
+      input.value = mainData.settings.gateway[key] || DEFAULT_GATEWAY[key] || "";
+    });
+  }
+
+  function renderHomeDigest() {
+    const jst = getJstNow();
+
+    // 1. 学校・欠課アラート
+    const schoolBody = document.getElementById("digestSchoolBody");
+    const schoolFrag = document.createDocumentFragment();
+    const risks = computeAbsenceRisks().filter((r) => r.remain <= 1).slice(0, 2);
+    risks.forEach((r) => {
+      schoolFrag.appendChild(el("div", {
+        className: `hud-row${r.remain === 0 ? " hud-row--danger" : ""}`
+      }, [
+        el("div", { className: "row-main" }, [
+          el("span", { className: "row-title", text: r.subject }),
+          el("span", { className: "row-sub", text: `欠課 ${formatLossHalf(r.totalLoss)}/${r.limit / 2} · ${r.note}` })
+        ]),
+        el("span", {
+          className: `pill-tag ${r.remain === 0 ? "pill-tag--danger" : "pill-tag--muted"} mono`,
+          text: r.remain === 0 ? "! 上限" : `残${r.remain}`
+        })
+      ]));
+    });
+
+    const nearestDl = getMergedDeadlines(Date.now())[0];
+    if (nearestDl) {
+      const urgent = Number.isFinite(nearestDl.diffMs) && nearestDl.diffMs <= 24 * 3600 * 1000;
+      schoolFrag.appendChild(el("div", {
+        className: `hud-row${urgent ? " hud-row--danger" : ""}`
+      }, [
+        el("div", { className: "row-main" }, [
+          el("span", { className: "row-title", text: nearestDl.title }),
+          el("span", { className: "row-sub", text: `${nearestDl.sub}${nearestDl.date ? ` · ${nearestDl.date} ${nearestDl.time}` : ""}` })
+        ]),
+        el("span", {
+          className: `pill-tag ${urgent ? "pill-tag--danger" : "pill-tag--muted"} mono`,
+          text: formatDeadlineBadge(nearestDl, jst.dateStr)
+        })
+      ]));
+    }
+
+    if (schoolFrag.childNodes.length === 0) {
+      schoolFrag.appendChild(el("div", { className: "hud-empty", text: "現在、緊急の欠課リスクや締切はありません" }));
+    }
+    schoolBody.replaceChildren(schoolFrag);
+
+    // 2. 家計簿要約
+    const finBody = document.getElementById("digestFinanceBody");
+    const household = loadHouseholdData();
+    if (!household) {
+      finBody.replaceChildren(
+        el("div", { className: "hud-empty", text: "Muse連携待ちです。スナップショットが届くとここに表示されます" })
+      );
+    } else {
+      const totalOut = Number(household.totalOut);
+      const prevOut = Number(household.prevMonthOut);
+      const diff = (Number.isFinite(totalOut) && Number.isFinite(prevOut) && prevOut > 0) ? totalOut - prevOut : null;
+      const pct = diff !== null ? ((diff / prevOut) * 100).toFixed(1) : null;
+      const fillRatio = (Number.isFinite(totalOut) && Number.isFinite(prevOut) && prevOut > 0)
+        ? Math.max(0, Math.min(100, Math.round((totalOut / prevOut) * 100)))
+        : 0;
+      const updated = formatEpochJst(household.updatedAt, jst.dateStr);
+      finBody.replaceChildren(
+        el("div", { className: "kpi-top" }, [
+          el("span", { className: "kpi-value mono", text: Number.isFinite(totalOut) ? formatYen(totalOut) : "--" }),
+          diff !== null
+            ? el("span", {
+                className: "kpi-diff mono",
+                dataset: { over: String(diff > 0) },
+                text: `前月比 ${formatYen(diff, true)} (${diff > 0 ? "+" : ""}${pct}%)`
+              })
+            : null
+        ]),
+        el("div", { className: "meter-track", attrs: { "aria-hidden": "true" }, style: { marginTop: "6px" } }, [
+          el("div", {
+            className: `meter-fill${diff !== null && diff > 0 ? " meter-fill--danger" : ""}`,
+            style: { width: `${fillRatio}%` }
+          })
+        ]),
+        el("div", {
+          className: "row-sub mono",
+          style: { marginTop: "4px" },
+          text: `${household.month || "今月"}${updated ? ` · ${updated}取得` : ""}`
+        })
+      );
+    }
+
+    // 3. 進行中の依頼・最新つぶやき
+    const museBody = document.getElementById("digestMuseBody");
+    const museFrag = document.createDocumentFragment();
+    const activeReq = [...mainData.requests]
+      .filter((r) => r && r.status !== "完了")
+      .sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))[0];
+    if (activeReq) {
+      museFrag.appendChild(el("div", {
+        className: `hud-row${activeReq.status === "要確認" ? " hud-row--danger" : ""}`
+      }, [
+        el("div", { className: "row-main" }, [
+          el("span", { className: "row-title", text: activeReq.title || "(無題)" }),
+          el("span", { className: "row-sub", text: formatEpochJst(activeReq.at, jst.dateStr) })
+        ]),
+        el("span", {
+          className: `pill-tag ${activeReq.status === "要確認" ? "pill-tag--danger" : ""}`,
+          text: activeReq.status || "待機中"
+        })
+      ]));
+    }
+    const latestPost = [...mainData.posts].sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))[0];
+    if (latestPost) {
+      museFrag.appendChild(el("div", { className: "hud-row" }, [
+        el("div", { className: "row-main" }, [
+          el("span", { className: "row-title", text: latestPost.text || "" }),
+          el("span", { className: "row-sub", text: latestPost.reply?.text ? "うみ返信あり · つぶやき" : "返信待ち · つぶやき" })
+        ]),
+        el("button", {
+          type: "button",
+          className: "digest-link",
+          dataset: { jumpTab: "posts" },
+          text: "見る ›"
+        })
+      ]));
+    }
+    if (museFrag.childNodes.length === 0) {
+      museFrag.appendChild(el("div", { className: "hud-empty", text: "進行中の依頼やつぶやきはありません" }));
+    }
+    museBody.replaceChildren(museFrag);
+  }
+
+  function renderAllDataViews() {
+    const jst = getJstNow();
+    renderAbsenceRisks();
+    renderDeadlines();
+    renderTodayTimetable(jst);
+    renderWeekSchedule();
+    renderFinance();
+    renderDiary();
+    renderPosts();
+    renderRequests();
+    renderPartialPeriodsPicker();
+    renderRecordLogs();
+    renderGateway();
+    renderHomeDigest();
+    syncScheduleWithClock(jst);
+    rebuildSpeechQueue(true);
+  }
+
+  /* ============================================================
+     12. 入口（GATEWAY）アプリ優先起動
+     ============================================================ */
+  function isSafeHttpUrl(url) {
+    return typeof url === "string" && /^https?:\/\//i.test(url.trim());
+  }
+
+  function launchGateway(key) {
+    const url = (mainData.settings.gateway[key] || DEFAULT_GATEWAY[key] || "").trim();
+    if (!isSafeHttpUrl(url)) {
+      showToast("URLの形式が正しくありません");
+      return;
+    }
+    const scheme = APP_SCHEMES[key];
+    const isDefaultUrl = url === DEFAULT_GATEWAY[key];
+
+    if (scheme && isDefaultUrl) {
+      let left = false;
+      const cleanup = () => {
+        document.removeEventListener("visibilitychange", onVis);
+        window.removeEventListener("pagehide", onLeave);
+        window.removeEventListener("blur", onLeave);
+        clearTimeout(fallbackTimer);
+      };
+      const onLeave = () => {
+        left = true;
+        cleanup();
+      };
+      const onVis = () => {
+        if (document.hidden) onLeave();
+      };
+      document.addEventListener("visibilitychange", onVis);
+      window.addEventListener("pagehide", onLeave);
+      window.addEventListener("blur", onLeave);
+
+      const fallbackTimer = setTimeout(() => {
+        cleanup();
+        if (!left) {
+          window.open(url, "_blank", "noopener,noreferrer");
+        }
+      }, 1200);
+
+      try {
+        window.location.href = scheme;
+      } catch (_) {
+        cleanup();
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+      return;
+    }
+
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+
+  /* ============================================================
+     13. 画面遷移・シート開閉・フォーカス制御・URLハッシュ同期
+     ============================================================ */
+  function isFocusableVisible(node) {
+    if (!node || !node.isConnected || typeof node.focus !== "function") return false;
+    if (node.disabled) return false;
+    if (node.closest("[hidden], [inert]")) return false;
+    const cs = getComputedStyle(node);
+    if (cs.display === "none" || cs.visibility === "hidden") return false;
+    return node.getClientRects().length > 0;
+  }
+
+  function getFallbackFocusEl(closedOverlay, closedTab) {
+    const candidates = [];
+    if (closedOverlay === "weather") {
+      candidates.push(document.getElementById("weatherTriggerBtn"));
+    } else if (closedOverlay === "record") {
+      candidates.push(
+        document.getElementById(state.recView === "shift" ? "recordShiftBtn" : "recordAttendBtn")
+      );
+    } else if (closedOverlay === "gateway") {
+      candidates.push(
+        document.getElementById("orbGatewayBtn"),
+        document.getElementById("headerGatewayBtn")
+      );
+    } else if (closedOverlay === "requests") {
+      candidates.push(
+        document.getElementById("orbRequestsBtn"),
+        document.getElementById("headerRequestsBtn")
+      );
+    }
+    if (closedTab) {
+      candidates.push(document.querySelector(`[data-nav-tab="${closedTab}"]`));
+    }
+    candidates.push(document.querySelector(`[data-nav-tab="${state.activeTab}"]`));
+    candidates.push(document.querySelector('[data-nav-tab="home"]'));
+    return candidates.find(isFocusableVisible) || null;
+  }
+
+  function getVisiblePanelKey() {
+    if (state.activeOverlay) return state.activeOverlay;
+    if (state.activeTab !== "home") return state.activeTab;
+    return WIDE_PANE_MQ.matches ? "home-digest" : null;
+  }
+
+  function syncRecordTriggerAria() {
+    document.getElementById("recordAttendBtn").setAttribute(
+      "aria-expanded",
+      String(state.activeOverlay === "record" && state.recView === "attend")
+    );
+    document.getElementById("recordShiftBtn").setAttribute(
+      "aria-expanded",
+      String(state.activeOverlay === "record" && state.recView === "shift")
+    );
+  }
+
+  function syncUrlHash() {
+    const params = new URLSearchParams();
+    if (state.activeTab !== "home") params.set("tab", state.activeTab);
+    if (state.activeOverlay) params.set("overlay", state.activeOverlay);
+    if (state.activeTab === "school" && state.schoolView !== "today") params.set("view", state.schoolView);
+    if (state.activeTab === "finance" && state.finView !== "month") params.set("view", state.finView);
+    const hash = params.toString() ? `#${params.toString()}` : "#home";
+    if (window.location.hash !== hash) {
+      history.replaceState(null, "", hash);
+    }
+  }
+
+  function updateView(moveFocus = false) {
+    const panelKey = getVisiblePanelKey();
+    const isSheetOpen = Boolean(panelKey && panelKey !== "home-digest");
+    const isWidePermanent = WIDE_PANE_MQ.matches;
+
+    navButtons.forEach((btn) => {
+      const isCurrent = btn.dataset.navTab === state.activeTab;
+      if (isCurrent) {
+        btn.setAttribute("aria-current", "page");
+      } else {
+        btn.removeAttribute("aria-current");
+      }
+    });
+
+    document.getElementById("weatherTriggerBtn").setAttribute("aria-expanded", String(state.activeOverlay === "weather"));
+    syncRecordTriggerAria();
+    const gatewayOpen = String(state.activeOverlay === "gateway");
+    const requestsOpen = String(state.activeOverlay === "requests");
+    document.getElementById("orbGatewayBtn").setAttribute("aria-expanded", gatewayOpen);
+    document.getElementById("orbRequestsBtn").setAttribute("aria-expanded", requestsOpen);
+    const headerGatewayBtn = document.getElementById("headerGatewayBtn");
+    const headerRequestsBtn = document.getElementById("headerRequestsBtn");
+    if (headerGatewayBtn) headerGatewayBtn.setAttribute("aria-expanded", gatewayOpen);
+    if (headerRequestsBtn) headerRequestsBtn.setAttribute("aria-expanded", requestsOpen);
+
+    Object.entries(panels).forEach(([key, elNode]) => {
+      if (elNode) elNode.hidden = key !== panelKey;
+    });
+
+    hudShell.dataset.mobileSheetOpen = String(isSheetOpen);
+    sheetHost.dataset.open = String(isSheetOpen || isWidePermanent);
+    sheetHost.dataset.expanded = String(state.sheetExpanded && isSheetOpen);
+    sheetHost.inert = !(isSheetOpen || isWidePermanent);
+
+    document.querySelectorAll("[data-toggle-expand]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(state.sheetExpanded));
+      btn.textContent = state.sheetExpanded ? "通常" : "拡大";
+    });
+
+    const titleMap = {
+      home: "ホーム",
+      diary: "日記",
+      posts: "つぶやき",
+      school: "学校",
+      finance: "家計簿",
+      weather: "天気詳細",
+      record: "D1クイック記録",
+      gateway: "入口 GATEWAY",
+      requests: "依頼"
+    };
+    const currentName = titleMap[panelKey === "home-digest" || !panelKey ? "home" : panelKey] || "ホーム";
+    document.title = `${currentName} | うみHUD`;
+
+    if (moveFocus && panelKey && panels[panelKey]) {
+      const heading = panels[panelKey].querySelector("h2");
+      if (heading) heading.focus({ preventScroll: true });
+    }
+
+    syncUrlHash();
+  }
+
+  function selectNavTab(tab, triggerEl = null) {
+    state.activeOverlay = null;
+    state.activeTab = tab;
+    state.sheetExpanded = false;
+    state.lastTriggerEl = triggerEl;
+    updateView(tab !== "home");
+  }
+
+  function openOverlay(name, triggerEl) {
+    if (state.activeOverlay === name) {
+      closeCurrentSheet();
+      return;
+    }
+    state.lastTriggerEl = triggerEl || document.activeElement;
+    state.activeOverlay = name;
+    state.sheetExpanded = false;
+    updateView(true);
+  }
+
+  function openRecordOverlay(view, triggerEl) {
+    if (state.activeOverlay === "record" && state.recView === view) {
+      closeCurrentSheet();
+      return;
+    }
+    setRecordView(view);
+    if (state.activeOverlay !== "record") {
+      openOverlay("record", triggerEl);
+    } else {
+      state.lastTriggerEl = triggerEl || state.lastTriggerEl;
+      updateView(false);
+    }
+  }
+
+  function closeCurrentSheet() {
+    const closedOverlay = state.activeOverlay;
+    const closedTab = !closedOverlay && state.activeTab !== "home" ? state.activeTab : null;
+    if (closedOverlay) {
+      state.activeOverlay = null;
+    } else if (state.activeTab !== "home") {
+      state.activeTab = "home";
+    }
+    state.sheetExpanded = false;
+    updateView(false);
+
+    const returnTarget = isFocusableVisible(state.lastTriggerEl)
+      ? state.lastTriggerEl
+      : getFallbackFocusEl(closedOverlay, closedTab);
+    state.lastTriggerEl = null;
+    if (returnTarget) {
+      returnTarget.focus({ preventScroll: true });
+    }
+  }
+
+  /* ============================================================
+     14. サブタブ切替（ARIA Tablist準拠）
+     ============================================================ */
+  function syncTablistSelection(tabIds, activeId) {
+    tabIds.forEach((id) => {
+      const tab = document.getElementById(id);
+      if (!tab) return;
+      const active = id === activeId;
+      tab.setAttribute("aria-selected", String(active));
+      tab.setAttribute("tabindex", active ? "0" : "-1");
+    });
+  }
+
+  function setSchoolView(view) {
+    state.schoolView = view;
+    syncTablistSelection(["schoolTabToday", "schoolTabWeek"], view === "today" ? "schoolTabToday" : "schoolTabWeek");
+    document.getElementById("schoolViewToday").hidden = view !== "today";
+    document.getElementById("schoolViewWeek").hidden = view !== "week";
+    syncUrlHash();
+  }
+
+  function setFinanceView(view) {
+    state.finView = view;
+    const activeId = view === "assets" ? "finTabAssets" : view === "search" ? "finTabSearch" : "finTabMonth";
+    syncTablistSelection(["finTabMonth", "finTabAssets", "finTabSearch"], activeId);
+    document.getElementById("finViewMonth").hidden = view !== "month";
+    document.getElementById("finViewAssets").hidden = view !== "assets";
+    document.getElementById("finViewSearch").hidden = view !== "search";
+    syncUrlHash();
+  }
+
+  function setRecordView(view) {
+    state.recView = view;
+    syncTablistSelection(["recTabAttend", "recTabShift"], view === "attend" ? "recTabAttend" : "recTabShift");
+    document.getElementById("attendForm").hidden = view !== "attend";
+    document.getElementById("shiftForm").hidden = view !== "shift";
+    syncRecordTriggerAria();
+  }
+
+  function setRequestView(view) {
+    state.reqView = view;
+    const activeId = view === "active" ? "reqTabActive" : "reqTabDone";
+    syncTablistSelection(["reqTabActive", "reqTabDone"], activeId);
+    document.getElementById("reqList").setAttribute("aria-labelledby", activeId);
+    renderRequests();
+  }
+
+  /* ============================================================
+     15. イベントリスナー登録
+     ============================================================ */
+  navButtons.forEach((btn) => {
+    btn.addEventListener("click", () => selectNavTab(btn.dataset.navTab, null));
+  });
+
+  document.getElementById("weatherTriggerBtn").addEventListener("click", (e) => {
+    openOverlay("weather", e.currentTarget);
+  });
+  document.getElementById("weatherRefreshBtn").addEventListener("click", () => {
+    refreshWeather(true);
+  });
+  document.getElementById("nextScheduleBtn").addEventListener("click", (e) => {
+    selectNavTab("school", e.currentTarget);
+    setSchoolView("today");
+  });
+  document.getElementById("recordAttendBtn").addEventListener("click", (e) => {
+    openRecordOverlay("attend", e.currentTarget);
+  });
+  document.getElementById("recordShiftBtn").addEventListener("click", (e) => {
+    openRecordOverlay("shift", e.currentTarget);
+  });
+  document.getElementById("orbGatewayBtn").addEventListener("click", (e) => {
+    openOverlay("gateway", e.currentTarget);
+  });
+  document.getElementById("orbRequestsBtn").addEventListener("click", (e) => {
+    openOverlay("requests", e.currentTarget);
+  });
+  document.getElementById("headerGatewayBtn").addEventListener("click", (e) => {
+    openOverlay("gateway", e.currentTarget);
+  });
+  document.getElementById("headerRequestsBtn").addEventListener("click", (e) => {
+    openOverlay("requests", e.currentTarget);
+  });
+
+  document.querySelectorAll("[data-close-sheet]").forEach((btn) => {
+    btn.addEventListener("click", closeCurrentSheet);
+  });
+  document.querySelectorAll("[data-toggle-expand]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.sheetExpanded = !state.sheetExpanded;
+      updateView(false);
+    });
+  });
+
+  // PCホーム要約からのジャンプ（動的生成ボタンも含め委譲）
+  document.getElementById("panel-home-digest").addEventListener("click", (e) => {
+    const tabBtn = e.target.closest("[data-jump-tab]");
+    if (tabBtn) {
+      selectNavTab(tabBtn.dataset.jumpTab, null);
+      return;
+    }
+    const ovBtn = e.target.closest("[data-open-overlay]");
+    if (ovBtn) {
+      openOverlay(ovBtn.dataset.openOverlay, ovBtn);
+    }
+  });
+
+  // 吹き出しタップで優先度キュー巡回
+  document.getElementById("speechBtn").addEventListener("click", () => {
+    if (state.speechQueue.length <= 1) return;
+    state.speechIndex = (state.speechIndex + 1) % state.speechQueue.length;
+    renderSpeech();
+  });
+
+  // 学校シート：サブタブ・曜日・自前予定追加/削除
+  document.querySelectorAll("[data-school-view]").forEach((btn) => {
+    btn.addEventListener("click", () => setSchoolView(btn.dataset.schoolView));
+  });
+  document.getElementById("weekdayPills").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-weekday]");
+    if (!btn) return;
+    state.selectedWeekday = btn.dataset.weekday;
+    updateWeekdayPillsState();
+    renderWeekSchedule();
+  });
+
+  const scheduleAddToggleBtn = document.getElementById("scheduleAddToggleBtn");
+  const scheduleAddForm = document.getElementById("scheduleAddForm");
+  scheduleAddToggleBtn.addEventListener("click", () => {
+    const nextOpen = scheduleAddForm.hidden;
+    scheduleAddForm.hidden = !nextOpen;
+    scheduleAddToggleBtn.setAttribute("aria-expanded", String(nextOpen));
+    if (nextOpen) {
+      const weekMap = getWeekDateMap(getJstNow());
+      document.getElementById("schedDateInput").value = weekMap[state.selectedWeekday] || getJstNow().dateStr;
+      document.getElementById("schedTitleInput").focus();
+    }
+  });
+  document.getElementById("scheduleAddCancelBtn").addEventListener("click", () => {
+    scheduleAddForm.hidden = true;
+    scheduleAddToggleBtn.setAttribute("aria-expanded", "false");
+  });
+  scheduleAddForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const date = document.getElementById("schedDateInput").value;
+    const timeVal = document.getElementById("schedTimeInput").value.trim();
+    const kind = document.getElementById("schedKindInput").value || "other";
+    const title = document.getElementById("schedTitleInput").value.trim();
+    if (!date || !title) return;
+    mainData.schedule.push({
+      id: genId("sch"),
+      date,
+      time: timeVal || null,
+      title,
+      kind
+    });
+    if (saveMainData()) {
+      document.getElementById("schedTitleInput").value = "";
+      document.getElementById("schedTimeInput").value = "";
+      scheduleAddForm.hidden = true;
+      scheduleAddToggleBtn.setAttribute("aria-expanded", "false");
+      renderAllDataViews();
+      showToast("予定を追加しました");
+    }
+  });
+
+  document.getElementById("panel-school").addEventListener("click", (e) => {
+    const delBtn = e.target.closest("[data-delete-schedule]");
+    if (!delBtn) return;
+    const id = delBtn.dataset.deleteSchedule;
+    const before = mainData.schedule.length;
+    mainData.schedule = mainData.schedule.filter((s) => String(s.id) !== id);
+    if (mainData.schedule.length !== before && saveMainData()) {
+      renderAllDataViews();
+      showToast("予定を削除しました");
+    }
+  });
+
+  // 家計簿シート
+  document.querySelectorAll("[data-fin-view]").forEach((btn) => {
+    btn.addEventListener("click", () => setFinanceView(btn.dataset.finView));
+  });
+  document.getElementById("maskAssetsBtn").addEventListener("click", () => {
+    state.maskAssets = !state.maskAssets;
+    renderFinanceAssets();
+  });
+  document.getElementById("finSearchInput").addEventListener("input", (e) => {
+    state.finQuery = e.target.value;
+    renderFinanceTxList();
+  });
+  document.getElementById("finCategoryFilters").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-fin-cat]");
+    if (!btn) return;
+    state.finCategory = btn.dataset.finCat;
+    document.querySelectorAll("#finCategoryFilters [data-fin-cat]").forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.dataset.finCat === state.finCategory));
+    });
+    renderFinanceTxList();
+  });
+  document.getElementById("finClearSearchBtn").addEventListener("click", () => {
+    state.finQuery = "";
+    state.finCategory = "すべて";
+    document.getElementById("finSearchInput").value = "";
+    document.querySelectorAll("#finCategoryFilters [data-fin-cat]").forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.dataset.finCat === state.finCategory));
+    });
+    renderFinanceTxList();
+  });
+
+  // 記録シート（出席 & バイト打刻）
+  document.querySelectorAll("[data-rec-view]").forEach((btn) => {
+    btn.addEventListener("click", () => setRecordView(btn.dataset.recView));
+  });
+  document.querySelectorAll("[data-attend-status]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.attendStatus = btn.dataset.attendStatus;
+      document.querySelectorAll("[data-attend-status]").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b === btn));
+      });
+      document.getElementById("partialPeriodsBox").hidden = state.attendStatus !== "partial";
+      if (state.attendStatus === "partial") {
+        renderPartialPeriodsPicker();
+      }
+    });
+  });
+  document.getElementById("periodPickerGrid").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-period]");
+    if (!btn || btn.disabled) return;
+    const p = btn.dataset.period;
+    const cur = state.partialPeriods[p] || "present";
+    const next = PARTIAL_CYCLE[(PARTIAL_CYCLE.indexOf(cur) + 1) % PARTIAL_CYCLE.length];
+    state.partialPeriods[p] = next;
+    renderPartialPeriodsPicker();
+  });
+  document.querySelectorAll("[data-shift-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.shiftAction = btn.dataset.shiftAction;
+      document.querySelectorAll("[data-shift-action]").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b === btn));
+      });
+    });
+  });
+
+  document.getElementById("attendForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const jst = getJstNow();
+    const memoEl = document.getElementById("attendMemo");
+    const memo = memoEl.value.trim();
+    const type = state.attendStatus;
+
+    const periodsToSave = {};
+    if (type === "partial") {
+      const daySlots = getDayClassSlots(jst.wdJp).filter((s) => !s.isHR);
+      if (daySlots.length > 0) {
+        daySlots.forEach((s) => {
+          periodsToSave[String(s.period)] = state.partialPeriods[String(s.period)] || "present";
+        });
+      } else {
+        ["1", "2", "3", "4"].forEach((p) => {
+          periodsToSave[p] = state.partialPeriods[p] || "present";
+        });
+      }
+    }
+
+    mainData.attendance[jst.dateStr] = {
+      type,
+      periods: periodsToSave,
+      updatedAt: Date.now(),
+      ...(memo ? { memo } : {})
+    };
+
+    if (saveMainData()) {
+      mirrorAttendanceToPanelAndChrono(jst.dateStr, jst.wdJp, type, periodsToSave);
+      memoEl.value = "";
+      renderAllDataViews();
+      showToast(`出席（${ATTEND_LABELS[type] || type}）を記録しました`);
+    }
+  });
+
+  document.getElementById("shiftForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const jst = getJstNow();
+    const memoEl = document.getElementById("shiftMemo");
+    const memo = memoEl.value.trim();
+    const action = state.shiftAction;
+
+    if (!mainData.work[jst.dateStr] || typeof mainData.work[jst.dateStr] !== "object") {
+      mainData.work[jst.dateStr] = { in: null, breaks: [], out: null, memo: "" };
+    }
+    const entry = mainData.work[jst.dateStr];
+    if (!Array.isArray(entry.breaks)) entry.breaks = [];
+
+    if (action === "出勤") {
+      entry.in = jst.hmText;
+    } else if (action === "休憩開始") {
+      entry.breaks.push({ start: jst.hmText, end: null });
+    } else if (action === "休憩終了") {
+      const openBreak = [...entry.breaks].reverse().find((b) => b && b.start && !b.end);
+      if (openBreak) {
+        openBreak.end = jst.hmText;
+      } else {
+        entry.breaks.push({ start: jst.hmText, end: jst.hmText });
+      }
+    } else if (action === "退勤") {
+      entry.out = jst.hmText;
+    }
+    if (memo) {
+      entry.memo = entry.memo ? `${entry.memo} / ${memo}` : memo;
+    }
+
+    if (saveMainData()) {
+      memoEl.value = "";
+      renderRecordLogs();
+      showToast(`バイト「${action}」(${jst.hmText})を記録しました`);
+    }
+  });
+
+  // 日記 CRUD
+  const diaryForm = document.getElementById("diaryForm");
+  const diaryEditId = document.getElementById("diaryEditId");
+  const diaryTitleInput = document.getElementById("diaryTitleInput");
+  const diaryInput = document.getElementById("diaryInput");
+  const diarySubmitBtn = document.getElementById("diarySubmitBtn");
+  const diaryCancelEditBtn = document.getElementById("diaryCancelEditBtn");
+
+  function resetDiaryForm() {
+    diaryEditId.value = "";
+    diaryTitleInput.value = "";
+    diaryInput.value = "";
+    diarySubmitBtn.textContent = "日記へ追記する";
+    diaryCancelEditBtn.hidden = true;
+  }
+
+  diaryCancelEditBtn.addEventListener("click", resetDiaryForm);
+
+  diaryForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const body = diaryInput.value.trim();
+    const title = diaryTitleInput.value.trim();
+    if (!body) return;
+    const editId = diaryEditId.value;
+    const nowTs = Date.now();
+    if (editId) {
+      const target = mainData.diary.find((d) => String(d.id) === editId);
+      if (target) {
+        target.title = title;
+        target.body = body;
+        target.updatedAt = nowTs;
+      }
+    } else {
+      const jst = getJstNow();
+      mainData.diary.unshift({
+        id: genId("diary"),
+        date: jst.dateStr,
+        title,
+        body,
+        updatedAt: nowTs
+      });
+    }
+    if (saveMainData()) {
+      resetDiaryForm();
+      renderDiary();
+      showToast(editId ? "日記を更新しました" : "日記を保存しました");
+    }
+  });
+
+  document.getElementById("diaryList").addEventListener("click", (e) => {
+    const editBtn = e.target.closest("[data-edit-diary]");
+    if (editBtn) {
+      const entry = mainData.diary.find((d) => String(d.id) === editBtn.dataset.editDiary);
+      if (!entry) return;
+      diaryEditId.value = entry.id;
+      diaryTitleInput.value = entry.title || "";
+      diaryInput.value = entry.body || "";
+      diarySubmitBtn.textContent = "日記を更新する";
+      diaryCancelEditBtn.hidden = false;
+      diaryInput.focus();
+      return;
+    }
+    const delBtn = e.target.closest("[data-delete-diary]");
+    if (delBtn) {
+      const id = delBtn.dataset.deleteDiary;
+      mainData.diary = mainData.diary.filter((d) => String(d.id) !== id);
+      if (diaryEditId.value === id) resetDiaryForm();
+      if (saveMainData()) {
+        renderDiary();
+        showToast("日記を削除しました");
+      }
+    }
+  });
+
+  // つぶやき CRUD & autoPost設定
+  document.getElementById("postForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = document.getElementById("postInput");
+    const text = input.value.trim();
+    if (!text) return;
+    mainData.posts.unshift({
+      id: genId("post"),
+      at: Date.now(),
+      text,
+      star: false,
+      reply: null
+    });
+    if (saveMainData()) {
+      input.value = "";
+      renderPosts();
+      renderHomeDigest();
+      showToast("つぶやきを保存しました");
+    }
+  });
+
+  document.getElementById("postsList").addEventListener("click", (e) => {
+    const starBtn = e.target.closest("[data-star-post]");
+    if (starBtn) {
+      const target = mainData.posts.find((p) => String(p.id) === starBtn.dataset.starPost);
+      if (!target) return;
+      target.star = !target.star;
+      if (saveMainData()) {
+        renderPosts();
+      }
+      return;
+    }
+    const delBtn = e.target.closest("[data-delete-post]");
+    if (delBtn) {
+      const id = delBtn.dataset.deletePost;
+      mainData.posts = mainData.posts.filter((p) => String(p.id) !== id);
+      if (saveMainData()) {
+        renderPosts();
+        renderHomeDigest();
+        showToast("つぶやきを削除しました");
+      }
+    }
+  });
+
+  document.getElementById("autoPostToggleBtn").addEventListener("click", () => {
+    mainData.settings.autoPost = !mainData.settings.autoPost;
+    if (saveMainData()) {
+      renderPosts();
+      showToast(`自動つぶやき設定を${mainData.settings.autoPost ? "ON" : "OFF"}にしました`);
+    }
+  });
+
+  // 入口（GATEWAY）起動 & 設定保存
+  document.getElementById("panel-gateway").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-gateway-key]");
+    if (!btn) return;
+    launchGateway(btn.dataset.gatewayKey);
+  });
+
+  document.getElementById("hudSettingsForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const loc = document.getElementById("settingWeatherLocation").value;
+    const freq = document.getElementById("settingSpeechFrequency").value;
+    mainData.settings.weatherLocation = loc === "hayato" ? "hayato" : "kagoshima";
+    mainData.settings.speechFrequency = freq === "quiet" ? "quiet" : "normal";
+
+    document.querySelectorAll("[data-setting-gw]").forEach((input) => {
+      const key = input.dataset.settingGw;
+      const val = input.value.trim();
+      mainData.settings.gateway[key] = isSafeHttpUrl(val) ? val : DEFAULT_GATEWAY[key];
+    });
+
+    if (saveMainData()) {
+      renderGateway();
+      renderWeather();
+      rebuildSpeechQueue(false);
+      showToast("設定を保存しました");
+    }
+  });
+
+  document.getElementById("resetGatewaySettingsBtn").addEventListener("click", () => {
+    mainData.settings.gateway = { ...DEFAULT_GATEWAY };
+    mainData.settings.weatherLocation = "kagoshima";
+    mainData.settings.speechFrequency = "normal";
+    if (saveMainData()) {
+      renderGateway();
+      renderWeather();
+      rebuildSpeechQueue(false);
+      showToast("設定を既定値に戻しました");
+    }
+  });
+
+  // 依頼 CRUD
+  document.querySelectorAll("[data-req-view]").forEach((btn) => {
+    btn.addEventListener("click", () => setRequestView(btn.dataset.reqView));
+  });
+
+  const newRequestBtn = document.getElementById("newRequestBtn");
+  const requestForm = document.getElementById("requestForm");
+  newRequestBtn.addEventListener("click", () => {
+    const nextOpen = requestForm.hidden;
+    requestForm.hidden = !nextOpen;
+    newRequestBtn.setAttribute("aria-expanded", String(nextOpen));
+    if (nextOpen) document.getElementById("reqTitleInput").focus();
+  });
+  document.getElementById("reqCancelBtn").addEventListener("click", () => {
+    requestForm.hidden = true;
+    newRequestBtn.setAttribute("aria-expanded", "false");
+  });
+  requestForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const titleEl = document.getElementById("reqTitleInput");
+    const bodyEl = document.getElementById("reqBodyInput");
+    const title = titleEl.value.trim();
+    const body = bodyEl.value.trim();
+    if (!title) return;
+    mainData.requests.unshift({
+      id: genId("req"),
+      at: Date.now(),
+      title,
+      body,
+      status: "待機中",
+      note: ""
+    });
+    if (saveMainData()) {
+      titleEl.value = "";
+      bodyEl.value = "";
+      requestForm.hidden = true;
+      newRequestBtn.setAttribute("aria-expanded", "false");
+      state.reqView = "active";
+      setRequestView("active");
+      renderHomeDigest();
+      rebuildSpeechQueue(true);
+      showToast("依頼を送信しました（待機中）");
+    }
+  });
+
+  document.getElementById("reqList").addEventListener("click", (e) => {
+    const delBtn = e.target.closest("[data-delete-request]");
+    if (!delBtn) return;
+    const id = delBtn.dataset.deleteRequest;
+    mainData.requests = mainData.requests.filter((r) => String(r.id) !== id);
+    if (saveMainData()) {
+      renderRequests();
+      renderHomeDigest();
+      rebuildSpeechQueue(false);
+      showToast("依頼を削除しました");
+    }
+  });
+
+  // Tablist キーボード操作
+  document.querySelectorAll('[role="tablist"]').forEach((tablist) => {
+    tablist.addEventListener("keydown", (e) => {
+      const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+      if (!keys.includes(e.key)) return;
+      const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+      const idx = tabs.indexOf(document.activeElement);
+      if (idx < 0) return;
+      e.preventDefault();
+      let nextIdx = idx;
+      if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+      else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = tabs.length - 1;
+      const next = tabs[nextIdx];
+      next.focus();
+      next.click();
+    });
+  });
+
+  // Escapeキー
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (state.activeOverlay || (!WIDE_PANE_MQ.matches && state.activeTab !== "home")) {
+      closeCurrentSheet();
+    }
+  });
+
+  WIDE_PANE_MQ.addEventListener("change", () => updateView(false));
+
+  // 他タブ・D1プルによる最新化
+  window.addEventListener("storage", (e) => {
+    if ([MAIN_KEY, HOUSEHOLD_KEY, TIMETABLE_KEY, CHRONO_KEY, DEADLINE_KEY].includes(e.key)) {
+      reloadMainData();
+      renderAllDataViews();
+    }
+  });
+
+  window.addEventListener("dt-d1-sync-status", (e) => {
+    const key = e.detail?.appKey;
+    if (["umi_hud", "timetable", "calendar", "deadline"].includes(key)) {
+      reloadMainData();
+      renderAllDataViews();
+    }
+  });
+
+  window.addEventListener("dt-d1-before-reload", (e) => {
+    const key = e.detail?.appKey;
+    if (["umi_hud", "timetable", "calendar", "deadline"].includes(key)) {
+      e.preventDefault();
+      reloadMainData();
+      renderAllDataViews();
+    }
+  });
+
+  function restoreFromHash() {
+    const raw = window.location.hash.replace(/^#/, "");
+    if (!raw || raw === "home") return;
+    const params = new URLSearchParams(raw);
+    const tab = params.get("tab");
+    const overlay = params.get("overlay");
+    const view = params.get("view");
+    if (["home", "diary", "posts", "school", "finance"].includes(tab)) {
+      state.activeTab = tab;
+    }
+    if (["weather", "record", "gateway", "requests"].includes(overlay)) {
+      state.activeOverlay = overlay;
+    }
+    if (tab === "school" && view === "week") setSchoolView("week");
+    if (tab === "finance" && ["assets", "search"].includes(view)) setFinanceView(view);
+  }
+
+  /* ============================================================
+     16. 初期化
+     ============================================================ */
+  const initJst = getJstNow();
+  state.selectedWeekday = initJst.wdJp;
+  initWeekdayPills();
+  renderAllDataViews();
+  updateClock();
+  scheduleClockTick();
+  restoreFromHash();
+  updateView(false);
+
+  // 起動時に他アプリ最新化を試行（未接続なら無視）
+  syncExternalApp("timetable");
+  syncExternalApp("calendar");
+
+  // Open-Meteo 天気取得 & 30分ごと更新
+  refreshWeather(false);
+  setInterval(() => {
+    if (!document.hidden) refreshWeather(false);
+  }, 30 * 60 * 1000);
+})();

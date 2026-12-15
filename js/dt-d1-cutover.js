@@ -40,7 +40,7 @@
     ['shift_clock', /^dt_shift_clock_/i], ['taskmanage', /^dt_taskmanage_/i],
     ['math_memo', /^dt_(?:0723_)?math_memo_/i], ['ritual_grid', /^dt_ritual_grid_/i],
     ['oshi', /^dt_oshi_/i], ['habit_heatmap', /^dt_heatmap_v\d+$/i],
-    ['biome_archive', /^dt_biome_archive_/i]
+    ['biome_archive', /^dt_biome_archive_/i], ['umi_hud', /^dt_umi_hud_/i]
   ];
   const SPECIAL_KEYS = [
     [/^dt_score_book_v1$/, 'score_book'],

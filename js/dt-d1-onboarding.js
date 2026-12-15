@@ -13,7 +13,7 @@
     'task_calendar', 'calendar', 'report_card', 'deadline', 'tasklist',
     'payment', 'vocal_range', 'library', 'attendance', 'weight_log',
     'shift_clock', 'taskmanage', 'math_memo', 'ritual_grid', 'oshi',
-    'habit_heatmap', 'biome_archive', 'focus_lab'
+    'habit_heatmap', 'biome_archive', 'focus_lab', 'umi_hud'
   ];
 
   function remoteRecordToCandidateEntry(record) {
