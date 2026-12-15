@@ -122,7 +122,6 @@
     recView: "attend",
     attendStatus: "present",
     partialPeriods: { "1": "present", "2": "present", "3": "present", "4": "present" },
-    shiftAction: "出勤",
     reqView: "active",
     answerEditingId: null,
     lastTriggerEl: null,
@@ -2340,6 +2339,26 @@
       shiftStatusEl.textContent = todayShift && todayShift.time ? `予定 ${todayShift.time}` : "未打刻";
     }
 
+    // 打刻チップの押下状態は「本日その区分が記録済みか」を表す（1タップ方式）
+    const openBreakNow = todayWork && Array.isArray(todayWork.breaks)
+      ? todayWork.breaks.find((b) => b && b.start && !b.end)
+      : null;
+    const shiftPressed = {
+      "出勤": Boolean(todayWork && todayWork.in),
+      "休憩開始": Boolean(openBreakNow),
+      "休憩終了": Boolean(todayWork && Array.isArray(todayWork.breaks) && todayWork.breaks.some((b) => b && b.end)),
+      "退勤": Boolean(todayWork && todayWork.out)
+    };
+    document.querySelectorAll("[data-shift-action]").forEach((b) => {
+      b.setAttribute("aria-pressed", String(Boolean(shiftPressed[b.dataset.shiftAction])));
+    });
+
+    // メモ欄には本日の保存済みメモを初期表示する（入力中は上書きしない）
+    const shiftMemoEl = document.getElementById("shiftMemo");
+    if (shiftMemoEl && document.activeElement !== shiftMemoEl) {
+      shiftMemoEl.value = todayWork && typeof todayWork.memo === "string" ? todayWork.memo : "";
+    }
+
     // 本日の記録ログ
     const logs = [];
     if (todayAtt) {
@@ -3115,12 +3134,10 @@
     state.partialPeriods[p] = next;
     renderPartialPeriodsPicker();
   });
+  // バイト打刻は1タップ方式：チップを押した瞬間に現在時刻で即時記録する
   document.querySelectorAll("[data-shift-action]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.shiftAction = btn.dataset.shiftAction;
-      document.querySelectorAll("[data-shift-action]").forEach((b) => {
-        b.setAttribute("aria-pressed", String(b === btn));
-      });
+      recordShiftStamp(btn.dataset.shiftAction);
     });
   });
 
@@ -3160,12 +3177,10 @@
     }
   });
 
-  document.getElementById("shiftForm").addEventListener("submit", (e) => {
-    e.preventDefault();
+  // 1タップ打刻：タップした瞬間の時刻で work[日付] へ保存し、shift_clock へミラーする。
+  // 同じ区分をもう一度タップすると、その時刻で打ち直し（上書き）になる。
+  function recordShiftStamp(action) {
     const jst = getJstNow();
-    const memoEl = document.getElementById("shiftMemo");
-    const memo = memoEl.value.trim();
-    const action = state.shiftAction;
 
     const prevWorkEntry = mainData.work[jst.dateStr] && typeof mainData.work[jst.dateStr] === "object"
       ? JSON.parse(JSON.stringify(mainData.work[jst.dateStr]))
@@ -3190,17 +3205,43 @@
       }
     } else if (action === "退勤") {
       entry.out = jst.hmText;
-    }
-    if (memo) {
-      entry.memo = entry.memo ? `${entry.memo} / ${memo}` : memo;
+    } else {
+      return;
     }
     entry.updatedAt = Date.now();
 
     if (saveMainData()) {
       mirrorWorkToShiftClock(jst.dateStr, prevWorkEntry, entry);
-      memoEl.value = "";
       renderRecordLogs();
       showToast(`バイト「${action}」(${jst.hmText})を記録しました`);
+    }
+  }
+
+  // メモは打刻とは独立に、後から付ける／直せる（フォーム送信＝メモだけ保存）
+  document.getElementById("shiftForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const jst = getJstNow();
+    const memoEl = document.getElementById("shiftMemo");
+    const memo = memoEl.value.trim();
+
+    const prevWorkEntry = mainData.work[jst.dateStr] && typeof mainData.work[jst.dateStr] === "object"
+      ? JSON.parse(JSON.stringify(mainData.work[jst.dateStr]))
+      : null;
+
+    if (!mainData.work[jst.dateStr] || typeof mainData.work[jst.dateStr] !== "object") {
+      if (!memo) return;
+      mainData.work[jst.dateStr] = { in: null, breaks: [], out: null, memo: "" };
+    }
+    const entry = mainData.work[jst.dateStr];
+    if (!Array.isArray(entry.breaks)) entry.breaks = [];
+    if ((entry.memo || "") === memo) return;
+    entry.memo = memo;
+    entry.updatedAt = Date.now();
+
+    if (saveMainData()) {
+      mirrorWorkToShiftClock(jst.dateStr, prevWorkEntry, entry);
+      renderRecordLogs();
+      showToast(memo ? "メモを保存しました" : "メモを削除しました");
     }
   });
 
@@ -3542,9 +3583,38 @@
   }
 
   /* ============================================================
+     15.5 待機モーション動画（読込失敗・自動再生不可・モーション抑制時は静止画のまま）
+     ============================================================ */
+  function initAvatarVideo() {
+    const video = document.getElementById("umiAvatarVideo");
+    if (!video) return;
+    const disable = () => {
+      video.classList.add("umi-avatar-video--off");
+      video.removeAttribute("autoplay");
+      try { video.pause(); } catch (_) { /* noop */ }
+    };
+    // <source> の error はバブルしないため capture で受ける
+    video.addEventListener("error", disable, true);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      disable();
+      return;
+    }
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      // 自動再生が拒否されたら動画を消し、下の静止画（従来表示）に戻す
+      playPromise.catch(() => disable());
+    }
+    window.setTimeout(() => {
+      // 6秒経っても読み込みが進んでいない（ソース無し等）場合は静止画に戻す
+      if (video.readyState < 2 && video.networkState !== 2) disable();
+    }, 6000);
+  }
+
+  /* ============================================================
      16. 初期化
      ============================================================ */
   const initJst = getJstNow();
+  initAvatarVideo();
   state.selectedWeekday = initJst.wdJp;
   initWeekdayPills();
   renderAllDataViews();
