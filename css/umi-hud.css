@@ -780,7 +780,10 @@ ul, ol {
   max-width: min(84%, 310px);
   object-fit: contain;
   object-position: center top;
-  pointer-events: none;
+  /* タップで笑顔クリップを再生するため、ラッパだけはタップを受ける（中の動画は受けない） */
+  pointer-events: auto;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
   user-select: none;
   /* 立ち絵の濃紺背景を #051224 に継ぎ目ゼロで溶かし二重リングを周囲に際立たせる */
   -webkit-mask-image:
@@ -793,9 +796,11 @@ ul, ol {
   mask-composite: intersect;
 }
 
-/* 待機モーション動画レイヤー: .umi-avatar の寸法・マスク・object-fit はラッパが担い、
-   中の静止画（従来表示そのまま）と動画を同じ箱に重ねる。動画が読めない/再生できない時は
-   JS が .umi-avatar-video--off を付けて動画だけを消し、静止画表示に戻す */
+/* モーション動画レイヤー: .umi-avatar の寸法・マスク・object-fit はラッパが担い、
+   中の静止画（従来表示そのまま）と動画2本（待機ループ／笑顔）を同じ箱に重ねる。
+   既定は opacity 0 で静止画だけが見え、再生時だけ JS が --on を付けて約0.6秒で
+   クロスフェードする（静止画と動画は同じ構図なので滑らかに切り替わって見える）。
+   動画が読めない/再生できない時は JS が --off を付けて動画を消し、静止画表示に戻す */
 .umi-avatar-media {
   display: block;
   width: 100%;
@@ -808,6 +813,12 @@ ul, ol {
   inset: 0;
   /* 動画は 9:16・静止画は 1:2 で箱より少し横広のため、cover で縦を合わせ左右の濃紺余白だけを落とす */
   object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.6s ease;
+  pointer-events: none;
+}
+.umi-avatar-video--on {
+  opacity: 1;
 }
 .umi-avatar-video--off {
   display: none;

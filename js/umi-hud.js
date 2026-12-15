@@ -3583,31 +3583,176 @@
   }
 
   /* ============================================================
-     15.5 待機モーション動画（読込失敗・自動再生不可・モーション抑制時は静止画のまま）
+     15.5 アバターモーション（状態機械: still / idle / smile）
+     既定は静止画（still）のまま。18〜40秒に1回だけ待機ループを
+     1周再生し（idle）、タップで笑顔クリップを再生する（smile）。
+     切り替えは静止画の上への約0.6秒クロスフェード。
+     動画エラー・再生拒否・モーション抑制時はレパートリー全体を
+     無効化し、従来どおり静止画だけの表示に戻す。
      ============================================================ */
   function initAvatarVideo() {
-    const video = document.getElementById("umiAvatarVideo");
-    if (!video) return;
-    const disable = () => {
-      video.classList.add("umi-avatar-video--off");
-      video.removeAttribute("autoplay");
-      try { video.pause(); } catch (_) { /* noop */ }
-    };
-    // <source> の error はバブルしないため capture で受ける
-    video.addEventListener("error", disable, true);
+    const wrap = document.getElementById("umiAvatarWrap");
+    const idleVideo = document.getElementById("umiAvatarIdle");
+    const smileVideo = document.getElementById("umiAvatarSmile");
+    if (!wrap || !idleVideo || !smileVideo) return;
+    const videos = [idleVideo, smileVideo];
+    const FADE_MS = 650;         // CSS の opacity transition（0.6s）＋余裕
+    const SMILE_HOLD_MS = 1200;  // 笑顔の最終フレームを保持する時間
+    const CLIP_MS = 8000;        // 両クリップとも8秒
+    let state = "still";         // still | idle | smile | disabled
+    let finishing = false;       // フェードアウト中（タップ・次回予約を受けない）
+    let idleTimer = null;
+    let actionTimer = null;
+
+    const shellEl = document.getElementById("hudShell");
+    const sheetOpen = () => !!shellEl && shellEl.dataset.mobileSheetOpen === "true";
+    const blocked = () => document.hidden || sheetOpen();
+    const activeVideo = () => (state === "idle" ? idleVideo : state === "smile" ? smileVideo : null);
+
+    function clearIdleTimer() {
+      if (idleTimer !== null) { window.clearTimeout(idleTimer); idleTimer = null; }
+    }
+    function clearActionTimer() {
+      if (actionTimer !== null) { window.clearTimeout(actionTimer); actionTimer = null; }
+    }
+
+    // レパートリー全体の無効化（従来の静止画表示に完全に戻す）
+    function disable() {
+      if (state === "disabled") return;
+      state = "disabled";
+      finishing = false;
+      clearIdleTimer();
+      clearActionTimer();
+      videos.forEach((v) => {
+        v.classList.remove("umi-avatar-video--on");
+        v.classList.add("umi-avatar-video--off");
+        try { v.pause(); } catch (_) { /* noop */ }
+      });
+    }
+
+    function scheduleIdle(delayMs) {
+      clearIdleTimer();
+      if (state === "disabled") return;
+      const wait = typeof delayMs === "number" ? delayMs : 18000 + Math.random() * 22000;
+      idleTimer = window.setTimeout(onIdleTimer, wait);
+    }
+
+    function onIdleTimer() {
+      idleTimer = null;
+      if (state !== "still" || finishing) return;
+      if (blocked()) { scheduleIdle(5000); return; }  // 隠れている/シート中は少し後に再試行
+      playClip("idle");
+    }
+
+    function playClip(kind) {
+      const video = kind === "idle" ? idleVideo : smileVideo;
+      state = kind;
+      finishing = false;
+      try { video.currentTime = 0; } catch (_) { /* noop */ }
+      const playPromise = video.play();
+      if (playPromise && typeof playPromise.catch === "function") {
+        // 再生が拒否されたらレパートリーを無効化して静止画に戻す
+        playPromise.catch(() => disable());
+      }
+      video.classList.add("umi-avatar-video--on");
+      clearActionTimer();
+      if (kind === "idle") {
+        // ended が来ない場合の保険（1周＋余裕で静止画へ戻す）
+        actionTimer = window.setTimeout(finishClip, CLIP_MS + 2500);
+      }
+    }
+
+    // 再生終了 → （笑顔は最終フレームを保持してから）フェードアウトして静止画へ
+    function finishClip() {
+      if ((state !== "idle" && state !== "smile") || finishing) return;
+      finishing = true;
+      clearActionTimer();
+      const video = activeVideo();
+      if (video) video.classList.remove("umi-avatar-video--on");
+      actionTimer = window.setTimeout(() => {
+        actionTimer = null;
+        if (video) {
+          try { video.pause(); video.currentTime = 0; } catch (_) { /* noop */ }
+        }
+        finishing = false;
+        if (state === "disabled") return;
+        state = "still";
+        scheduleIdle();
+      }, FADE_MS);
+    }
+
+    // 画面が隠れた/シートが開いた時の即時中断（フェードなしで静止画へ）
+    function cancelToStill() {
+      clearActionTimer();
+      const video = activeVideo();
+      if (video) {
+        video.classList.remove("umi-avatar-video--on");
+        try { video.pause(); video.currentTime = 0; } catch (_) { /* noop */ }
+      }
+      finishing = false;
+      if (state !== "disabled") state = "still";
+    }
+
+    videos.forEach((v) => {
+      // <source> の error はバブルしないため capture で受ける
+      v.addEventListener("error", disable, true);
+      v.addEventListener("ended", () => {
+        if (state === "idle" && v === idleVideo) finishClip();
+        if (state === "smile" && v === smileVideo && !finishing) {
+          // 笑顔は最終フレームを保持してから戻る
+          clearActionTimer();
+          actionTimer = window.setTimeout(finishClip, SMILE_HOLD_MS);
+        }
+      });
+    });
+
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       disable();
       return;
     }
-    const playPromise = video.play();
-    if (playPromise && typeof playPromise.catch === "function") {
-      // 自動再生が拒否されたら動画を消し、下の静止画（従来表示）に戻す
-      playPromise.catch(() => disable());
+
+    // タップ（とキーボード）で笑顔。再生中・フェード中・シート中は無視（キューしない）
+    const onTap = () => {
+      if (state !== "still" || finishing || blocked()) return;
+      playClip("smile");
+    };
+    wrap.addEventListener("click", onTap);
+    wrap.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); onTap(); }
+    });
+
+    // ページが隠れている間は予約を止め、再生中なら静止画へ戻す
+    document.addEventListener("visibilitychange", () => {
+      if (state === "disabled") return;
+      if (document.hidden) {
+        clearIdleTimer();
+        if (state === "idle" || state === "smile") cancelToStill();
+      } else if (state === "still" && !finishing) {
+        scheduleIdle();
+      }
+    });
+
+    // シートが開いたら予約を止め、再生中なら静止画へ戻す。閉じたら再開
+    if (shellEl && window.MutationObserver) {
+      new MutationObserver(() => {
+        if (state === "disabled") return;
+        if (sheetOpen()) {
+          clearIdleTimer();
+          if (state === "idle" || state === "smile") cancelToStill();
+        } else if (state === "still" && !finishing && !document.hidden) {
+          scheduleIdle();
+        }
+      }).observe(shellEl, { attributes: true, attributeFilter: ["data-mobile-sheet-open"] });
     }
+
+    // 10秒経ってもソースが無い（readyState が進まず networkState=NO_SOURCE）場合は無効化
     window.setTimeout(() => {
-      // 6秒経っても読み込みが進んでいない（ソース無し等）場合は静止画に戻す
-      if (video.readyState < 2 && video.networkState !== 2) disable();
-    }, 6000);
+      videos.forEach((v) => {
+        if (v.error || (v.readyState < 2 && v.networkState === 3)) disable();
+      });
+    }, 10000);
+
+    scheduleIdle();
   }
 
   /* ============================================================
