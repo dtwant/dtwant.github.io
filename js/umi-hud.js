@@ -50,6 +50,19 @@
     "情報処理2": 6
   });
 
+  // 後期開始日。通年科目のパネル（dt_subject_progress_data）は前期・後期を通した
+  // 1系列で入っているため、通年科目の後期分はこの日付以降の記録だけを数える。
+  // （前期分は YEAR_BASELINES が担う。全記録を数えて baseline を足すと前期分が二重計上になる）
+  const TERM2_START_DATE = "2026-09-28";
+
+  // 学校公式値との差の補正（時数）。DTWidget v2.4 の RISK_ADJ と同一・理由付き。
+  // 英語2B: パネル値は学校直接確認値（2026-12-08）より2時数多い。
+  // 自然科学: 学校ベースの通年値はパネル算出値より2時数多い。
+  const ABSENCE_ADJUSTMENTS = Object.freeze({
+    "英語2B": -2,
+    "自然科学": 2
+  });
+
   const EXCLUDED_SUBJECTS = new Set(["H.R", "H.R."]);
 
   const DEFAULT_GATEWAY = Object.freeze({
@@ -605,23 +618,38 @@
       const subjData = progressData[subject] && typeof progressData[subject] === "object"
         ? progressData[subject]
         : {};
+      const isFullYear = Object.prototype.hasOwnProperty.call(YEAR_BASELINES, subject);
       let panelLoss = 0;
       Object.values(subjData).forEach((entry) => {
         if (!entry || typeof entry !== "object") return;
+        // 通年科目は前期分を baseline が担うため、後期（TERM2_START_DATE 以降）の記録だけ数える
+        if (isFullYear && entry.date && entry.date < TERM2_START_DATE) return;
         if (entry.status === "delayed") panelLoss += 1;
         else if (entry.status === "offline") panelLoss += 2;
       });
-      const isFullYear = Object.prototype.hasOwnProperty.call(YEAR_BASELINES, subject);
       const baseline = isFullYear ? YEAR_BASELINES[subject] : 0;
-      const totalLoss = baseline + panelLoss;
       const limit = (isFullYear || weeklyCount >= 2) ? 20 : 10;
-      const remain = Math.max(0, Math.floor((limit - totalLoss) / 2));
+      const adjustment = ABSENCE_ADJUSTMENTS[subject] || 0;
+      const totalLoss = Math.max(0, Math.min(limit, baseline + panelLoss + adjustment));
+      const remainTimes = limit - totalLoss;
+      const remain = Math.max(0, Math.floor(remainTimes / 2));
+      const ratio = totalLoss / limit;
+      // ゲージは「上限のうち何割を使ったか」の1意味だけに統一する（10目盛り＝各10%）
+      const segments = Math.round(ratio * 10);
+      const level = remainTimes <= 0 ? "limit"
+        : ratio >= 0.9 || remainTimes <= 2 ? "danger"
+        : ratio >= 0.7 ? "warn"
+        : "safe";
       const note = remain === 0 ? "上限到達" : remain === 1 ? "あと1回" : remain === 2 ? "注意圏" : "余裕あり";
       list.push({
         subject,
         totalLoss,
         limit,
         remain,
+        remainTimes,
+        ratio,
+        segments,
+        level,
         note
       });
     });
@@ -633,10 +661,6 @@
       return a.subject.localeCompare(b.subject, "ja");
     });
     return list;
-  }
-
-  function formatLossHalf(loss) {
-    return loss % 2 === 0 ? String(loss / 2) : (loss / 2).toFixed(1);
   }
 
   function getDayClassSlots(wdJp) {
@@ -1182,7 +1206,8 @@
       const days = Math.max(0, Math.ceil(soonDeadline.diffMs / 86400000));
       const text = days === 0
         ? `${soonDeadline.title}の締切は本日です`
-        : `${soonDeadline.title}の締切まで、あと${days}日です`;
+        // F-03: 文を短縮し、吹き出し2行に収まりやすくする
+        : `${soonDeadline.title}の締切まで あと${days}日`;
       queue.push({
         id: "deadline",
         label: "締切",
@@ -1287,8 +1312,14 @@
     const todayEpoch = parseJstEpoch(jst.dateStr, "00:00");
     const daysTo = (targetStr) =>
       Math.round((parseJstEpoch(targetStr, "00:00") - todayEpoch) / 86400000);
-    if (flankFinalsDays) flankFinalsDays.textContent = String(Math.max(0, daysTo(FINALS_START_STR)));
-    if (flankWinterDays) flankWinterDays.textContent = String(Math.max(0, daysTo(WINTER_START_STR)));
+    // flank強化: 1桁の日数は先頭ゼロを減光表示する（クロノグラフ処理・桁揃え）
+    const setFlankDays = (el, n) => {
+      if (!el) return;
+      const v = Math.max(0, n);
+      el.innerHTML = v < 10 ? `<span class="flank-b-pad">0</span>${v}` : String(v);
+    };
+    setFlankDays(flankFinalsDays, daysTo(FINALS_START_STR));
+    setFlankDays(flankWinterDays, daysTo(WINTER_START_STR));
   }
 
   // AI残量カード：umiData.aiUsage が無ければカード自体を出さない（取得不可を装わない）
@@ -1323,7 +1354,8 @@
     if (flankAiAsOf) {
       const stale = au.updatedAt && (Date.now() - au.updatedAt > 6 * 3600 * 1000);
       const asOf = au.updatedAt ? formatEpochJst(au.updatedAt, getJstNow().dateStr) : "";
-      flankAiAsOf.textContent = asOf ? `${asOf}時点${stale ? "・古い値" : ""}` : "";
+      // F-01: 「時点」を落として横幅に収める（意味は asOf の日時自体が持つ）
+      flankAiAsOf.textContent = asOf ? `${asOf}${stale ? "・古い値" : ""}` : "";
     }
     flankAiCard.hidden = false;
   }
@@ -1465,26 +1497,35 @@
     const hayTempEl = document.getElementById("weatherHayatoTemp");
     const hayPopEl = document.getElementById("weatherHayatoPop");
 
+    // F-04: 失敗時は項目に is-error を付け、降水確率欄を畳んで2地点とも収める
+    const kagItem = kagTempEl.closest(".weather-city-item");
+    const hayItem = hayTempEl.closest(".weather-city-item");
     if (kag.status === "ok" && kag.data) {
       kagTempEl.textContent = `${kag.data.currentTemp}°`;
       kagPopEl.textContent = `${kag.data.todayMaxPop}%`;
+      kagItem?.classList.remove("is-error");
     } else if (kag.status === "error") {
       kagTempEl.textContent = "取得失敗";
-      kagPopEl.textContent = "--";
+      kagPopEl.textContent = "";
+      kagItem?.classList.add("is-error");
     } else {
       kagTempEl.textContent = "--°";
       kagPopEl.textContent = "--%";
+      kagItem?.classList.remove("is-error");
     }
 
     if (hay.status === "ok" && hay.data) {
       hayTempEl.textContent = `${hay.data.currentTemp}°`;
       hayPopEl.textContent = `${hay.data.todayMaxPop}%`;
+      hayItem?.classList.remove("is-error");
     } else if (hay.status === "error") {
       hayTempEl.textContent = "取得失敗";
-      hayPopEl.textContent = "--";
+      hayPopEl.textContent = "";
+      hayItem?.classList.add("is-error");
     } else {
       hayTempEl.textContent = "--°";
       hayPopEl.textContent = "--%";
+      hayItem?.classList.remove("is-error");
     }
 
     // ゲージバー・PC推移（設定の主地点を使用。失敗時は空表示で他地点で埋めない）
@@ -1515,9 +1556,12 @@
       });
       pcTimeline.replaceChildren(pcFrag);
     } else {
+      // F-04: 取得失敗時はダミーの残骸バーを出さない（読込中だけスケルトンとして残す）
       const segFrag = document.createDocumentFragment();
-      for (let i = 0; i < 6; i++) {
-        segFrag.appendChild(el("span", { className: "weather-gauge-seg", style: { "--seg-level": "0.12" } }));
+      if (primary.status !== "error") {
+        for (let i = 0; i < 6; i++) {
+          segFrag.appendChild(el("span", { className: "weather-gauge-seg", style: { "--seg-level": "0.12" } }));
+        }
       }
       gaugeBar.replaceChildren(segFrag);
       pcTimeline.replaceChildren(
@@ -1628,21 +1672,19 @@
     const riskGrid = document.getElementById("absenceRiskGrid");
     const frag = document.createDocumentFragment();
     risks.forEach((item) => {
-      const level = item.remain === 0 ? "limit" : item.remain === 1 ? "warn" : "safe";
       const remText = item.remain === 0 ? "! 上限" : `残${item.remain}`;
-      const safeRemain = Math.min(item.remain, 3);
-      const slits = [0, 1, 2].map((idx) =>
-        el("span", { className: "risk-slit", dataset: { on: idx < safeRemain } })
+      const segs = Array.from({ length: 10 }, (_, idx) =>
+        el("span", { className: "risk-seg", dataset: { on: idx < item.segments } })
       );
-      const card = el("article", { className: "risk-card", dataset: { level } }, [
+      const card = el("article", { className: "risk-card", dataset: { level: item.level } }, [
         el("div", { className: "risk-card-top" }, [
           el("span", { className: "risk-subj", title: item.subject, text: item.subject }),
           el("span", { className: "risk-rem mono", text: remText })
         ]),
-        el("div", { className: "risk-slits", attrs: { "aria-label": `欠課余裕3目盛り中${safeRemain}` } }, slits),
+        el("div", { className: "risk-slits", attrs: { "aria-label": `欠課時数 上限の${Math.round(item.ratio * 100)}%使用（10目盛り中${item.segments}）` } }, segs),
         el("div", { className: "risk-sub mono" }, [
-          el("span", { text: `欠課 ${formatLossHalf(item.totalLoss)}/${item.limit / 2}` }),
-          el("span", { text: item.note })
+          el("span", { text: `欠課 ${item.totalLoss}/${item.limit}時数` }),
+          el("span", { text: item.remain === 0 ? "上限到達" : `あと${item.remain}回まで` })
         ])
       ]);
       frag.appendChild(card);
@@ -1652,7 +1694,16 @@
 
   function renderDeadlines() {
     const jst = getJstNow();
-    const list = getMergedDeadlines(Date.now());
+    // 「直近の締切」には今日以降のものだけを出す（過去分は期限超過のまま永久に先頭を占有するため）。
+    // 同一 id の重複もここで落とす。getMergedDeadlines 自体はホーム側の表示でも使うので変更しない。
+    const todayStart = parseJstEpoch(jst.dateStr, "00:00");
+    const seenIds = new Set();
+    const list = getMergedDeadlines(Date.now()).filter((d) => {
+      if (Number.isFinite(d.dueEpoch) && d.dueEpoch < todayStart) return false;
+      if (seenIds.has(d.id)) return false;
+      seenIds.add(d.id);
+      return true;
+    });
     document.getElementById("deadlineCountMeta").textContent = `${list.length}件`;
 
     const deadlineList = document.getElementById("deadlineList");
@@ -1815,15 +1866,17 @@
       return;
     }
 
-    const jst = getJstNow();
-    const updatedStr = formatEpochJst(data.updatedAt, jst.dateStr);
+    // F-11: チップは当日でも日付入り（M/D HH:MM）に統一する
+    const updatedStr = formatEpochJst(data.updatedAt, "");
     chip.textContent = updatedStr ? `Muse連携 ${updatedStr}` : "Muse連携";
     emptyEl.hidden = true;
     contentEl.hidden = false;
 
-    const totalOut = Number(data.totalOut);
-    const totalIn = Number(data.totalIn);
-    const prevOut = Number(data.prevMonthOut);
+    // F-05追加: 欠損値（null/空文字）を Number() で ¥0 に化けさせない
+    const toAmount = (v) => (v === null || v === undefined || v === "" ? NaN : Number(v));
+    const totalOut = toAmount(data.totalOut);
+    const totalIn = toAmount(data.totalIn);
+    const prevOut = toAmount(data.prevMonthOut);
     const monthLabel = typeof data.month === "string" && data.month ? `${data.month} 支出合計` : "今月の支出合計";
     document.getElementById("finMonthLabel").textContent = monthLabel;
     document.getElementById("finTotalOut").textContent = Number.isFinite(totalOut) ? formatYen(totalOut) : "--";
@@ -1832,12 +1885,15 @@
     const meterEl = document.getElementById("finMeterFill");
     if (Number.isFinite(totalOut) && Number.isFinite(prevOut) && prevOut > 0) {
       const diff = totalOut - prevOut;
-      const pct = ((diff / prevOut) * 100).toFixed(1);
+      // F-05: -0.0% を出さないよう正規化する
+      const pctRaw = (diff / prevOut) * 100;
+      const pct = (Math.abs(pctRaw) < 0.05 ? 0 : pctRaw).toFixed(1);
       diffEl.textContent = `前月比 ${formatYen(diff, true)} (${diff > 0 ? "+" : ""}${pct}%)`;
       diffEl.dataset.over = String(diff > 0);
-      const fillRatio = Math.max(0, Math.min(100, Math.round((totalOut / prevOut) * 100)));
-      meterEl.style.width = `${fillRatio}%`;
-      meterEl.className = `meter-fill${diff > 0 ? " meter-fill--danger" : ""}`;
+      // F-05: バーは 0–200% スケール（中央の目盛り＝前月100%）。赤は前月の150%以上の時だけ
+      const ratioPct = Math.max(0, Math.min(200, Math.round((totalOut / prevOut) * 100)));
+      meterEl.style.width = `${ratioPct / 2}%`;
+      meterEl.className = `meter-fill${ratioPct >= 150 ? " meter-fill--danger" : ""}`;
     } else {
       diffEl.textContent = "";
       diffEl.dataset.over = "false";
@@ -1858,9 +1914,12 @@
     if (Number.isFinite(totalOut) && Number.isFinite(prevOut) && prevOut > 0) {
       const diff = totalOut - prevOut;
       stickyWrap.hidden = false;
-      stickyText.textContent = diff <= 0
-        ? `今月の支出は前月より${formatYen(Math.abs(diff))}抑えられております。`
-        : `今月の支出は前月より${formatYen(diff)}増えております。内訳をご確認ください。`;
+      // F-05追加: 同額のときは「¥0抑えられております」と言わない
+      stickyText.textContent = diff === 0
+        ? "今月の支出は前月と同額です。"
+        : diff < 0
+          ? `今月の支出は前月より${formatYen(Math.abs(diff))}抑えられております。`
+          : `今月の支出は前月より${formatYen(diff)}増えております。内訳をご確認ください。`;
     } else if (Number.isFinite(totalOut)) {
       stickyWrap.hidden = false;
       stickyText.textContent = `今月の支出合計は${formatYen(totalOut)}です。`;
@@ -2518,7 +2577,7 @@
       }, [
         el("div", { className: "row-main" }, [
           el("span", { className: "row-title", text: r.subject }),
-          el("span", { className: "row-sub", text: `欠課 ${formatLossHalf(r.totalLoss)}/${r.limit / 2} · ${r.note}` })
+          el("span", { className: "row-sub", text: `欠課 ${r.totalLoss}/${r.limit}時数 · ${r.note}` })
         ]),
         el("span", {
           className: `pill-tag ${r.remain === 0 ? "pill-tag--danger" : "pill-tag--muted"} mono`,
@@ -2554,16 +2613,18 @@
     const household = loadHouseholdData();
     if (!household) {
       finBody.replaceChildren(
-        el("div", { className: "hud-empty", text: "Muse連携待ちです。スナップショットが届くとここに表示されます" })
+        el("div", { className: "hud-empty", text: "連携データが届くと、ここに表示されます" })
       );
     } else {
       const totalOut = Number(household.totalOut);
       const prevOut = Number(household.prevMonthOut);
       const diff = (Number.isFinite(totalOut) && Number.isFinite(prevOut) && prevOut > 0) ? totalOut - prevOut : null;
       const pct = diff !== null ? ((diff / prevOut) * 100).toFixed(1) : null;
-      const fillRatio = (Number.isFinite(totalOut) && Number.isFinite(prevOut) && prevOut > 0)
-        ? Math.max(0, Math.min(100, Math.round((totalOut / prevOut) * 100)))
+      // F-05: 家計簿シートと同じ 0–200% スケールに揃える（中央の目盛り＝前月100%）
+      const ratioPct = (Number.isFinite(totalOut) && Number.isFinite(prevOut) && prevOut > 0)
+        ? Math.max(0, Math.min(200, Math.round((totalOut / prevOut) * 100)))
         : 0;
+      const fillRatio = ratioPct / 2;
       const updated = formatEpochJst(household.updatedAt, jst.dateStr);
       finBody.replaceChildren(
         el("div", { className: "kpi-top" }, [
@@ -2576,9 +2637,9 @@
               })
             : null
         ]),
-        el("div", { className: "meter-track", attrs: { "aria-hidden": "true" }, style: { marginTop: "6px" } }, [
+        el("div", { className: "meter-track fin-meter-track", attrs: { "aria-hidden": "true" }, style: { marginTop: "6px" } }, [
           el("div", {
-            className: `meter-fill${diff !== null && diff > 0 ? " meter-fill--danger" : ""}`,
+            className: `meter-fill${ratioPct >= 150 ? " meter-fill--danger" : ""}`,
             style: { width: `${fillRatio}%` }
           })
         ]),
@@ -3120,6 +3181,9 @@
         b.setAttribute("aria-pressed", String(b === btn));
       });
       document.getElementById("partialPeriodsBox").hidden = state.attendStatus !== "partial";
+      // F-09: 送信ボタンの文言を選択状態に追随させる
+      const attendLabels = { present: "出席を記録する", late: "遅刻を記録する", absent: "欠席を記録する", partial: "一部を記録する" };
+      document.getElementById("attendSubmitBtn").textContent = attendLabels[state.attendStatus] || "出席を記録する";
       if (state.attendStatus === "partial") {
         renderPartialPeriodsPicker();
       }

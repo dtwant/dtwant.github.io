@@ -9,6 +9,7 @@
   --hud-text: #d6ecff;
   --hud-muted: #8fb8dd;
   --hud-danger: #ff5d5d;
+  --hud-amber: #ffb340; /* 欠課リスク警戒レベル専用 */
   --hud-tab-active: #ffd60a; /* アーチナビの選択中タブ専用 */
 
   /* 派生トークン（新色相は追加しない） */
@@ -487,6 +488,18 @@ ul, ol {
 .weather-trigger:hover {
   background: var(--hud-panel-2);
 }
+/* F-13: タップ時の押下フィードバック */
+.weather-trigger:active {
+  background: var(--hud-panel-2);
+}
+/* F-04: 取得失敗時は温度欄を落として2地点とも収める */
+.weather-city-item.is-error .weather-temp {
+  color: var(--hud-danger);
+  font-size: 11.5px;
+}
+.weather-city-item.is-error .weather-pop {
+  display: none;
+}
 .weather-cities {
   display: flex;
   align-items: center;
@@ -696,7 +709,8 @@ ul, ol {
   align-items: flex-start;
   gap: 8px;
   text-align: left;
-  min-height: 36px;
+  /* F-03: 2行分の高さを常時確保し、セリフ長による高さの跳ねを防ぐ */
+  min-height: 52px;
 }
 .speech-btn:hover {
   background: var(--hud-panel-2);
@@ -720,6 +734,7 @@ ul, ol {
 .speech-text {
   font-size: 12px;
   line-height: 1.48;
+  text-wrap: balance;
   color: var(--hud-text);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -813,6 +828,13 @@ ul, ol {
   inset: 0;
   /* 動画は 9:16・静止画は 1:2 で箱より少し横広のため、cover で縦を合わせ左右の濃紺余白だけを落とす */
   object-fit: cover;
+  /* フレーミング補正（実測ベース）: 動画フレーム内のキャラは 静止画より小さく・下寄り
+     （頭頂 10.6% / 足下 97.4%・高さ 86.8%）で、静止画は（頭頂 2.6% / 足下 98.7%・高さ 96.0%）。
+     cover で箱いっぱいに描くと同じ箱でも頭が約8%（モバイルで約38px）下がって二重像になるため、
+     動画だけを scale 0.960/0.868 = 1.106 倍し、頭頂が静止画と一致するよう -9.06% 上へずらす。
+     transform-origin は上端中央（横中心は静止画と実測で一致しているため横ずらしはしない） */
+  transform: translateY(-9.06%) scale(1.106);
+  transform-origin: 50% 0;
   opacity: 0;
   transition: opacity 0.6s ease;
   pointer-events: none;
@@ -921,7 +943,8 @@ ul, ol {
   position: absolute;
   top: 6px;
   z-index: 3;
-  width: clamp(56px, 16vw, 64px);
+  /* F-01（細部監査）: AI残量カードの時刻行が切れるため上限を76pxへ */
+  width: clamp(64px, 19vw, 76px);
   display: flex;
   flex-direction: column;
   pointer-events: none;
@@ -976,7 +999,8 @@ ul, ol {
   display: block;
   height: 100%;
   width: 0;
-  background: rgba(76, 201, 240, 0.85);
+  /* flank強化: 角丸なし・単色フラットのセグメント質感（マスクでなく fill 自体のグラデーション） */
+  background: repeating-linear-gradient(90deg, rgba(76, 201, 240, 0.85) 0 3px, transparent 3px 4.5px);
 }
 .flank-ai-fill.is-low {
   background: var(--hud-danger);
@@ -991,12 +1015,41 @@ ul, ol {
 
 /* --- 要点カード（左=学期の区切り / 右=冬休み＋AI残量） --- */
 .flank-b-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 6px 5px 5px;
-  background: rgba(10, 31, 58, 0.55);
+  padding: 7px 6px 6px;
+  /* flank強化: 背景を濃くし、暗色減算の静止スキャンラインで計器の質感を作る */
+  background-color: rgba(10, 31, 58, 0.72);
+  background-image: repeating-linear-gradient(to bottom, transparent 0 2px, rgba(0, 4, 12, 0.12) 2px 3px);
   border: 1px solid rgba(76, 201, 240, 0.30);
+}
+/* flank強化: 面取り辺だけを明るくするビーベル・ハイライト（全面二重枠は採らない） */
+.hud-flank--left .flank-b-card::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  width: 11.5px;
+  height: 1px;
+  background: rgba(76, 201, 240, 0.75);
+  transform: rotate(-45deg);
+  transform-origin: left center;
+}
+.hud-flank--right .flank-b-card::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 8px;
+  width: 11.5px;
+  height: 1px;
+  background: rgba(76, 201, 240, 0.75);
+  transform: rotate(45deg);
+  transform-origin: right center;
+}
+.flank-b-pad {
+  opacity: 0.28;
 }
 .hud-flank--left .flank-b-card {
   clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
@@ -1006,7 +1059,8 @@ ul, ol {
 }
 .flank-b-tag {
   font-size: 8px;
-  letter-spacing: 0.08em;
+  font-weight: 600;
+  letter-spacing: 0.12em;
   color: var(--hud-muted);
   white-space: nowrap;
 }
@@ -1022,14 +1076,16 @@ ul, ol {
   align-items: baseline;
   flex-wrap: nowrap;
   gap: 1px;
-  margin-top: 1px;
+  margin-top: 2px;
   white-space: nowrap;
 }
 .flank-b-value b {
-  font-size: 16px;
+  font-size: 19px;
   font-weight: 700;
   line-height: 1.1;
   color: var(--hud-text);
+  /* flank強化: 発光は主値だけに1重・弱く（blur 5px / alpha 0.20 を上限とする） */
+  text-shadow: 0 0 5px rgba(76, 201, 240, 0.20);
 }
 .flank-b-pre,
 .flank-b-unit {
@@ -1039,9 +1095,10 @@ ul, ol {
 }
 .flank-b-sub {
   font-size: 8px;
+  line-height: 1.3;
+  letter-spacing: 0.04em;
   color: var(--hud-muted);
   opacity: 0.85;
-  white-space: nowrap;
 }
 .flank-b-bar {
   display: block;
@@ -1157,11 +1214,12 @@ ul, ol {
   }
   .hud-shell[data-mobile-sheet-open="true"] .speech-btn {
     padding: 4px 8px;
-    min-height: 28px;
+    /* F-03: シート時も2行表示を維持し、無言の1行切断をやめる */
+    min-height: 40px;
   }
   .hud-shell[data-mobile-sheet-open="true"] .speech-text {
-    -webkit-line-clamp: 1;
-    line-clamp: 1;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     font-size: 11px;
   }
   .hud-shell[data-mobile-sheet-open="true"] .hud-rings {
@@ -1506,6 +1564,9 @@ ul, ol {
   background: linear-gradient(180deg, rgba(255, 93, 93, 0.14), rgba(12, 42, 77, 0.9));
 }
 .risk-card[data-level="warn"] {
+  border-color: rgba(255, 179, 64, 0.45);
+}
+.risk-card[data-level="danger"] {
   border-color: rgba(255, 93, 93, 0.36);
 }
 .risk-card-top {
@@ -1530,33 +1591,36 @@ ul, ol {
   flex-shrink: 0;
   color: var(--hud-cyan);
 }
-.risk-card[data-level="limit"] .risk-rem {
+.risk-card[data-level="limit"] .risk-rem,
+.risk-card[data-level="danger"] .risk-rem {
   color: var(--hud-danger);
 }
 .risk-card[data-level="warn"] .risk-rem {
-  color: var(--hud-danger);
+  color: var(--hud-amber);
 }
+/* 欠課ゲージ: 10目盛り＝上限時数の10%ずつ。「使った割合」だけを表す */
 .risk-slits {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 2px;
   height: 7px;
 }
-.risk-slit {
+.risk-seg {
   background: rgba(143, 184, 221, 0.16);
   border: 1px solid rgba(143, 184, 221, 0.2);
 }
-.risk-slit[data-on="true"] {
+.risk-seg[data-on="true"] {
   background: var(--hud-cyan);
   border-color: var(--hud-cyan);
 }
-.risk-card[data-level="warn"] .risk-slit[data-on="true"] {
+.risk-card[data-level="warn"] .risk-seg[data-on="true"] {
+  background: var(--hud-amber);
+  border-color: var(--hud-amber);
+}
+.risk-card[data-level="danger"] .risk-seg[data-on="true"],
+.risk-card[data-level="limit"] .risk-seg[data-on="true"] {
   background: var(--hud-danger);
   border-color: var(--hud-danger);
-}
-.risk-card[data-level="limit"] .risk-slit {
-  background: rgba(255, 93, 93, 0.22);
-  border-color: var(--hud-border-danger);
 }
 .risk-sub {
   font-size: 10.5px;
@@ -1710,6 +1774,7 @@ ul, ol {
   font-size: 12px;
   color: var(--hud-text);
   line-height: 1.5;
+  text-wrap: balance;
 }
 
 .kpi-box {
@@ -1754,6 +1819,21 @@ ul, ol {
 .meter-fill--danger {
   background: var(--hud-danger);
 }
+/* F-05: 家計簿の前月比バーは 0–200% スケール（中央の目盛り＝前月100%） */
+.fin-meter-track {
+  position: relative;
+  overflow: visible;
+}
+.fin-meter-track::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--hud-muted);
+  opacity: 0.75;
+}
 
 .cat-bars {
   display: flex;
@@ -1793,6 +1873,10 @@ ul, ol {
   color: var(--hud-text);
   font-size: 13px;
   clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+}
+/* F-10: 斜めリサイズグリップの artifact 化を防ぎ、縦方向だけに限定する */
+.hud-textarea {
+  resize: vertical;
 }
 .hud-input::placeholder, .hud-textarea::placeholder {
   color: var(--hud-muted);
@@ -1926,6 +2010,7 @@ ul, ol {
   font-size: 12px;
   line-height: 1.6;
   text-align: center;
+  text-wrap: balance;
   clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
 }
 .row-actions {
@@ -2318,10 +2403,17 @@ ul, ol {
     height: min(110%, 560px);
     max-width: 340px;
   }
+  /* F-02: タブレット縦では右上 flank カード帯（約200px）と分離するためオーブを下げる */
   .orb-rail {
     right: 12px;
-    top: 12px;
+    top: 216px;
     bottom: auto;
+  }
+  /* F-08: シート展開時は flank を退避させる（モバイル帯と同じ規則をこの帯にも） */
+  .hud-shell[data-mobile-sheet-open="true"] .hud-flank {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(6px);
   }
   .orb-btn {
     min-width: 56px;
@@ -2339,7 +2431,8 @@ ul, ol {
     transform: translate(-50%, 0);
   }
   .hud-nav {
-    max-width: 520px;
+    /* F-07: タブレット縦ではナビを広げ、中央寄せの間延びを抑える */
+    max-width: 680px;
     margin-inline: auto;
   }
   .gateway-grid {
