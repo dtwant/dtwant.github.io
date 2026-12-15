@@ -1110,7 +1110,16 @@
           const localHash = localPayload ? await sha256(localPayload) : null;
           if (localHash === cutoverHash) {
             previousRecord = { localHash: cutoverHash, remoteHash: cutoverHash };
-          } else if (remote?.get(recordKey)?.payloadHash) {
+          } else if (remote?.get(recordKey)?.payloadHash
+            && remote.get(recordKey).payloadHash === cutoverHash) {
+            // Fabricating a baseline from the CURRENT remote hash is only
+            // safe while the remote still equals the cutover candidate this
+            // device migrated from. If the remote has advanced past the
+            // candidate (another device kept editing), treating it as the
+            // baseline would misread the situation as "local-only change"
+            // and push unconditionally (2026-12-15 feeding incident,
+            // path B). Leave previousRecord null instead, so the record
+            // goes through baseline_missing / latest-wins handling.
             previousRecord = {
               localHash: remote.get(recordKey).payloadHash,
               remoteHash: remote.get(recordKey).payloadHash,
@@ -1141,27 +1150,34 @@
       } : null;
       const localChangedSinceBaseline = Boolean(localDescriptor && previousRecord
         && localDescriptor.hash !== (previousRecord.localHash ?? null));
-      if (localChangedSinceBaseline && localDescriptor.updatedAtSource === 'metadata' && localDescriptor.hash !== null) {
-        // The local timestamp can survive a cutover or an older browser
-        // session even after the payload changes. Once the hash proves a
-        // local edit happened after the last baseline, the observation time
-        // is the only safe timestamp for latest-wins ordering. This also
-        // lets a phone retry a previously rejected push without remaining
-        // stuck behind a stale timestamp. A missing payload (hash === null)
-        // is a deletion, not an edit: its tracked timestamp IS the deletion
-        // time and must survive for latest-wins against the remote.
-        localDescriptor.updatedAt = new Date().toISOString();
-        writeLocalUpdatedAt(storage, appKey, recordKey, localDescriptor.updatedAt);
-      }
-      const resolvedDecision = explicitResolutionDecision({ local: localDescriptor, remote: remoteDescriptor, previous: previousRecord });
-      if (!resolvedDecision && local && localChangedSinceBaseline && localDescriptor.updatedAt === null) {
-        // Some PWAs do not expose an application timestamp. A hash change
-        // after the last baseline is still a definite local edit; stamp it at
-        // observation time so a simultaneous remote edit can be resolved by
-        // the requested latest-wins rule.
-        localDescriptor.updatedAt = new Date().toISOString();
-        writeLocalUpdatedAt(storage, appKey, recordKey, localDescriptor.updatedAt);
-      }
+      // 2026-12-15 feeding incident (path A): this code used to rewrite
+      // localDescriptor.updatedAt to the observation time ("now") whenever
+      // the local hash had moved since the baseline, and to stamp "now"
+      // when no local timestamp was known. That destroyed the ordering
+      // information latest-wins depends on: a device holding weeks-old
+      // data (plus any small local change) always looked newest and won
+      // both_changed against a remote that had kept advancing, silently
+      // overwriting it. The descriptor now always carries the REAL local
+      // timestamp (tracked metadata or payload); a stale or missing one
+      // simply loses latest-wins or falls into the conflict path, where
+      // Stage 4 auto-resolution lets the timestamped remote side win.
+      // Observation time may still be used in exactly two places that do
+      // not feed latest-wins ordering:
+      // - the explicit-resolution probe below (a post-baseline hash change
+      //   proves a local edit happened after the baseline, so an explicit
+      //   remote resolution must not silently discard it), and
+      // - the push branch, when the remote is unchanged since the baseline
+      //   (no ordering contest exists) or no local timestamp is known.
+      // The probe is deliberately narrow (same scope as the old rewrite):
+      // only a tracked-metadata timestamp is upgraded, and only for this
+      // check. A local change with NO known timestamp must not override
+      // an explicit resolution (see the explicit-resolution tests).
+      const resolutionDescriptor = (localChangedSinceBaseline && localDescriptor
+        && localDescriptor.hash !== null && localDescriptor.updatedAt !== null
+        && localDescriptor.updatedAtSource === 'metadata')
+        ? { ...localDescriptor, updatedAt: new Date().toISOString() }
+        : localDescriptor;
+      const resolvedDecision = explicitResolutionDecision({ local: resolutionDescriptor, remote: remoteDescriptor, previous: previousRecord });
       const localDeletedSinceBaseline = Boolean(
         !local
         && previousRecord
@@ -1246,6 +1262,26 @@
           decision = { action: 'push', expectedRevision: remoteDescriptor?.revision ?? null, reason: `auto_${auto.note}` };
         }
       }
+      if (decision.action === 'push' && decision.reason === 'local_newer' && local && remoteRecord?.payload) {
+        // Last-resort net (incident report §6.5): a latest-wins push
+        // discards the remote payload exactly like an auto-resolution
+        // does, so preserve the losing remote payload before pushing.
+        // In the 2026-12-15 feeding incident no such copy existed and
+        // recovery was only possible from the JST-midnight daily backup.
+        // preserveLoserCopy never throws and falls back to an on-device
+        // copy when the Worker endpoint is unavailable.
+        await preserveLoserCopy({
+          client, storage, appKey, deviceId: settings.deviceId,
+          copy: {
+            recordKey, reason: decision.reason, winner: 'local',
+            payload: remoteRecord.payload,
+            loserUpdatedAt: remoteDescriptor?.updatedAt ?? null,
+            loserHash: remoteDescriptor?.hash ?? null,
+            winnerHash: localDescriptor?.hash ?? null,
+            at: new Date().toISOString()
+          }
+        });
+      }
       if (decision.action === 'pull') {
         const entry = candidateEntryForRemote(remoteRecord);
         if (!entry) {
@@ -1282,7 +1318,18 @@
           conflicts.push({ recordKey, reason: 'local_record_missing' });
           continue;
         }
-        const updatedAt = localDescriptor.updatedAt || new Date().toISOString();
+        // Observation time is stamped only when there is no ordering
+        // contest: the remote is unchanged since the baseline (a
+        // local-only change, including a retry of a previously rejected
+        // push whose tracked timestamp stayed behind), or no local
+        // timestamp is known and classify still chose push (new record /
+        // remote missing). A latest-wins push keeps the real local
+        // timestamp that won the comparison.
+        const remoteUnchangedSinceBaseline = Boolean(previousRecord && remoteDescriptor
+          && remoteDescriptor.hash === (previousRecord.remoteHash ?? null));
+        const updatedAt = (!localDescriptor?.updatedAt || remoteUnchangedSinceBaseline)
+          ? new Date().toISOString()
+          : localDescriptor.updatedAt;
         pushChanges.push({
           recordKey, payload: local.payload, updatedAt,
           expectedRevision: decision.expectedRevision,
