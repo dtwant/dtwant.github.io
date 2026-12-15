@@ -79,6 +79,18 @@ export function fnv1aHex(str) {
 export function progressPayloadHash(snap) {
   return fnv1aHex(progressSemanticString(progressSemantic(snap)));
 }
+/* サーバー側の保存済み進捗が op の位置をカバーしているか（現在位置・到達位置とも
+   op 以上に進んでいる）。カバーしていれば op の情報はサーバー側に含まれており、
+   その op は「解消済み」として安全に消せる（進捗を捨てることにはならない）。
+   カバーしていない op は現在版への付け替え再送が必要で、ここでは true にしない。
+   server: { page, through_page } / op: { page, through_page }（through_page 欠落時は page で代用） */
+export function progressCovers(server, op) {
+  if (!server || !op) return false;
+  const sp = server.page, st = server.through_page ?? server.page;
+  const opPage = op.page, ot = op.through_page ?? op.page;
+  if (!Number.isFinite(sp) || !Number.isFinite(st) || !Number.isFinite(opPage) || !Number.isFinite(ot)) return false;
+  return sp >= opPage && st >= ot;
+}
 /* 移行 op の op_id は退避内容（端末・読み手・本・版・位置）から決定的に導出する（§5.1）。
    移行を再実行しても同じ op_id になり、二重化しない。 */
 export function deriveMigrationOpId(snap, deviceScope) {

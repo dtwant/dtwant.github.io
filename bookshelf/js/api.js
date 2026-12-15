@@ -12,8 +12,8 @@
    - getSession() は this.readerId を必ず同期する（他タブ切替の追随）。
    状態系レスポンスはキャッシュしない（Cache-Control: private, no-store はサーバー側契約）。 */
 
-import { classifyFailure } from "./fallback-core.js?build=20261214221452670-49a76fcc";
-import { TEXT_LIMITS } from "./textsearch-core.js?build=20261214221452670-49a76fcc";
+import { classifyFailure } from "./fallback-core.js?build=20261215111545351-22592d6f";
+import { TEXT_LIMITS } from "./textsearch-core.js?build=20261215111545351-22592d6f";
 
 export class ApiError extends Error {
   constructor(status, code, server, data) {

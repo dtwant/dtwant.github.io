@@ -5,7 +5,7 @@
 //   tabcache  … タブ別キャッシュ（履歴・しおり。§4.2-5）
 //   meta      … 単調シーケンス採番・移行記録などの小さな状態
 // 純粋な判定（分類・圧縮・flush 計画・バッジ）は fallback-core.js 側に置く。
-import { progressSemantic, progressPayloadHash, deriveMigrationOpId, compactOps, axisStatus } from "./fallback-core.js?build=20261214221452670-49a76fcc";
+import { progressSemantic, progressPayloadHash, deriveMigrationOpId, compactOps, axisStatus } from "./fallback-core.js?build=20261215111545351-22592d6f";
 
 const DB_NAME = "bookshelf-fallback";
 const DB_VERSION = 1;
@@ -252,6 +252,19 @@ export async function pendingCounts(readerId = null) {
     counts.total += 1;
   }
   return counts;
+}
+
+/* held（保留）の理由別件数: 解消できず残る op を、設定タブの内訳で理由まで
+   分かるようにするための読み取り（2026-12-15）。書き込みはしない。 */
+export async function pendingHoldReasons(readerId = null) {
+  const ops = await listProgressOps(readerId);
+  const reasons = {};
+  for (const o of ops) {
+    if (o.state !== "held") continue;
+    const r = o.hold_reason || "held";
+    reasons[r] = (reasons[r] || 0) + 1;
+  }
+  return reasons;
 }
 
 /* 旧形式（localStorage の読み手×本キー退避）からの移行（§5.1）:
