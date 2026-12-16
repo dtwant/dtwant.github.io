@@ -3027,3 +3027,343 @@ ul, ol {
     min-height: 360px;
   }
 }
+
+
+/* ============================================================
+   モーション拡張（2026-12-16 / MOTION-DESIGN.md）
+   共通イージング語彙: hudOut（入場）/ hudExit（退場）/ springSnappy（着地）
+   transform / opacity 中心。stroke-dashoffset の主役は秒弧とチェック描画のみ。
+   ============================================================ */
+:root {
+  --ease-hud-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-hud-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-spring-snappy: cubic-bezier(0.34, 1.25, 0.64, 1);
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ----- 起動シーケンス（初回ロードのみ・操作は一切ブロックしない） ----- */
+@media (prefers-reduced-motion: no-preference) {
+  .hud-header {
+    animation: hud-boot-down 240ms var(--ease-hud-out) 0ms backwards;
+  }
+  .telemetry-top-row {
+    animation: hud-boot-down 240ms var(--ease-hud-out) 35ms backwards;
+  }
+  .telemetry-collapsible {
+    animation: hud-boot-down 240ms var(--ease-hud-out) 70ms backwards;
+  }
+  .speech-wrap {
+    animation: hud-boot-down 240ms var(--ease-hud-out) 105ms backwards;
+  }
+  .hud-nav {
+    animation: hud-boot-fade 180ms var(--ease-hud-out) 0ms backwards;
+  }
+  .hud-rings {
+    animation: hud-boot-ring 360ms var(--ease-hud-out) 0ms backwards;
+  }
+  .hud-rings-ext {
+    animation: hud-boot-ring 360ms var(--ease-hud-out) 40ms backwards;
+  }
+  .hud-flank--left {
+    animation: hud-boot-left 260ms var(--ease-hud-out) 140ms backwards;
+  }
+  .hud-flank--right {
+    animation: hud-boot-right 260ms var(--ease-hud-out) 140ms backwards;
+  }
+  .orb-btn-wrap {
+    animation: hud-boot-right 240ms var(--ease-hud-out) 180ms backwards;
+  }
+  .orb-btn-wrap:nth-child(2) {
+    animation-delay: 210ms;
+  }
+}
+@keyframes hud-boot-down {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes hud-boot-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes hud-boot-ring {
+  from { opacity: 0; transform: translateX(-50%) scale(0.94); }
+  to { opacity: 1; transform: translateX(-50%) scale(1); }
+}
+@keyframes hud-boot-left {
+  from { opacity: 0; transform: translateX(-8px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes hud-boot-right {
+  from { opacity: 0; transform: translateX(8px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+/* ----- 時計オドメーター（D3 rolling digits の転用） ----- */
+.digit-roll {
+  display: inline-block;
+  width: 1ch;
+  height: 1em;
+  overflow: hidden;
+  vertical-align: baseline;
+}
+.digit-strip {
+  display: flex;
+  flex-direction: column;
+  transform: translateY(0.2em);
+  will-change: transform;
+}
+.digit-strip > span {
+  display: block;
+  height: 1em;
+  line-height: 1;
+  text-align: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .digit-strip {
+    transition: transform 240ms var(--ease-spring-snappy);
+  }
+  .clock-sec .digit-strip {
+    transition-duration: 200ms;
+  }
+}
+.colon-pulse {
+  animation: hud-colon-pulse 180ms ease-out;
+}
+@keyframes hud-colon-pulse {
+  0% { opacity: 1; }
+  40% { opacity: 0.3; }
+  100% { opacity: 1; }
+}
+
+/* ----- 秒リング弧：毎秒のティック補間 ----- */
+@media (prefers-reduced-motion: no-preference) {
+  #ringSecArc {
+    transition: stroke-dashoffset 180ms var(--ease-hud-out);
+  }
+}
+
+/* ----- 吹き出し：テキスト入替のワイプ＋バッジのスナップ ----- */
+@media (prefers-reduced-motion: no-preference) {
+  .speech-text--swap {
+    animation: hud-speech-in 240ms var(--ease-hud-out);
+  }
+  .speech-badge--flash {
+    animation: hud-badge-flash 220ms ease-out;
+  }
+}
+@keyframes hud-speech-in {
+  from { opacity: 0; transform: translateY(4px); clip-path: inset(0 100% 0 0); }
+  to { opacity: 1; transform: translateY(0); clip-path: inset(0 0 0 0); }
+}
+@keyframes hud-badge-flash {
+  0% { transform: scale(1); filter: brightness(1); }
+  35% { transform: scale(1.08); filter: brightness(1.4); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+
+/* ----- シート遷移の非対称化（開 280ms / 閉 200ms） ----- */
+@media (prefers-reduced-motion: no-preference) {
+  .hud-sheet-host {
+    transition: transform 200ms var(--ease-hud-exit), opacity 160ms ease, visibility 0s linear 200ms;
+  }
+  .hud-sheet-host[data-open="true"] {
+    transition: transform 280ms var(--ease-hud-out), opacity 200ms ease, visibility 0s linear 0s;
+  }
+}
+
+/* ----- シート内パネルの入場（タブ切替は方向つき） ----- */
+@media (prefers-reduced-motion: no-preference) {
+  .sheet-panel--enter-right {
+    animation: hud-panel-in-right 220ms var(--ease-hud-out) 60ms backwards;
+  }
+  .sheet-panel--enter-left {
+    animation: hud-panel-in-left 220ms var(--ease-hud-out) 60ms backwards;
+  }
+}
+@keyframes hud-panel-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes hud-panel-in-right {
+  from { opacity: 0; transform: translateX(12px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes hud-panel-in-left {
+  from { opacity: 0; transform: translateX(-12px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+/* ----- アーチナビ：共有グライドインジケータ ----- */
+.arch-nav-glide {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 24px;
+  height: 2px;
+  background: var(--hud-tab-active);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .arch-nav-glide {
+    transition: transform 220ms var(--ease-spring-snappy), opacity 140ms ease;
+  }
+}
+body.nav-glide-on .arch-nav-btn[aria-current="page"]::after {
+  display: none;
+}
+
+/* ----- 欠課リスク：シート開時のセグメント・カスケード ----- */
+@media (prefers-reduced-motion: no-preference) {
+  .panel--charge .risk-seg[data-on="true"] {
+    animation: hud-seg-in 140ms var(--ease-spring-snappy) backwards;
+    animation-delay: calc(var(--card-i, 0) * 30ms + var(--i, 0) * 22ms);
+  }
+  .panel--charge .risk-seg--critical[data-on="true"] {
+    animation: hud-seg-in 140ms var(--ease-spring-snappy) backwards,
+      hud-seg-pulse 360ms ease-in-out 2;
+    animation-delay: calc(var(--card-i, 0) * 30ms + var(--i, 0) * 22ms),
+      calc(var(--card-i, 0) * 30ms + var(--i, 0) * 22ms + 240ms);
+  }
+}
+@keyframes hud-seg-in {
+  from { opacity: 0; transform: scaleY(0.35); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+@keyframes hud-seg-pulse {
+  0% { opacity: 1; }
+  50% { opacity: 0.45; }
+  100% { opacity: 1; }
+}
+
+/* ----- 天気ゲージ：取得中 chase / 完了 charge / 失敗シェイク ----- */
+@media (prefers-reduced-motion: no-preference) {
+  .gauge--loading .weather-gauge-seg {
+    animation: hud-gauge-chase 800ms ease-in-out infinite;
+    animation-delay: calc(var(--i, 0) * 80ms);
+  }
+  .gauge--charge .weather-gauge-seg {
+    animation: hud-gauge-in 130ms var(--ease-spring-snappy) backwards;
+    animation-delay: calc(var(--i, 0) * 28ms);
+    transform-origin: bottom;
+  }
+  .frame--shake {
+    animation: hud-frame-shake 240ms ease-out;
+  }
+}
+@keyframes hud-gauge-chase {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+@keyframes hud-gauge-in {
+  from { opacity: 0; transform: scaleY(0.4); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+@keyframes hud-frame-shake {
+  0% { transform: translateX(0); }
+  25% { transform: translateX(-3px); }
+  55% { transform: translateX(3px); }
+  80% { transform: translateX(-2px); }
+  100% { transform: translateX(0); }
+}
+
+/* ----- 家計簿メーター：scaleX 充填 ----- */
+.meter-fill {
+  width: 100%;
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .meter-fill {
+    transition: transform 340ms var(--ease-soft);
+  }
+}
+
+/* ----- 記録成功：チップのポップ＋チェック描画 ----- */
+@media (prefers-reduced-motion: no-preference) {
+  .choice-btn--recorded {
+    animation: hud-chip-pop 260ms var(--ease-spring-snappy);
+  }
+  .choice-btn--recorded .chip-check path {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: hud-check-draw 240ms var(--ease-hud-out) 40ms forwards;
+  }
+}
+.chip-check {
+  display: none;
+  width: 12px;
+  height: 12px;
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+.choice-btn--recorded .chip-check {
+  display: inline-block;
+}
+.chip-check path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+@keyframes hud-chip-pop {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.05); }
+  100% { transform: scale(1); }
+}
+@keyframes hud-check-draw {
+  to { stroke-dashoffset: 0; }
+}
+
+/* ----- 記録バーのステータス文言スワップ ----- */
+.record-status {
+  display: inline-block;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .record-status--swap {
+    animation: hud-status-in 180ms var(--ease-hud-out);
+  }
+}
+@keyframes hud-status-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ----- トースト：スライド/フェード入退場 ----- */
+.hud-toast {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-8px) scale(0.97);
+  transition: opacity 200ms var(--ease-hud-exit), transform 200ms var(--ease-hud-exit);
+}
+.hud-toast.toast--in {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0) scale(1);
+  transition: opacity 220ms var(--ease-hud-out), transform 220ms var(--ease-hud-out);
+}
+.hud-toast.toast--out {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-6px) scale(1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .hud-toast {
+    transform: translateX(-50%);
+    transition: opacity 120ms ease;
+  }
+  .hud-toast.toast--in {
+    transform: translateX(-50%);
+  }
+  .hud-toast.toast--out {
+    transform: translateX(-50%);
+  }
+}
+
+/* ----- flank 退避の復帰ディレイ（シートを閉じた時だけ少し遅らせる） ----- */
+@media (max-width: 767px) and (orientation: portrait), (max-width: 767px) and (min-height: 541px) {
+  @media (prefers-reduced-motion: no-preference) {
+    .hud-shell:not([data-mobile-sheet-open="true"]) .hud-flank {
+      transition-delay: 60ms;
+    }
+  }
+}

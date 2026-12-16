@@ -134,6 +134,7 @@
     maskAssets: false,
     recView: "attend",
     attendStatus: "present",
+    partialOpen: false,
     partialPeriods: { "1": "present", "2": "present", "3": "present", "4": "present" },
     reqView: "active",
     answerEditingId: null,
@@ -209,11 +210,47 @@
     "(min-width: 1280px) and (min-height: 541px), (min-width: 768px) and (max-width: 1279px) and (orientation: landscape) and (min-height: 541px)"
   );
 
+  /* ----- モーション基盤（MOTION-DESIGN.md） ----- */
+  const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // D3 Motion の共有イージング（d3motion-library の数式をそのまま使用）
+  const d3Expo = (p) => (p >= 1 ? 1 : (1 - Math.pow(2, -10 * p)) / (1 - Math.pow(2, -10)));
+  const d3Soft = (p) => {
+    if (p >= 1) return 1;
+    return (1 - Math.exp(-7 * p) * (1 + 7 * p)) / (1 - 8 * Math.exp(-7));
+  };
+  // 数値カウントアップ：要素ごとに表示中の値を保持し、更新途中でも滑らかに引き継ぐ
+  function countUpTo(elNode, to, durMs, format) {
+    if (!elNode || !Number.isFinite(to)) return;
+    const fmt = format || ((v) => String(Math.round(v)));
+    if (elNode._countRaf) cancelAnimationFrame(elNode._countRaf);
+    const from = Number.isFinite(elNode._countVal) ? elNode._countVal : 0;
+    if (REDUCED_MOTION || from === to) {
+      elNode._countVal = to;
+      elNode.textContent = fmt(to);
+      return;
+    }
+    const start = performance.now();
+    const step = (now) => {
+      const p = Math.min(1, (now - start) / durMs);
+      const v = from + (to - from) * d3Expo(p);
+      elNode._countVal = v;
+      elNode.textContent = fmt(v);
+      if (p < 1) elNode._countRaf = requestAnimationFrame(step);
+    };
+    elNode._countRaf = requestAnimationFrame(step);
+  }
+
   let toastTimer = null;
+  let toastExitTimer = null;
   function showToast(msg) {
     if (!hudToast) return;
     hudToast.textContent = msg;
     hudToast.hidden = false;
+    hudToast.classList.remove("toast--out");
+    // 入場アニメーションは毎回リスタートする
+    hudToast.classList.remove("toast--in");
+    void hudToast.offsetWidth;
+    hudToast.classList.add("toast--in");
     if (srAnnouncer) {
       srAnnouncer.textContent = "";
       requestAnimationFrame(() => {
@@ -221,9 +258,14 @@
       });
     }
     clearTimeout(toastTimer);
+    clearTimeout(toastExitTimer);
     toastTimer = setTimeout(() => {
-      hudToast.hidden = true;
-    }, 2800);
+      hudToast.classList.add("toast--out");
+      toastExitTimer = setTimeout(() => {
+        hudToast.hidden = true;
+        hudToast.classList.remove("toast--in", "toast--out");
+      }, 220);
+    }, 2400);
   }
 
   function formatYen(num, forceSign = false) {
@@ -1253,6 +1295,15 @@
     const item = state.speechQueue[state.speechIndex] || state.speechQueue[0];
     badge.textContent = item.label;
     badge.dataset.prio = item.id;
+    // テキストが実際に変わった時だけ、ワイプ入場＋バッジのスナップで知らせる
+    if (!REDUCED_MOTION && state.lastSpeechText !== undefined && state.lastSpeechText !== item.text) {
+      text.classList.remove("speech-text--swap");
+      badge.classList.remove("speech-badge--flash");
+      void text.offsetWidth;
+      text.classList.add("speech-text--swap");
+      badge.classList.add("speech-badge--flash");
+    }
+    state.lastSpeechText = item.text;
     text.textContent = item.text;
     hint.textContent = `${state.speechIndex + 1}/${state.speechQueue.length}`;
   }
@@ -1268,6 +1319,78 @@
   const clockFullDate = document.getElementById("clockFullDate");
   const ringSecArc = document.getElementById("ringSecArc");
   const RING_CIRCUMFERENCE = 2 * Math.PI * 108;
+  const clockSrText = document.getElementById("clockSrText");
+
+  /* ----- 時計オドメーター（D3 rolling digits）
+     桁ストリップ（0-9＋複製0）を窓の中で転がす。桁セルの字は窓の下端
+     （＝テキストのベースライン）に合うよう 0.2em の補正を入れている。
+     9→0 は複製0（位置10）へ前進ロールしてから正位置へスナップする。 */
+  const ROLL_SHIFT = "0.2em";
+  const clockRollers = { hm: [], sec: [], hmColon: null, secColon: null };
+  let lastSsNum = -1;
+  function makeDigitRoller() {
+    const win = document.createElement("span");
+    win.className = "digit-roll";
+    win.setAttribute("aria-hidden", "true");
+    const strip = document.createElement("span");
+    strip.className = "digit-strip";
+    for (let d = 0; d <= 9; d++) {
+      const cell = document.createElement("span");
+      cell.textContent = String(d);
+      strip.appendChild(cell);
+    }
+    const dup = document.createElement("span");
+    dup.textContent = "0";
+    strip.appendChild(dup);
+    win.appendChild(strip);
+    return { win, strip, pos: -1 };
+  }
+  function makeColonWin() {
+    const win = document.createElement("span");
+    win.className = "digit-roll";
+    win.setAttribute("aria-hidden", "true");
+    const strip = document.createElement("span");
+    strip.className = "digit-strip";
+    const cell = document.createElement("span");
+    cell.textContent = ":";
+    strip.appendChild(cell);
+    win.appendChild(strip);
+    return win;
+  }
+  function setRoller(roller, digit) {
+    if (roller.pos === digit) return;
+    const strip = roller.strip;
+    if (!REDUCED_MOTION && roller.pos === 9 && digit === 0) {
+      strip.style.transform = `translateY(calc(-10em + ${ROLL_SHIFT}))`;
+      roller.pos = 0;
+      setTimeout(() => {
+        strip.style.transition = "none";
+        strip.style.transform = `translateY(${ROLL_SHIFT})`;
+        void strip.offsetWidth;
+        strip.style.transition = "";
+      }, 280);
+      return;
+    }
+    roller.pos = digit;
+    strip.style.transform = `translateY(calc(${-digit}em + ${ROLL_SHIFT}))`;
+  }
+  function buildClockRollers() {
+    if (!clockHM || !clockSec) return;
+    clockHM.textContent = "";
+    const h1 = makeDigitRoller();
+    const h2 = makeDigitRoller();
+    clockRollers.hmColon = makeColonWin();
+    const m1 = makeDigitRoller();
+    const m2 = makeDigitRoller();
+    clockHM.append(h1.win, h2.win, clockRollers.hmColon, m1.win, m2.win);
+    clockRollers.hm = [h1, h2, m1, m2];
+    clockSec.textContent = "";
+    clockRollers.secColon = makeColonWin();
+    const s1 = makeDigitRoller();
+    const s2 = makeDigitRoller();
+    clockSec.append(clockRollers.secColon, s1.win, s2.win);
+    clockRollers.sec = [s1, s2];
+  }
 
   /* ============================================================
      10b. flank（左右計器帯）— シートには無い情報だけを出す
@@ -1318,8 +1441,37 @@
       const v = Math.max(0, n);
       el.innerHTML = v < 10 ? `<span class="flank-b-pad">0</span>${v}` : String(v);
     };
-    setFlankDays(flankFinalsDays, daysTo(FINALS_START_STR));
-    setFlankDays(flankWinterDays, daysTo(WINTER_START_STR));
+    const finalsDays = daysTo(FINALS_START_STR);
+    const winterDays = daysTo(WINTER_START_STR);
+    if (!state.flankBootDone) {
+      state.flankBootDone = true;
+      // 起動時だけ、実値の少し手前からカウントアップして計器のチャージ感を出す
+      const animateDays = (elm, v) => {
+        if (!elm) return;
+        if (REDUCED_MOTION || v <= 0) {
+          setFlankDays(elm, v);
+          return;
+        }
+        const from = Math.max(0, v - 10);
+        const startAt = performance.now() + 200;
+        const step = (now) => {
+          if (now < startAt) {
+            setFlankDays(elm, from);
+            requestAnimationFrame(step);
+            return;
+          }
+          const p = Math.min(1, (now - startAt) / 300);
+          setFlankDays(elm, Math.round(from + (v - from) * d3Expo(p)));
+          if (p < 1) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      };
+      animateDays(flankFinalsDays, finalsDays);
+      animateDays(flankWinterDays, winterDays);
+      return;
+    }
+    setFlankDays(flankFinalsDays, finalsDays);
+    setFlankDays(flankWinterDays, winterDays);
   }
 
   // AI残量カード：umiData.aiUsage が無ければカード自体を出さない（取得不可を装わない）
@@ -1329,10 +1481,15 @@
     if (!au || !au.services.length) {
       flankAiCard.hidden = true;
       flankAiRows.textContent = "";
+      state.lastAiSig = "";
       return;
     }
+    // 同じ値では再描画しない（バー充填アニメの無駄な再生を防ぐ）
+    const sig = au.services.map((s) => `${s.name}:${s.weeklyRemainingPct}`).join("|");
+    if (state.lastAiSig === sig && !flankAiCard.hidden) return;
+    state.lastAiSig = sig;
     flankAiRows.textContent = "";
-    for (const sv of au.services) {
+    au.services.forEach((sv, rowIdx) => {
       const row = document.createElement("div");
       row.className = "flank-ai-row";
       const name = document.createElement("span");
@@ -1343,14 +1500,31 @@
       const fill = document.createElement("span");
       fill.className = "flank-ai-fill";
       if (sv.weeklyRemainingPct <= 20) fill.classList.add("is-low");
-      fill.style.width = `${sv.weeklyRemainingPct}%`;
+      // セグメント模様のピッチを保つため width を d3Soft でトゥイーンする（例外的に width 駆動）
+      const targetPct = sv.weeklyRemainingPct;
+      if (REDUCED_MOTION) {
+        fill.style.width = `${targetPct}%`;
+      } else {
+        fill.style.width = "0%";
+        const startAt = performance.now() + rowIdx * 40;
+        const step = (now) => {
+          if (now < startAt) {
+            requestAnimationFrame(step);
+            return;
+          }
+          const p = Math.min(1, (now - startAt) / 340);
+          fill.style.width = `${(targetPct * d3Soft(p)).toFixed(1)}%`;
+          if (p < 1) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }
       bar.appendChild(fill);
       const pct = document.createElement("span");
       pct.className = "flank-ai-pct mono";
       pct.textContent = `${sv.weeklyRemainingPct}%`;
       row.append(name, bar, pct);
       flankAiRows.appendChild(row);
-    }
+    });
     if (flankAiAsOf) {
       const stale = au.updatedAt && (Date.now() - au.updatedAt > 6 * 3600 * 1000);
       const asOf = au.updatedAt ? formatEpochJst(au.updatedAt, getJstNow().dateStr) : "";
@@ -1442,16 +1616,49 @@
   let clockTimerId = null;
   function updateClock() {
     const jst = getJstNow();
-    clockHM.textContent = jst.hmText;
-    clockSec.textContent = jst.secText;
+    // 主時計はオドメーター（変わった桁だけが転がる）。ヘッダーの小型時計は従来どおりテキスト
+    if (clockRollers.hm.length === 4) {
+      setRoller(clockRollers.hm[0], Number(jst.hh[0]));
+      setRoller(clockRollers.hm[1], Number(jst.hh[1]));
+      setRoller(clockRollers.hm[2], Number(jst.mm[0]));
+      setRoller(clockRollers.hm[3], Number(jst.mm[1]));
+      setRoller(clockRollers.sec[0], Number(jst.ss[0]));
+      setRoller(clockRollers.sec[1], Number(jst.ss[1]));
+    } else {
+      clockHM.textContent = jst.hmText;
+      clockSec.textContent = jst.secText;
+    }
     inlineClockHM.textContent = jst.hmText;
     inlineClockSec.textContent = jst.secText;
     headerDate.textContent = `${jst.month}/${jst.day} (${jst.wdJp})`;
     clockFullDate.textContent = `${jst.year}.${String(jst.month).padStart(2, "0")}.${String(jst.day).padStart(2, "0")} ${WEEKDAYS_EN[jst.wdIdx]} JST`;
 
+    // 分の切り替わり：読み上げ用テキスト更新＋コロンのワンショット脈動
+    if (state.lastClockMinuteKey !== jst.minuteKey) {
+      state.lastClockMinuteKey = jst.minuteKey;
+      if (clockSrText) clockSrText.textContent = `${jst.hhNum}時${jst.mmNum}分`;
+      if (!REDUCED_MOTION) {
+        [clockRollers.hmColon, clockRollers.secColon].forEach((c) => {
+          if (!c) return;
+          c.classList.remove("colon-pulse");
+          void c.offsetWidth;
+          c.classList.add("colon-pulse");
+        });
+      }
+    }
+
     const progress = jst.ssNum / 60;
     const offset = RING_CIRCUMFERENCE * (1 - progress);
-    ringSecArc.style.strokeDashoffset = offset.toFixed(2);
+    if (jst.ssNum === 0 && lastSsNum > 0) {
+      // 59→0 の巻き戻しは transition を切って即リセット（逆回転させない）
+      ringSecArc.style.transition = "none";
+      ringSecArc.style.strokeDashoffset = offset.toFixed(2);
+      void ringSecArc.getBoundingClientRect();
+      ringSecArc.style.transition = "";
+    } else {
+      ringSecArc.style.strokeDashoffset = offset.toFixed(2);
+    }
+    lastSsNum = jst.ssNum;
 
     if (state.lastFlankMinuteKey !== jst.minuteKey) {
       state.lastFlankMinuteKey = jst.minuteKey;
@@ -1534,15 +1741,39 @@
     const gaugeBar = document.getElementById("weatherGaugeBar");
     const pcTimeline = document.getElementById("weatherPcTimeline");
 
+    // ゲージのモーション状態：取得中は chase、取得完了の瞬間だけ charge、失敗の瞬間だけ枠シェイク
+    const prevPrimaryStatus = state.prevPrimaryStatus;
+    if (gaugeBar) {
+      gaugeBar.classList.toggle("gauge--loading", primary.status === "loading" && !REDUCED_MOTION);
+      if (primary.status === "ok" && prevPrimaryStatus && prevPrimaryStatus !== "ok" && !REDUCED_MOTION) {
+        gaugeBar.classList.remove("gauge--charge");
+        void gaugeBar.offsetWidth;
+        gaugeBar.classList.add("gauge--charge");
+        setTimeout(() => gaugeBar.classList.remove("gauge--charge"), 700);
+      }
+      if (primary.status === "error" && prevPrimaryStatus !== "error" && !REDUCED_MOTION) {
+        const frame = document.getElementById("weatherTriggerBtn")?.closest(".hud-frame");
+        if (frame) {
+          frame.classList.remove("frame--shake");
+          void frame.offsetWidth;
+          frame.classList.add("frame--shake");
+        }
+      }
+    }
+    state.prevPrimaryStatus = primary.status;
+
     if (primary.status === "ok" && primary.data && primary.data.slots3h.length > 0) {
       const segFrag = document.createDocumentFragment();
-      primary.data.slots3h.slice(0, 6).forEach((s) => {
+      primary.data.slots3h.slice(0, 6).forEach((s, idx) => {
         const level = Math.max(0.18, Math.min(1, s.popNum / 100));
-        segFrag.appendChild(el("span", {
+        const seg = el("span", {
           className: "weather-gauge-seg",
-          dataset: s.high ? { rain: "high" } : {},
-          style: s.high ? {} : { "--seg-level": level.toFixed(2) }
-        }));
+          dataset: s.high ? { rain: "high" } : {}
+        });
+        // カスタムプロパティは Object.assign では効かないため setProperty で入れる
+        if (!s.high) seg.style.setProperty("--seg-level", level.toFixed(2));
+        seg.style.setProperty("--i", String(idx));
+        segFrag.appendChild(seg);
       });
       gaugeBar.replaceChildren(segFrag);
 
@@ -1560,7 +1791,10 @@
       const segFrag = document.createDocumentFragment();
       if (primary.status !== "error") {
         for (let i = 0; i < 6; i++) {
-          segFrag.appendChild(el("span", { className: "weather-gauge-seg", style: { "--seg-level": "0.12" } }));
+          const seg = el("span", { className: "weather-gauge-seg" });
+          seg.style.setProperty("--seg-level", "0.12");
+          seg.style.setProperty("--i", String(i));
+          segFrag.appendChild(seg);
         }
       }
       gaugeBar.replaceChildren(segFrag);
@@ -1671,11 +1905,18 @@
 
     const riskGrid = document.getElementById("absenceRiskGrid");
     const frag = document.createDocumentFragment();
-    risks.forEach((item) => {
+    risks.forEach((item, cardIdx) => {
       const remText = item.remain === 0 ? "! 上限" : `残${item.remain}`;
-      const segs = Array.from({ length: 10 }, (_, idx) =>
-        el("span", { className: "risk-seg", dataset: { on: idx < item.segments } })
-      );
+      const segs = Array.from({ length: 10 }, (_, idx) => {
+        // danger/limit の最終点灯セグメントだけ、開いた直後に2回脈動して危険を知らせる
+        const isCritical = idx === item.segments - 1 && (item.level === "danger" || item.level === "limit");
+        const seg = el("span", {
+          className: `risk-seg${isCritical ? " risk-seg--critical" : ""}`,
+          dataset: { on: idx < item.segments }
+        });
+        seg.style.setProperty("--i", String(idx));
+        return seg;
+      });
       const card = el("article", { className: "risk-card", dataset: { level: item.level } }, [
         el("div", { className: "risk-card-top" }, [
           el("span", { className: "risk-subj", title: item.subject, text: item.subject }),
@@ -1687,6 +1928,7 @@
           el("span", { text: item.remain === 0 ? "上限到達" : `あと${item.remain}回まで` })
         ])
       ]);
+      card.style.setProperty("--card-i", String(Math.min(cardIdx, 7)));
       frag.appendChild(card);
     });
     riskGrid.replaceChildren(frag);
@@ -1879,7 +2121,14 @@
     const prevOut = toAmount(data.prevMonthOut);
     const monthLabel = typeof data.month === "string" && data.month ? `${data.month} 支出合計` : "今月の支出合計";
     document.getElementById("finMonthLabel").textContent = monthLabel;
-    document.getElementById("finTotalOut").textContent = Number.isFinite(totalOut) ? formatYen(totalOut) : "--";
+    const finTotalEl = document.getElementById("finTotalOut");
+    if (Number.isFinite(totalOut)) {
+      // 支出合計は d3Expo でカウントアップ（桁が増減しても表示値から滑らかに引き継ぐ）
+      countUpTo(finTotalEl, totalOut, 360, (v) => formatYen(Math.round(v)));
+    } else {
+      finTotalEl._countVal = NaN;
+      finTotalEl.textContent = "--";
+    }
 
     const diffEl = document.getElementById("finPrevDiff");
     const meterEl = document.getElementById("finMeterFill");
@@ -1892,12 +2141,13 @@
       diffEl.dataset.over = String(diff > 0);
       // F-05: バーは 0–200% スケール（中央の目盛り＝前月100%）。赤は前月の150%以上の時だけ
       const ratioPct = Math.max(0, Math.min(200, Math.round((totalOut / prevOut) * 100)));
-      meterEl.style.width = `${ratioPct / 2}%`;
+      // 充填は transform（scaleX）で。width の毎フレーム書換えはレイアウト再計算になるため
+      meterEl.style.transform = `scaleX(${(ratioPct / 200).toFixed(3)})`;
       meterEl.className = `meter-fill${ratioPct >= 150 ? " meter-fill--danger" : ""}`;
     } else {
       diffEl.textContent = "";
       diffEl.dataset.over = "false";
-      meterEl.style.width = "0%";
+      meterEl.style.transform = "scaleX(0)";
       meterEl.className = "meter-fill";
     }
 
@@ -2324,6 +2574,14 @@
 
   function renderPartialPeriodsPicker() {
     const jst = getJstNow();
+    // 「一部」で記録済みの日は、記録内容をピッカーの状態へ読み戻す
+    // （時限タップは即時保存されるため、編集中にここへ来ても記録と一致している）
+    const recordedAtt = mainData.attendance[jst.dateStr] || null;
+    if (recordedAtt && recordedAtt.type === "partial" && recordedAtt.periods) {
+      ["1", "2", "3", "4"].forEach((p) => {
+        state.partialPeriods[p] = recordedAtt.periods[p] || "present";
+      });
+    }
     const grid = document.getElementById("periodPickerGrid");
     const dayRow = TIMETABLE_GRID[jst.wdJp] || [];
     const frag = document.createDocumentFragment();
@@ -2355,26 +2613,76 @@
     grid.replaceChildren(frag);
   }
 
+  // 出席チップの押下状態は「本日の記録済みステータス」を表す（1タップ方式）。
+  // 時限選択ボックスは「一部」で記録済みの日か、開く操作をした時に表示する。
+  function renderAttendChipStates() {
+    const jst = getJstNow();
+    const todayAtt = mainData.attendance[jst.dateStr] || null;
+    document.querySelectorAll("[data-attend-status]").forEach((b) => {
+      const t = b.dataset.attendStatus;
+      const pressed = todayAtt
+        ? todayAtt.type === t
+        : t === "partial" && state.partialOpen;
+      b.setAttribute("aria-pressed", String(pressed));
+    });
+    const box = document.getElementById("partialPeriodsBox");
+    if (box) {
+      box.hidden = !((todayAtt && todayAtt.type === "partial") || state.partialOpen);
+    }
+  }
+
+  // 記録バーのステータス文言スワップ（値が変わった時だけ小さく跳ねて差し替える）
+  function setStatusText(elm, text) {
+    if (!elm) return;
+    if (elm.textContent === text) return;
+    elm.textContent = text;
+    if (!REDUCED_MOTION) {
+      elm.classList.remove("record-status--swap");
+      void elm.offsetWidth;
+      elm.classList.add("record-status--swap");
+    }
+  }
+
+  // 記録成功フィードバック：押したチップに SVG チェックを描画する（D3 のチェック描画）
+  function flashRecordedChip(btn) {
+    if (!btn || REDUCED_MOTION) return;
+    if (!btn.querySelector(".chip-check")) {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("class", "chip-check");
+      svg.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", "M4 12.5 L10 18 L20 6.5");
+      path.setAttribute("pathLength", "1");
+      svg.appendChild(path);
+      btn.appendChild(svg);
+    }
+    btn.classList.remove("choice-btn--recorded");
+    void btn.offsetWidth;
+    btn.classList.add("choice-btn--recorded");
+    setTimeout(() => btn.classList.remove("choice-btn--recorded"), 1100);
+  }
+
   function renderRecordLogs() {
     const jst = getJstNow();
     const todayAtt = mainData.attendance[jst.dateStr] || null;
     const todayWork = mainData.work[jst.dateStr] || null;
 
-    // 記録バー：出席状態
+    // 記録バー：出席状態（文言が変わった時だけスワップアニメーションで知らせる）
     const attStatusEl = document.getElementById("recordAttendStatus");
     if (todayAtt) {
       if (todayAtt.type === "partial") {
         const vals = Object.values(todayAtt.periods || {});
         const absCount = vals.filter((v) => v === "absent").length;
         const lateCount = vals.filter((v) => v === "late").length;
-        attStatusEl.textContent = absCount > 0 ? `一部(欠${absCount})` : lateCount > 0 ? `一部(遅${lateCount})` : "一部";
+        setStatusText(attStatusEl, absCount > 0 ? `一部(欠${absCount})` : lateCount > 0 ? `一部(遅${lateCount})` : "一部");
         attStatusEl.dataset.alert = String(absCount > 0);
       } else {
-        attStatusEl.textContent = ATTEND_LABELS[todayAtt.type] || "記録済";
+        setStatusText(attStatusEl, ATTEND_LABELS[todayAtt.type] || "記録済");
         attStatusEl.dataset.alert = String(todayAtt.type === "absent");
       }
     } else {
-      attStatusEl.textContent = "未記録";
+      setStatusText(attStatusEl, "未記録");
       attStatusEl.dataset.alert = "false";
     }
 
@@ -2385,17 +2693,17 @@
         ? todayWork.breaks.find((b) => b && b.start && !b.end)
         : null;
       if (todayWork.out) {
-        shiftStatusEl.textContent = `退勤 ${todayWork.out}`;
+        setStatusText(shiftStatusEl, `退勤 ${todayWork.out}`);
       } else if (openBreak) {
-        shiftStatusEl.textContent = `休憩 ${openBreak.start}`;
+        setStatusText(shiftStatusEl, `休憩 ${openBreak.start}`);
       } else if (todayWork.in) {
-        shiftStatusEl.textContent = `出勤 ${todayWork.in}`;
+        setStatusText(shiftStatusEl, `出勤 ${todayWork.in}`);
       } else {
-        shiftStatusEl.textContent = "未打刻";
+        setStatusText(shiftStatusEl, "未打刻");
       }
     } else {
       const todayShift = mainData.schedule.find((s) => s && s.date === jst.dateStr && s.kind === "shift");
-      shiftStatusEl.textContent = todayShift && todayShift.time ? `予定 ${todayShift.time}` : "未打刻";
+      setStatusText(shiftStatusEl, todayShift && todayShift.time ? `予定 ${todayShift.time}` : "未打刻");
     }
 
     // 打刻チップの押下状態は「本日その区分が記録済みか」を表す（1タップ方式）
@@ -2416,6 +2724,13 @@
     const shiftMemoEl = document.getElementById("shiftMemo");
     if (shiftMemoEl && document.activeElement !== shiftMemoEl) {
       shiftMemoEl.value = todayWork && typeof todayWork.memo === "string" ? todayWork.memo : "";
+    }
+
+    // 出席チップの押下状態・時限選択ボックス・メモ欄も本日の記録に同期する
+    renderAttendChipStates();
+    const attendMemoEl = document.getElementById("attendMemo");
+    if (attendMemoEl && document.activeElement !== attendMemoEl) {
+      attendMemoEl.value = todayAtt && typeof todayAtt.memo === "string" ? todayAtt.memo : "";
     }
 
     // 本日の記録ログ
@@ -2871,6 +3186,29 @@
       if (elNode) elNode.hidden = key !== panelKey;
     });
 
+    // パネル入場：表示が切り替わった時だけ、タブ順の方向つきスライド＋フェード（シート表示時のみ）
+    if (panelKey && panels[panelKey] && state.lastPanelKey !== panelKey) {
+      const order = ["home-digest", "diary", "posts", "school", "finance"];
+      const prevIdx = order.indexOf(state.lastPanelKey);
+      const nextIdx = order.indexOf(panelKey);
+      const panel = panels[panelKey];
+      panel.classList.remove("sheet-panel--enter-right", "sheet-panel--enter-left");
+      if (!REDUCED_MOTION && isSheetOpen) {
+        void panel.offsetWidth;
+        panel.classList.add(prevIdx >= 0 && nextIdx >= 0 && nextIdx < prevIdx ? "sheet-panel--enter-left" : "sheet-panel--enter-right");
+      }
+      // 学校シートを開いたら欠課セグメントのカスケード点灯を走らせる
+      if (panelKey === "school") {
+        panel.classList.remove("panel--charge");
+        if (!REDUCED_MOTION) {
+          void panel.offsetWidth;
+          panel.classList.add("panel--charge");
+          setTimeout(() => panel.classList.remove("panel--charge"), 1400);
+        }
+      }
+      state.lastPanelKey = panelKey;
+    }
+
     hudShell.dataset.mobileSheetOpen = String(isSheetOpen);
     sheetHost.dataset.open = String(isSheetOpen || isWidePermanent);
     sheetHost.dataset.expanded = String(state.sheetExpanded && isSheetOpen);
@@ -2900,7 +3238,33 @@
       if (heading) heading.focus({ preventScroll: true });
     }
 
+    positionNavGlide();
     syncUrlHash();
+  }
+
+  /* ----- アーチナビの共有グライド（選択ドットを実測位置へ滑らせる） ----- */
+  const navGlide = document.getElementById("navGlide");
+  function positionNavGlide(animate = true) {
+    if (!navGlide) return;
+    const list = navGlide.parentElement;
+    const current = navButtons.find((b) => b.dataset.navTab === state.activeTab);
+    if (!list || !current) {
+      navGlide.style.opacity = "0";
+      return;
+    }
+    const listRect = list.getBoundingClientRect();
+    const btnRect = current.getBoundingClientRect();
+    if (btnRect.width === 0) return;
+    const x = btnRect.left - listRect.left + btnRect.width / 2;
+    if (!animate || REDUCED_MOTION) navGlide.style.transition = "none";
+    navGlide.style.transform = `translateX(${x.toFixed(1)}px) translateX(-50%)`;
+    navGlide.style.opacity = "1";
+    if (!animate || REDUCED_MOTION) {
+      void navGlide.offsetWidth;
+      navGlide.style.transition = "";
+    }
+    // グライドが選択表示を担うので、CSS の静的ドット（::after）は隠す
+    document.body.classList.add("nav-glide-on");
   }
 
   function selectNavTab(tab, triggerEl = null) {
@@ -3174,19 +3538,20 @@
   document.querySelectorAll("[data-rec-view]").forEach((btn) => {
     btn.addEventListener("click", () => setRecordView(btn.dataset.recView));
   });
+  // 出席も1タップ方式：出席／遅刻／欠席はタップした瞬間に即時記録する。
+  // 「一部（時限選択）」だけはチップで時限選択を開き、時限をタップするたびに即時記録する。
   document.querySelectorAll("[data-attend-status]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.attendStatus = btn.dataset.attendStatus;
-      document.querySelectorAll("[data-attend-status]").forEach((b) => {
-        b.setAttribute("aria-pressed", String(b === btn));
-      });
-      document.getElementById("partialPeriodsBox").hidden = state.attendStatus !== "partial";
-      // F-09: 送信ボタンの文言を選択状態に追随させる
-      const attendLabels = { present: "出席を記録する", late: "遅刻を記録する", absent: "欠席を記録する", partial: "一部を記録する" };
-      document.getElementById("attendSubmitBtn").textContent = attendLabels[state.attendStatus] || "出席を記録する";
-      if (state.attendStatus === "partial") {
+      const type = btn.dataset.attendStatus;
+      if (type === "partial") {
+        state.attendStatus = "partial";
+        state.partialOpen = true;
         renderPartialPeriodsPicker();
+        renderAttendChipStates();
+        return;
       }
+      state.partialOpen = false;
+      recordAttendance(type, {});
     });
   });
   document.getElementById("periodPickerGrid").addEventListener("click", (e) => {
@@ -3196,7 +3561,8 @@
     const cur = state.partialPeriods[p] || "present";
     const next = PARTIAL_CYCLE[(PARTIAL_CYCLE.indexOf(cur) + 1) % PARTIAL_CYCLE.length];
     state.partialPeriods[p] = next;
-    renderPartialPeriodsPicker();
+    // 時限を選んだ時点で、その内容で「一部」を即時記録する
+    recordAttendance("partial", buildPartialPeriodsToSave(getJstNow()));
   });
   // バイト打刻は1タップ方式：チップを押した瞬間に現在時刻で即時記録する
   document.querySelectorAll("[data-shift-action]").forEach((btn) => {
@@ -3205,39 +3571,69 @@
     });
   });
 
-  document.getElementById("attendForm").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const jst = getJstNow();
-    const memoEl = document.getElementById("attendMemo");
-    const memo = memoEl.value.trim();
-    const type = state.attendStatus;
-
+  // 「一部」の保存用 periods を組み立てる（当日の授業時限ぶんだけ、H.R は対象外）
+  function buildPartialPeriodsToSave(jst) {
     const periodsToSave = {};
-    if (type === "partial") {
-      const daySlots = getDayClassSlots(jst.wdJp).filter((s) => !s.isHR);
-      if (daySlots.length > 0) {
-        daySlots.forEach((s) => {
-          periodsToSave[String(s.period)] = state.partialPeriods[String(s.period)] || "present";
-        });
-      } else {
-        ["1", "2", "3", "4"].forEach((p) => {
-          periodsToSave[p] = state.partialPeriods[p] || "present";
-        });
-      }
+    const daySlots = getDayClassSlots(jst.wdJp).filter((s) => !s.isHR);
+    if (daySlots.length > 0) {
+      daySlots.forEach((s) => {
+        periodsToSave[String(s.period)] = state.partialPeriods[String(s.period)] || "present";
+      });
+    } else {
+      ["1", "2", "3", "4"].forEach((p) => {
+        periodsToSave[p] = state.partialPeriods[p] || "present";
+      });
     }
+    return periodsToSave;
+  }
+
+  // 1タップ出席記録：タップした瞬間に attendance[日付] へ保存し、パネル・chrono へミラーする。
+  // メモ欄の現在値もあわせて保存する（メモ欄には保存済みメモが初期表示されるため、
+  // 打ち直しでもメモは保持される）。別のステータスをタップすると上書き（打ち直し）になる。
+  function recordAttendance(type, periodsToSave) {
+    const jst = getJstNow();
+    state.attendStatus = type;
+    const memoEl = document.getElementById("attendMemo");
+    const memo = memoEl ? memoEl.value.trim() : "";
+    const periods = periodsToSave || {};
 
     mainData.attendance[jst.dateStr] = {
       type,
-      periods: periodsToSave,
+      periods,
       updatedAt: Date.now(),
       ...(memo ? { memo } : {})
     };
 
     if (saveMainData()) {
-      mirrorAttendanceToPanelAndChrono(jst.dateStr, jst.wdJp, type, periodsToSave);
-      memoEl.value = "";
+      mirrorAttendanceToPanelAndChrono(jst.dateStr, jst.wdJp, type, periods);
       renderAllDataViews();
+      flashRecordedChip(document.querySelector(`[data-attend-status="${type}"]`));
       showToast(`出席（${ATTEND_LABELS[type] || type}）を記録しました`);
+    }
+  }
+
+  // メモは出席記録とは独立に、後から付ける／直せる（フォーム送信＝メモだけ保存）
+  // メモはパネル・chrono へはミラーされないため、ミラー更新は行わない。
+  document.getElementById("attendForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const jst = getJstNow();
+    const memoEl = document.getElementById("attendMemo");
+    const memo = memoEl.value.trim();
+    const entry = mainData.attendance[jst.dateStr];
+    if (!entry || typeof entry !== "object") {
+      showToast("先に出席ステータスをタップして記録してください");
+      return;
+    }
+    if ((entry.memo || "") === memo) return;
+    if (memo) {
+      entry.memo = memo;
+    } else {
+      delete entry.memo;
+    }
+    entry.updatedAt = Date.now();
+    if (saveMainData()) {
+      renderAllDataViews();
+      showToast(memo ? "メモを保存しました" : "メモを削除しました");
     }
   });
 
@@ -3277,6 +3673,7 @@
     if (saveMainData()) {
       mirrorWorkToShiftClock(jst.dateStr, prevWorkEntry, entry);
       renderRecordLogs();
+      flashRecordedChip(document.querySelector(`[data-shift-action="${action}"]`));
       showToast(`バイト「${action}」(${jst.hmText})を記録しました`);
     }
   }
@@ -3827,10 +4224,13 @@
   state.selectedWeekday = initJst.wdJp;
   initWeekdayPills();
   renderAllDataViews();
+  buildClockRollers();
   updateClock();
   scheduleClockTick();
   restoreFromHash();
   updateView(false);
+  // 幅が変わったらグライドの位置を実測し直す（アニメーションなしで即合わせる）
+  window.addEventListener("resize", () => positionNavGlide(false));
 
   // 起動時に他アプリ最新化を試行（未接続なら無視）
   syncExternalApp("timetable");
