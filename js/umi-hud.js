@@ -1321,60 +1321,79 @@
   const RING_CIRCUMFERENCE = 2 * Math.PI * 108;
   const clockSrText = document.getElementById("clockSrText");
 
-  /* ----- 時計オドメーター（D3 rolling digits）
-     桁ストリップ（0-9＋複製0）を窓の中で転がす。窓は高さ 1.1em で
-     下端＝テキストのベースライン。字面の縦位置はフォント metrics で
-     上下に振れるため、補正 0.17em は「上に振れても天井が切れず、
-     前桁の下端も窓に覗かない」バランス点に置く（実測で調整済み）。
-     9→0 は複製0（位置10）へ前進ロールしてから正位置へスナップする。 */
-  const ROLL_SHIFT = "0.17em";
+  /* ----- 時計オドメーター（単一ノード方式）
+     静止時は各桁スロットにテキストノード1つだけを置く。隣桁の字面が
+     DOM 上に存在しないため、フォント metrics や描画エンジン
+     （FreeType / CoreText）の差に関係なく「隣桁の断片」は構造的に
+     発生しない（旧ストリップ方式は字面ボックスのはみ出しで隣桁の
+     底の線が見え、ピッチ拡大でも実機で再発したための移行）。
+     切替時は 240ms（秒は 200ms）だけ旧桁＋新桁の2要素トラックを
+     スライドさせ、完了後に単一ノードへ戻す。9→0 も同じ前進
+     スライド。減少方向（例: 分の十の位 5→0）は下向きスライド。
+     prefers-reduced-motion では即時切替（従来どおり）。 */
   const clockRollers = { hm: [], sec: [], hmColon: null, secColon: null };
   let lastSsNum = -1;
   function makeDigitRoller() {
     const win = document.createElement("span");
-    win.className = "digit-roll";
+    win.className = "digit-slot";
     win.setAttribute("aria-hidden", "true");
-    const strip = document.createElement("span");
-    strip.className = "digit-strip";
-    for (let d = 0; d <= 9; d++) {
-      const cell = document.createElement("span");
-      cell.textContent = String(d);
-      strip.appendChild(cell);
-    }
-    const dup = document.createElement("span");
-    dup.textContent = "0";
-    strip.appendChild(dup);
-    win.appendChild(strip);
-    return { win, strip, pos: -1 };
+    const cur = document.createElement("span");
+    cur.className = "digit-cur";
+    win.appendChild(cur);
+    return { win, cur, track: null, timer: null, pos: -1 };
   }
   function makeColonWin() {
     const win = document.createElement("span");
-    win.className = "digit-roll";
+    win.className = "digit-slot";
     win.setAttribute("aria-hidden", "true");
-    const strip = document.createElement("span");
-    strip.className = "digit-strip";
-    const cell = document.createElement("span");
-    cell.textContent = ":";
-    strip.appendChild(cell);
-    win.appendChild(strip);
+    const cur = document.createElement("span");
+    cur.className = "digit-cur";
+    cur.textContent = ":";
+    win.appendChild(cur);
     return win;
   }
+  function finalizeRoller(roller) {
+    if (roller.timer) {
+      clearTimeout(roller.timer);
+      roller.timer = null;
+    }
+    if (!roller.track) return;
+    const cur = document.createElement("span");
+    cur.className = "digit-cur";
+    cur.textContent = String(roller.pos);
+    roller.track.replaceWith(cur);
+    roller.cur = cur;
+    roller.track = null;
+  }
   function setRoller(roller, digit) {
-    if (roller.pos === digit) return;
-    const strip = roller.strip;
-    if (!REDUCED_MOTION && roller.pos === 9 && digit === 0) {
-      strip.style.transform = `translateY(calc(-10em + ${ROLL_SHIFT}))`;
-      roller.pos = 0;
-      setTimeout(() => {
-        strip.style.transition = "none";
-        strip.style.transform = `translateY(${ROLL_SHIFT})`;
-        void strip.offsetWidth;
-        strip.style.transition = "";
-      }, 280);
+    if (roller.pos === digit && !roller.track) return;
+    if (roller.track) finalizeRoller(roller);
+    const prev = roller.pos;
+    roller.pos = digit;
+    if (REDUCED_MOTION || prev < 0 || prev === digit) {
+      roller.cur.textContent = String(digit);
       return;
     }
-    roller.pos = digit;
-    strip.style.transform = `translateY(calc(${-digit}em + ${ROLL_SHIFT}))`;
+    const forward = digit > prev || (prev === 9 && digit === 0);
+    const track = document.createElement("span");
+    track.className = "digit-track";
+    const first = document.createElement("span");
+    const second = document.createElement("span");
+    if (forward) {
+      first.textContent = String(prev);
+      second.textContent = String(digit);
+    } else {
+      first.textContent = String(digit);
+      second.textContent = String(prev);
+      track.classList.add("from-top");
+    }
+    track.append(first, second);
+    roller.cur.replaceWith(track);
+    roller.track = track;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => track.classList.add("go"));
+    });
+    roller.timer = setTimeout(() => finalizeRoller(roller), 320);
   }
   function buildClockRollers() {
     if (!clockHM || !clockSec) return;
@@ -2195,11 +2214,13 @@
         : Math.max(1, ...categories.map((c) => Math.abs(Number(c.amount) || 0)));
       categories.forEach((cat) => {
         const amt = Number(cat.amount) || 0;
-        const pct = Math.max(0, Math.min(100, Math.round((Math.abs(amt) / denom) * 100)));
+        // 割合は丸めず小2桁まで使い、0でないカテゴリのバーは最低 2px
+        // 見えるようにする（旧: 整数丸めで 0.5% 未満のバーが消えた）
+        const pct = Math.max(0, Math.min(100, (Math.abs(amt) / denom) * 100));
         catFrag.appendChild(el("div", { className: "cat-row" }, [
           el("span", { text: String(cat.name || "その他") }),
           el("div", { className: "meter-track", attrs: { "aria-hidden": "true" } }, [
-            el("div", { className: "meter-fill", style: { width: `${pct}%` } })
+            el("div", { className: "meter-fill", style: { width: pct > 0 ? `max(${pct.toFixed(2)}%, 2px)` : "0%" } })
           ]),
           el("span", { className: "cat-amount mono", text: formatYen(amt) })
         ]));

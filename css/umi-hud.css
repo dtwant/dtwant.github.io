@@ -706,10 +706,12 @@ ul, ol {
   padding: 8px 12px;
   background: var(--hud-panel-glass);
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
   text-align: left;
-  /* F-03: 2行分の高さを常時確保し、セリフ長による高さの跳ねを防ぐ */
+  /* F-03: 2行分の高さを常時確保し、セリフ長による高さの跳ねを防ぐ。
+     中身は縦中央に置く（旧 flex-start では1行時にテキストが上へ
+     張り付き、枠の中心から約9pxずれていた） */
   min-height: 52px;
 }
 .speech-btn:hover {
@@ -721,7 +723,6 @@ ul, ol {
   padding: 2px 4px;
   white-space: nowrap;
   flex-shrink: 0;
-  margin-top: 1px;
   clip-path: polygon(4px 0, 100% 0, 100% calc(100% - 4px), calc(100% - 4px) 100%, 0 100%, 0 4px);
   background: var(--hud-cyan-tint);
   color: var(--hud-cyan);
@@ -1870,7 +1871,10 @@ ul, ol {
 }
 .cat-row {
   display: grid;
-  grid-template-columns: 74px minmax(0, 1fr) 72px;
+  /* 金額列は auto＋nowrap：7桁以上の金額でも数字の途中で折り返さない
+     （旧 72px 固定では ¥1,240,000 が「¥1,240,00／0」に割れた）。
+     バー列は minmax(0,1fr) で縮む側に回す */
+  grid-template-columns: 74px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   font-size: 12px;
@@ -1879,6 +1883,7 @@ ul, ol {
   text-align: right;
   color: var(--hud-text);
   font-weight: 600;
+  white-space: nowrap;
 }
 
 /* 検索フォーム */
@@ -3137,34 +3142,50 @@ ul, ol {
   to { opacity: 1; transform: translateX(0); }
 }
 
-/* ----- 時計オドメーター（D3 rolling digits の転用） ----- */
-.digit-roll {
+/* ----- 時計オドメーター（単一ノード方式） -----
+   静止時はスロット内に現在の桁のテキストノード1つだけが存在する
+   （.digit-cur）。隣桁の字面は DOM に無いので、エンジン差によらず
+   断片は構造的に出ない。切替時のみ .digit-track（旧桁＋新桁の2要素）
+   を 1.1em スライドさせ、JS が完了後に .digit-cur へ戻す。
+   .from-top は減少方向用（新桁を上に置き、下向きにスライド）。 */
+.digit-slot {
   display: inline-block;
   width: 1ch;
-  /* 窓は 1.1em：下端＝ベースラインに固定し、上へ 0.1em 余分に取る。
-     フォント metrics 差で字面が上に振れても天井が切れず、下端の
-     隣桁（前桁の下端）も窓に入らないバランス点（実測で調整済み） */
   height: 1.1em;
   overflow: hidden;
   vertical-align: baseline;
 }
-.digit-strip {
-  display: flex;
-  flex-direction: column;
-  transform: translateY(0.17em);
-  will-change: transform;
-}
-.digit-strip > span {
+.digit-cur {
   display: block;
-  height: 1em;
-  line-height: 1;
+  height: 1.1em;
+  line-height: 1.1;
   text-align: center;
 }
+.digit-track {
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+}
+.digit-track > span {
+  display: block;
+  height: 1.1em;
+  line-height: 1.1;
+  text-align: center;
+}
+.digit-track.from-top {
+  transform: translateY(-1.1em);
+}
+.digit-track.go {
+  transform: translateY(-1.1em);
+}
+.digit-track.from-top.go {
+  transform: translateY(0);
+}
 @media (prefers-reduced-motion: no-preference) {
-  .digit-strip {
+  .digit-track {
     transition: transform 240ms var(--ease-spring-snappy);
   }
-  .clock-sec .digit-strip {
+  .clock-sec .digit-track {
     transition-duration: 200ms;
   }
 }
@@ -3310,14 +3331,17 @@ body.nav-glide-on .arch-nav-btn[aria-current="page"]::after {
   100% { transform: translateX(0); }
 }
 
-/* ----- 家計簿メーター：scaleX 充填 ----- */
-.meter-fill {
+/* ----- 家計簿メーター：scaleX 充填 -----
+   transform 駆動は KPI メーター（#finMeterFill）専用。カテゴリ別・
+   ダイジェストの充填は width 駆動のため、一括で scaleX(0) を掛けると
+   充填そのものが消えてしまう（実バグ修正：対象を ID に限定する） */
+#finMeterFill {
   width: 100%;
   transform: scaleX(0);
   transform-origin: left center;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .meter-fill {
+  #finMeterFill {
     transition: transform 340ms var(--ease-soft);
   }
 }

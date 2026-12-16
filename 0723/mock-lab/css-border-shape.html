@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="ja" data-dt-private-shell="v1">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow, noarchive, nosnippet">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Cache-Control" content="no-store, max-age=0">
+  <title>Protected Area · dt's world</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --pv-bg: #050508;
+      --pv-surface: rgba(20, 20, 27, .78);
+      --pv-border: rgba(255, 255, 255, .09);
+      --pv-text: #f5f5f7;
+      --pv-muted: rgba(245, 245, 247, .58);
+      --pv-subtle: rgba(245, 245, 247, .36);
+      --pv-accent: 192 92% 61%;
+      --pv-danger: 354 78% 67%;
+      --pv-ease: cubic-bezier(.25, .46, .45, .94);
+      --pv-spring: cubic-bezier(.34, 1.56, .64, 1);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { min-height: 100%; background: var(--pv-bg); }
+    body {
+      min-height: 100dvh;
+      margin: 0;
+      overflow-x: hidden;
+      background:
+        radial-gradient(circle at 16% 10%, hsl(var(--pv-accent) / .13), transparent 34rem),
+        radial-gradient(circle at 88% 88%, rgba(160, 92, 255, .11), transparent 30rem),
+        linear-gradient(145deg, #07070c, #020204 70%);
+      color: var(--pv-text);
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Noto Sans JP", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -webkit-tap-highlight-color: transparent;
+    }
+    body::before {
+      position: fixed;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(255,255,255,.018) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,.018) 1px, transparent 1px);
+      background-size: 32px 32px;
+      mask-image: radial-gradient(circle at center, black, transparent 82%);
+      content: "";
+      pointer-events: none;
+    }
+    .pv-shell {
+      position: relative;
+      display: grid;
+      min-height: 100dvh;
+      place-items: center;
+      padding: max(24px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+    }
+    .pv-card {
+      width: min(100%, 420px);
+      padding: clamp(24px, 6vw, 38px);
+      overflow: hidden;
+      border-top: 1px solid var(--pv-border) !important;
+      border-right: 1px solid var(--pv-border) !important;
+      border-bottom: 1px solid var(--pv-border) !important;
+      border-left: 1px solid var(--pv-border) !important;
+      border-radius: 26px;
+      background: linear-gradient(145deg, rgba(255,255,255,.075), rgba(255,255,255,.025)), var(--pv-surface);
+      box-shadow: 0 2px 5px rgba(0,0,0,.18), 0 18px 48px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.07);
+      backdrop-filter: blur(28px) saturate(1.35);
+      -webkit-backdrop-filter: blur(28px) saturate(1.35);
+    }
+    .pv-mark {
+      display: grid;
+      width: 58px;
+      height: 58px;
+      margin-bottom: 26px;
+      place-items: center;
+      border-top: 1px solid hsl(var(--pv-accent) / .28) !important;
+      border-right: 1px solid hsl(var(--pv-accent) / .28) !important;
+      border-bottom: 1px solid hsl(var(--pv-accent) / .28) !important;
+      border-left: 1px solid hsl(var(--pv-accent) / .28) !important;
+      border-radius: 18px;
+      background: hsl(var(--pv-accent) / .09);
+      box-shadow: inset 0 1px 0 hsl(var(--pv-accent) / .12), 0 12px 30px hsl(var(--pv-accent) / .08);
+      color: hsl(var(--pv-accent));
+    }
+    .pv-mark svg { width: 27px; height: 27px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.75; }
+    .pv-eyebrow {
+      margin: 0 0 8px;
+      color: hsl(var(--pv-accent));
+      font-size: 12px;
+      font-weight: 720;
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+    h1 {
+      margin: 0;
+      color: var(--pv-text);
+      font-size: clamp(26px, 7vw, 34px);
+      font-weight: 720;
+      letter-spacing: -.035em;
+      line-height: 1.14;
+    }
+    .pv-copy { margin: 12px 0 28px; color: var(--pv-muted); font-size: 14px; line-height: 1.75; }
+    .pv-field { display: grid; gap: 9px; }
+    .pv-field-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .pv-field-head label { color: var(--pv-text); font-size: 13px; font-weight: 700; letter-spacing: .01em; }
+    .pv-field-hint { color: var(--pv-subtle); font-size: 11px; font-variant-numeric: tabular-nums; letter-spacing: .03em; }
+    .pv-input-wrap { position: relative; }
+    .pv-input-wrap::after { position: absolute; right: 57px; bottom: 7px; left: 45px; height: 1px; background: linear-gradient(90deg, transparent, hsl(var(--pv-accent) / .22), transparent); content: ""; opacity: 0; pointer-events: none; transition: opacity .2s var(--pv-ease); }
+    .pv-input-wrap:focus-within::after,
+    .pv-input-wrap[data-state="ready"]::after { opacity: 1; }
+    .pv-input-icon { position: absolute; top: 50%; left: 14px; display: grid; width: 20px; height: 20px; place-items: center; color: var(--pv-subtle); pointer-events: none; transform: translateY(-50%); transition: color .2s var(--pv-ease); }
+    .pv-input-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
+    .pv-input {
+      width: 100%;
+      min-height: 52px;
+      padding: 0 54px 0 46px;
+      border-top: 1px solid rgba(255,255,255,.11) !important;
+      border-right: 1px solid rgba(255,255,255,.11) !important;
+      border-bottom: 1px solid rgba(255,255,255,.11) !important;
+      border-left: 1px solid rgba(255,255,255,.11) !important;
+      border-radius: 14px;
+      outline: 0;
+      background: rgba(4,4,8,.64);
+      color: var(--pv-text);
+      font-family: inherit;
+      font-size: 16px;
+      font-weight: 500;
+      letter-spacing: .055em;
+      line-height: 1.3;
+      transition: border-color .2s var(--pv-ease), box-shadow .2s var(--pv-ease), background .2s var(--pv-ease);
+    }
+    .pv-input:hover { background: rgba(8,8,13,.82); }
+    .pv-input:focus { border-color: hsl(var(--pv-accent) / .64) !important; box-shadow: 0 0 0 4px hsl(var(--pv-accent) / .11), 0 10px 28px hsl(var(--pv-accent) / .08); }
+    .pv-input-wrap:focus-within .pv-input-icon,
+    .pv-input-wrap[data-state="ready"] .pv-input-icon { color: hsl(var(--pv-accent)); }
+    .pv-input-wrap[data-state="invalid"] .pv-input { border-color: hsl(var(--pv-danger) / .64) !important; }
+    .pv-input-wrap[data-state="invalid"] .pv-input-icon { color: hsl(var(--pv-danger)); }
+    .pv-input-meta { display: flex; min-height: 18px; align-items: center; justify-content: space-between; gap: 12px; padding: 0 3px; color: var(--pv-subtle); font-size: 11px; line-height: 1.45; }
+    .pv-input-help { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pv-input-count { flex: 0 0 auto; font-variant-numeric: tabular-nums; letter-spacing: .04em; }
+    .pv-input-wrap[data-state="ready"] + .pv-input-meta .pv-input-help { color: hsl(var(--pv-accent) / .86); }
+    .pv-input-wrap[data-state="invalid"] + .pv-input-meta .pv-input-help { color: hsl(var(--pv-danger)); }
+    .pv-reveal {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      display: grid;
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      place-items: center;
+      border: 0 transparent none !important;
+      border-radius: 11px;
+      background: transparent;
+      color: var(--pv-muted);
+      cursor: pointer;
+      text-decoration: none !important;
+      transition: color .2s var(--pv-ease), background .2s var(--pv-ease), transform 80ms ease-out;
+    }
+    .pv-reveal:hover { background: rgba(255,255,255,.055); color: var(--pv-text); }
+    .pv-reveal:active { transform: scale(.92); }
+    .pv-reveal svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
+    .pv-remember { display: flex; min-height: 44px; margin: 7px 0 12px; align-items: center; gap: 10px; padding: 0 11px; border-top: 1px solid rgba(255,255,255,.06) !important; border-right: 1px solid rgba(255,255,255,.06) !important; border-bottom: 1px solid rgba(255,255,255,.06) !important; border-left: 1px solid rgba(255,255,255,.06) !important; border-radius: 12px; background: rgba(255,255,255,.025); color: var(--pv-muted); cursor: pointer; font-size: 12px; line-height: 1.4; transition: border-color .2s var(--pv-ease), background .2s var(--pv-ease), color .2s var(--pv-ease); }
+    .pv-remember:hover { border-color: hsl(var(--pv-accent) / .24) !important; background: hsl(var(--pv-accent) / .055); color: var(--pv-text); }
+    .pv-remember input { width: 18px; height: 18px; margin: 0; accent-color: hsl(var(--pv-accent)); }
+    .pv-submit {
+      display: flex;
+      width: 100%;
+      min-height: 52px;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      padding: 0 18px;
+      border-top: 1px solid hsl(var(--pv-accent) / .46) !important;
+      border-right: 1px solid hsl(var(--pv-accent) / .46) !important;
+      border-bottom: 1px solid hsl(var(--pv-accent) / .46) !important;
+      border-left: 1px solid hsl(var(--pv-accent) / .46) !important;
+      border-radius: 14px;
+      background: linear-gradient(180deg, hsl(var(--pv-accent) / .24), hsl(var(--pv-accent) / .14));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.11), 0 10px 28px hsl(var(--pv-accent) / .10);
+      color: #f8fdff;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1;
+      text-decoration: none !important;
+      transition: transform 80ms ease-out, border-color .2s var(--pv-ease), background .2s var(--pv-ease), opacity .2s var(--pv-ease);
+    }
+    .pv-submit:hover { border-color: hsl(var(--pv-accent) / .72) !important; background: linear-gradient(180deg, hsl(var(--pv-accent) / .31), hsl(var(--pv-accent) / .18)); }
+    .pv-submit:active { transform: scale(.97); }
+    .pv-submit:disabled { cursor: wait; opacity: .62; }
+    .pv-spinner { display: none; width: 17px; height: 17px; border: 2px solid rgba(255,255,255,.24); border-top-color: white; border-radius: 50%; animation: pv-spin .7s linear infinite; }
+    .pv-submit[aria-busy="true"] .pv-spinner { display: block; }
+    .pv-status { min-height: 22px; margin: 14px 2px 0; color: var(--pv-subtle); font-size: 12px; line-height: 1.55; }
+    .pv-status[data-state="error"] { color: hsl(var(--pv-danger)); }
+    .pv-meta { display: flex; margin-top: 24px; align-items: center; gap: 8px; color: var(--pv-subtle); font-size: 11px; line-height: 1.5; }
+    .pv-meta svg { width: 14px; height: 14px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; }
+    noscript { display: block; margin-top: 16px; color: hsl(var(--pv-danger)); font-size: 13px; line-height: 1.6; }
+    @keyframes pv-spin { to { transform: rotate(360deg); } }
+    @media (max-width: 480px) {
+      .pv-shell { align-items: end; padding-right: 0; padding-bottom: 0; padding-left: 0; }
+      .pv-card { width: 100%; border-right: 0 transparent none !important; border-bottom: 0 transparent none !important; border-left: 0 transparent none !important; border-radius: 26px 26px 0 0; padding-bottom: max(28px, calc(18px + env(safe-area-inset-bottom))); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="pv-shell">
+    <section class="pv-card" aria-labelledby="pv-title">
+      <div class="pv-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path></svg>
+      </div>
+      <p class="pv-eyebrow">Encrypted area</p>
+      <h1 id="pv-title">保護されたエリア</h1>
+      <p class="pv-copy">このページの本文は暗号化されています。公開用パスフレーズを入力すると、このブラウザー内だけで復号します。</p>
+      <form id="pv-form" novalidate>
+        <div class="pv-field">
+          <div class="pv-field-head">
+            <label for="pv-passphrase">パスフレーズ</label>
+            <span class="pv-field-hint">4〜24文字</span>
+          </div>
+          <div class="pv-input-wrap">
+            <span class="pv-input-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path><circle cx="12" cy="15.5" r="1.2"></circle></svg></span>
+            <input class="pv-input" id="pv-passphrase" name="passphrase" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="current-password" autocorrect="off" autocapitalize="none" spellcheck="false" minlength="4" maxlength="24" aria-describedby="pv-passphrase-help pv-passphrase-count" placeholder="パスフレーズを入力" required autofocus>
+            <button class="pv-reveal" id="pv-reveal" type="button" aria-label="パスフレーズを表示" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"></path><circle cx="12" cy="12" r="2.5"></circle></svg>
+            </button>
+          </div>
+          <div class="pv-input-meta">
+            <span class="pv-input-help" id="pv-passphrase-help">4〜24文字で入力してください</span>
+            <span class="pv-input-count" id="pv-passphrase-count" aria-live="polite">0 / 24</span>
+          </div>
+          <label class="pv-remember"><input id="pv-remember" type="checkbox" checked><span id="pv-remember-label">30分間保持する（このブラウザ内）</span></label>
+        </div>
+        <button class="pv-submit" id="pv-submit" type="submit">
+          <span class="pv-spinner" aria-hidden="true"></span>
+          <span id="pv-submit-label">復号して開く</span>
+        </button>
+        <p class="pv-status" id="pv-status" role="status" aria-live="polite"></p>
+      </form>
+      <div class="pv-meta">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"></path><path d="m9 12 2 2 4-4"></path></svg>
+        <span>AES-256-GCM · PBKDF2-SHA-256 · 端末内復号</span>
+      </div>
+      <noscript>復号にはJavaScriptとWeb Crypto APIが必要です。</noscript>
+    </section>
+  </main>
+  <script id="pv-payload" type="application/json">{"version":1,"algorithm":"AES-GCM","kdf":"PBKDF2-SHA-256","iterations":600000,"salt":"mnKupsBR5jZhSQzhM07SuQ==","iv":"+nM5Wrv/cFMzqi0O","aad":"ZHQtd29ybGQtcHJpdmF0ZS12MTovMDcyMy9tb2NrLWxhYi9jc3MtYm9yZGVyLXNoYXBlLmh0bWw=","path":"/0723/mock-lab/css-border-shape.html","area":"A","data":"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"}</script>
+  <script>
+    (() => {
+      'use strict';
+      // 「戻る」でページキャッシュから復元されると、復号前の入力画面が
+      // スクリプトの動いていないスナップショットとして表示されることがある。
+      // その場合は読み直して、保持キーによる自動復号か、動く入力画面にし直す。
+      window.addEventListener('pageshow', (event) => {
+        if (event.persisted) location.reload();
+      });
+      const SESSION_KEY = "dtw-private-passphrase-v2-a";
+      const SESSION_TTL = 1800000;
+      const form = document.getElementById('pv-form');
+      const input = document.getElementById('pv-passphrase');
+      const inputWrap = document.querySelector('.pv-input-wrap');
+      const inputHelp = document.getElementById('pv-passphrase-help');
+      const inputCount = document.getElementById('pv-passphrase-count');
+      const remember = document.getElementById('pv-remember');
+      const rememberLabel = document.getElementById('pv-remember-label');
+      const submit = document.getElementById('pv-submit');
+      const submitLabel = document.getElementById('pv-submit-label');
+      const status = document.getElementById('pv-status');
+      const reveal = document.getElementById('pv-reveal');
+      const payload = JSON.parse(document.getElementById('pv-payload').textContent);
+      const sessionKey = SESSION_KEY;
+      const encoder = new TextEncoder();
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      let attempts = 0;
+
+      const fromBase64 = (value) => {
+        const binary = atob(value);
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+        return bytes;
+      };
+
+      const setBusy = (busy) => {
+        submit.disabled = busy;
+        submit.setAttribute('aria-busy', String(busy));
+        submitLabel.textContent = busy ? '復号しています…' : '復号して開く';
+        input.readOnly = busy;
+      };
+
+      const setStatus = (message, state = '') => {
+        status.textContent = message;
+        status.dataset.state = state;
+      };
+
+      const clearRemembered = () => {
+        try { localStorage.removeItem(sessionKey); } catch (_) { /* fail closed */ }
+      };
+
+      const readRemembered = () => {
+        try {
+          const stored = JSON.parse(localStorage.getItem(sessionKey) || 'null');
+          if (!stored || typeof stored.value !== 'string' || stored.expiresAt <= Date.now()) {
+            clearRemembered();
+            return null;
+          }
+          return stored.value;
+        } catch (_) {
+          clearRemembered();
+          return null;
+        }
+      };
+
+      const storeRemembered = (value) => {
+        try {
+          localStorage.setItem(sessionKey, JSON.stringify({ value, expiresAt: Date.now() + SESSION_TTL }));
+        } catch (_) { /* unlocking must still work when storage is disabled */ }
+      };
+
+      const updatePassphraseMeta = () => {
+        const length = Array.from(input.value).length;
+        const valid = length >= 4 && length <= 24;
+        inputCount.textContent = String(length) + ' / ' + 24;
+        inputWrap.dataset.state = length === 0 ? 'empty' : valid ? 'ready' : 'invalid';
+        input.setAttribute('aria-invalid', String(length > 0 && !valid));
+        if (length === 0) inputHelp.textContent = '4〜24文字で入力してください';
+        else if (length < 4) inputHelp.textContent = 'あと' + String(4 - length) + '文字以上入力してください';
+        else if (valid) inputHelp.textContent = '入力内容を確認して復号します';
+        else inputHelp.textContent = '24文字以内で入力してください';
+      };
+
+      const unlock = async (passphrase, auto = false) => {
+        if (!window.crypto?.subtle) {
+          setStatus('このブラウザーは安全な復号機能に対応していません。最新版へ更新してください。', 'error');
+          return;
+        }
+        const passphraseLength = typeof passphrase === 'string' ? Array.from(passphrase).length : 0;
+        if (passphraseLength < 4 || passphraseLength > 24) {
+          setStatus('4〜24文字で入力してください。', 'error');
+          input.focus();
+          return;
+        }
+
+        setBusy(true);
+        setStatus(auto ? 'このタブの解除状態を確認しています…' : '暗号化された本文を検証しています…');
+        try {
+          const expectedPath = payload.path.endsWith('/') ? payload.path : payload.path + '/';
+          const currentPath = location.pathname.endsWith('/') ? location.pathname : location.pathname + '/';
+          if (expectedPath !== currentPath) throw new Error('path mismatch');
+
+          const material = await crypto.subtle.importKey(
+            'raw', encoder.encode(passphrase), 'PBKDF2', false, ['deriveKey']
+          );
+          const key = await crypto.subtle.deriveKey(
+            {
+              name: 'PBKDF2',
+              hash: 'SHA-256',
+              salt: fromBase64(payload.salt),
+              iterations: payload.iterations,
+            },
+            material,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['decrypt']
+          );
+          const plaintextBuffer = await crypto.subtle.decrypt(
+            {
+              name: 'AES-GCM',
+              iv: fromBase64(payload.iv),
+              additionalData: fromBase64(payload.aad),
+              tagLength: 128,
+            },
+            key,
+            fromBase64(payload.data)
+          );
+          const plaintext = decoder.decode(plaintextBuffer);
+          if (!/^<!doctype html>/i.test(plaintext)) throw new Error('invalid document');
+
+          if (remember.checked) storeRemembered(passphrase);
+          else clearRemembered();
+          input.value = '';
+          setStatus('確認できました。ページを開いています…');
+          const authenticatedPlaintext = plaintext.replace(
+            /<html\b/i,
+            '<html data-dt-private-unlocked="true"'
+          );
+          document.open();
+          document.write(authenticatedPlaintext);
+          document.close();
+        } catch (_) {
+          attempts += 1;
+          clearRemembered();
+          const delay = Math.min(2600, 280 * (2 ** Math.min(attempts - 1, 4)));
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          setBusy(false);
+          setStatus('開けませんでした。パスフレーズを確認して、もう一度お試しください。', 'error');
+          input.select();
+        }
+      };
+
+      reveal.addEventListener('click', () => {
+        const visible = input.type === 'text';
+        input.type = visible ? 'password' : 'text';
+        reveal.setAttribute('aria-pressed', String(!visible));
+        reveal.setAttribute('aria-label', visible ? 'パスフレーズを表示' : 'パスフレーズを隠す');
+        input.focus({ preventScroll: true });
+      });
+
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        unlock(input.value);
+      });
+      input.addEventListener('input', updatePassphraseMeta);
+      updatePassphraseMeta();
+
+      const remembered = readRemembered();
+      if (true) {
+        remember.checked = true;
+        rememberLabel.textContent = '30分間保持する（0723内のツールで共有）';
+      }
+      if (remembered) {
+        remember.checked = true;
+        unlock(remembered, true);
+      }
+    })();
+  </script>
+</body>
+</html>
