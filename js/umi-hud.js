@@ -384,7 +384,7 @@
     const d = new Date(`${dateStr}T12:00:00+09:00`);
     if (Number.isNaN(d.getTime())) return dateStr;
     const j = getJstNow(d);
-    return `${j.year}/${String(j.month).padStart(2, "0")}/${String(j.day).padStart(2, "0")} (${j.wdJp})`;
+    return `${j.year}.${String(j.month).padStart(2, "0")}.${String(j.day).padStart(2, "0")} (${j.wdJp})`;
   }
 
   function formatRemainMinutes(diffMin) {
@@ -1322,10 +1322,12 @@
   const clockSrText = document.getElementById("clockSrText");
 
   /* ----- 時計オドメーター（D3 rolling digits）
-     桁ストリップ（0-9＋複製0）を窓の中で転がす。桁セルの字は窓の下端
-     （＝テキストのベースライン）に合うよう 0.2em の補正を入れている。
+     桁ストリップ（0-9＋複製0）を窓の中で転がす。窓は高さ 1.1em で
+     下端＝テキストのベースライン。字面の縦位置はフォント metrics で
+     上下に振れるため、補正 0.17em は「上に振れても天井が切れず、
+     前桁の下端も窓に覗かない」バランス点に置く（実測で調整済み）。
      9→0 は複製0（位置10）へ前進ロールしてから正位置へスナップする。 */
-  const ROLL_SHIFT = "0.2em";
+  const ROLL_SHIFT = "0.17em";
   const clockRollers = { hm: [], sec: [], hmColon: null, secColon: null };
   let lastSsNum = -1;
   function makeDigitRoller() {
@@ -1492,6 +1494,8 @@
     au.services.forEach((sv, rowIdx) => {
       const row = document.createElement("div");
       row.className = "flank-ai-row";
+      const head = document.createElement("span");
+      head.className = "flank-ai-head";
       const name = document.createElement("span");
       name.className = "flank-ai-name mono";
       name.textContent = sv.name.toUpperCase();
@@ -1522,7 +1526,8 @@
       const pct = document.createElement("span");
       pct.className = "flank-ai-pct mono";
       pct.textContent = `${sv.weeklyRemainingPct}%`;
-      row.append(name, bar, pct);
+      head.append(name, pct);
+      row.append(head, bar);
       flankAiRows.appendChild(row);
     });
     if (flankAiAsOf) {
@@ -2402,9 +2407,8 @@
               attrs: {
                 "aria-pressed": String(Boolean(p.star)),
                 "aria-label": p.star ? "お気に入りを解除" : "お気に入りに追加"
-              },
-              text: p.star ? "★" : "☆"
-            }),
+              }
+            }, [makeStarIcon()]),
             el("button", {
               type: "button",
               className: "row-action-btn row-action-btn--danger",
@@ -2641,6 +2645,18 @@
       void elm.offsetWidth;
       elm.classList.add("record-status--swap");
     }
+  }
+
+  // お気に入りの星は文字グリフでなく線画 SVG で統一する（unslop B-10）
+  function makeStarIcon() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("class", "star-icon");
+    svg.setAttribute("aria-hidden", "true");
+    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+    poly.setAttribute("points", "12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26");
+    svg.appendChild(poly);
+    return svg;
   }
 
   // 記録成功フィードバック：押したチップに SVG チェックを描画する（D3 のチェック描画）
