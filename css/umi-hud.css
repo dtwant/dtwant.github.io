@@ -1297,6 +1297,16 @@ ul, ol {
   pointer-events: none;
   transform: translateY(16px);
 }
+/* シートの手感トライアル（学校シートのみ）：JS スプリングが transform を
+   管轄する間は CSS の transform 遷移を切り、ヘッダーのドラッグを
+   スクロールと取り合わないようにする */
+.hud-sheet-host.sheet-host--spring {
+  transition: opacity 180ms ease, visibility 0s linear 0s;
+}
+.hud-sheet-host.sheet-host--spring #panel-school .sheet-header {
+  touch-action: none;
+  cursor: grab;
+}
 @media (prefers-reduced-motion: no-preference) {
   .hud-sheet-host {
     transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, visibility 0s linear 240ms;

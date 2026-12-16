@@ -3443,6 +3443,137 @@
   document.querySelectorAll("[data-close-sheet]").forEach((btn) => {
     btn.addEventListener("click", closeCurrentSheet);
   });
+
+  /* ----- シートの手感トライアル（学校シートのみ／apple-design 値）
+     スプリングは damping ratio 0.8・response 0.3s（Apple の
+     Drawer/sheet プリセット）。学校シートが開くときだけ JS スプリング
+     が transform を引き受け、ヘッダーを掴んで下へ引くと指に追従し、
+     離した瞬間の速度を投影して「閉じる／戻る」を決める（投影スナップ）。
+     速度はそのままスプリングへ引き継ぐ（velocity handoff）ため、
+     ドラッグ→アニメーションの継ぎ目が無い。中断・反転はいつでも可。
+     他シート・ワイド常駐表示・prefers-reduced-motion では従来の
+     CSS 遷移のまま（このトライアルの対象外）。 */
+  (() => {
+    if (REDUCED_MOTION || !sheetHost) return;
+    const schoolPanel = document.getElementById("panel-school");
+    const schoolHeader = schoolPanel ? schoolPanel.querySelector(".sheet-header") : null;
+    if (!schoolPanel || !schoolHeader) return;
+
+    const ZETA = 0.8;              // damping ratio
+    const OMEGA = (2 * Math.PI) / 0.3; // response 0.3s -> 角周波数
+    const K = OMEGA * OMEGA;
+    const C = 2 * ZETA * OMEGA;
+    const DISMISS_PROJECTED = 80;  // 投影位置がこれを超えたら閉じる (px)
+    const PROJECT_SEC = 0.18;      // 速度の投影ホライズン (s)
+
+    let active = false;   // 学校シート表示中（スプリング管轄）
+    let rafId = null;
+    let y = 0;            // 現在の追加オフセット (px, 下が正)
+    let v = 0;            // 現在速度 (px/s)
+    let target = 0;
+    let onSettle = null;
+    let dragging = null;  // {pointerId, startY, lastY, lastT, vel}
+
+    const schoolVisible = () =>
+      sheetHost.dataset.open === "true" && !schoolPanel.hidden && !WIDE_PANE_MQ.matches;
+
+    function apply() {
+      sheetHost.style.transform = `translateY(${y.toFixed(2)}px)`;
+    }
+    function stopLoop() {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    function springTo(newTarget, initialV, settleCb) {
+      target = newTarget;
+      if (typeof initialV === "number") v = initialV;
+      onSettle = settleCb || null;
+      stopLoop();
+      let last = performance.now();
+      const step = (now) => {
+        const dt = Math.min(0.033, Math.max(0.001, (now - last) / 1000));
+        last = now;
+        const a = -K * (y - target) - C * v;
+        v += a * dt;
+        y += v * dt;
+        apply();
+        if (Math.abs(y - target) < 0.3 && Math.abs(v) < 8) {
+          y = target;
+          v = 0;
+          apply();
+          rafId = null;
+          const cb = onSettle;
+          onSettle = null;
+          if (cb) cb();
+          return;
+        }
+        rafId = requestAnimationFrame(step);
+      };
+      rafId = requestAnimationFrame(step);
+    }
+    function enter() {
+      if (active) return;
+      active = true;
+      sheetHost.classList.add("sheet-host--spring");
+      y = 16; // CSS の閉位置オフセットと一致させ、引き継ぎ時の段差を作らない
+      v = 0;
+      apply();
+      springTo(0, 0, () => {
+        if (active && !dragging) sheetHost.style.transform = "";
+      });
+    }
+    function exit() {
+      if (!active) return;
+      active = false;
+      dragging = null;
+      stopLoop();
+      sheetHost.classList.remove("sheet-host--spring");
+      sheetHost.style.transform = "";
+    }
+    const syncActive = () => {
+      if (schoolVisible()) enter();
+      else exit();
+    };
+    new MutationObserver(syncActive).observe(sheetHost, { attributes: true, attributeFilter: ["data-open"] });
+    new MutationObserver(syncActive).observe(schoolPanel, { attributes: true, attributeFilter: ["hidden"] });
+
+    schoolHeader.addEventListener("pointerdown", (e) => {
+      if (!active || e.target.closest("button")) return;
+      stopLoop();
+      dragging = { pointerId: e.pointerId, startY: e.clientY, startOff: y, lastY: e.clientY, lastT: performance.now(), vel: 0 };
+      schoolHeader.setPointerCapture(e.pointerId);
+    });
+    schoolHeader.addEventListener("pointermove", (e) => {
+      if (!dragging || e.pointerId !== dragging.pointerId) return;
+      const now = performance.now();
+      const dt = Math.max(1, now - dragging.lastT);
+      dragging.vel = 0.7 * dragging.vel + 0.3 * (((e.clientY - dragging.lastY) / dt) * 1000);
+      dragging.lastY = e.clientY;
+      dragging.lastT = now;
+      const raw = dragging.startOff + (e.clientY - dragging.startY);
+      y = raw < 0 ? raw * 0.35 : raw; // 上方向は抵抗を付ける
+      apply();
+    });
+    const endDrag = (e) => {
+      if (!dragging || e.pointerId !== dragging.pointerId) return;
+      const vel = dragging.vel;
+      dragging = null;
+      const projected = y + vel * PROJECT_SEC;
+      if (projected > DISMISS_PROJECTED) {
+        const h = sheetHost.offsetHeight || 300;
+        springTo(h + 24, vel, () => {
+          exit();
+          closeCurrentSheet();
+        });
+      } else {
+        springTo(0, vel, () => {
+          if (active && !dragging) sheetHost.style.transform = "";
+        });
+      }
+    };
+    schoolHeader.addEventListener("pointerup", endDrag);
+    schoolHeader.addEventListener("pointercancel", endDrag);
+  })();
   document.querySelectorAll("[data-toggle-expand]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.sheetExpanded = !state.sheetExpanded;
