@@ -195,6 +195,19 @@
       changelogTitle: rootEl.querySelector('[data-mlink-changelog-title]'),
       changelog: rootEl.querySelector('[data-mlink-changelog]'),
       jump: rootEl.querySelector('[data-mlink-jump]'),
+      stripRuleCell: rootEl.querySelector('[data-mlink-strip-rule-symbol]') ? rootEl.querySelector('[data-mlink-strip-rule-symbol]').closest('.mlink-strip-cell') : null,
+      stripRuleSymbol: rootEl.querySelector('[data-mlink-strip-rule-symbol]'),
+      stripRuleText: rootEl.querySelector('[data-mlink-strip-rule-text]'),
+      stripRuleSub: rootEl.querySelector('[data-mlink-strip-rule-sub]'),
+      stripSkillNum: rootEl.querySelector('[data-mlink-strip-skill-num]'),
+      stripSkillDen: rootEl.querySelector('[data-mlink-strip-skill-den]'),
+      stripSkillBar: rootEl.querySelector('[data-mlink-strip-skill-bar]'),
+      stripSkillSub: rootEl.querySelector('[data-mlink-strip-skill-sub]'),
+      stripReportNum: rootEl.querySelector('[data-mlink-strip-report-num]'),
+      stripReportSub: rootEl.querySelector('[data-mlink-strip-report-sub]'),
+      skillsMeta: rootEl.querySelector('[data-mlink-skills-meta]'),
+      reportsMeta: rootEl.querySelector('[data-mlink-reports-meta]'),
+      nextSkill: rootEl.querySelector('[data-mlink-next-skill]'),
       index: rootEl.querySelector('[data-mlink-index]'),
       rules: rootEl.querySelector('[data-mlink-rules]'),
       ackStatus: rootEl.querySelector('[data-mlink-ack-status]'),
@@ -300,7 +313,38 @@
       }
       if (els.changelogTitle) els.changelogTitle.textContent = label + ' の変更点';
       if (els.changelog) els.changelog.textContent = state.rules.changelog || '（変更なし）';
-      if (els.jump) els.jump.textContent = kind === 'current' ? '読了サインを確認 ↓' : '読了サイン欄へ移動 ↓';
+      if (els.jump) {
+        els.jump.hidden = kind === 'current';
+        els.jump.textContent = kind === 'stale' ? '最新版の読了サイン欄へ →' : '読了サイン欄へ →';
+      }
+
+      /* --- 計器ストリップ（中立色。ルール状態だけ状態色を使う） --- */
+      if (els.stripRuleCell) els.stripRuleCell.dataset.state = kind;
+      if (els.stripRuleSymbol) els.stripRuleSymbol.textContent = view.symbol;
+      if (els.stripRuleText) els.stripRuleText.textContent = kind === 'current' ? label + ' 読了' : kind === 'stale' ? label + ' 要再読' : label + ' 未読';
+      if (els.stripRuleSub) {
+        els.stripRuleSub.textContent = ack ? 'サイン: ' + ack.version + '（' + formatJst(ack.readAt) + '）' : 'まだサインなし';
+      }
+      const prog = skillProgress(null);
+      if (els.stripSkillNum) els.stripSkillNum.textContent = String(prog.done);
+      if (els.stripSkillDen) els.stripSkillDen.textContent = ' / ' + prog.total;
+      if (els.stripSkillBar) {
+        els.stripSkillBar.style.width = prog.total ? Math.round((prog.done / prog.total) * 100) + '%' : '0%';
+        if (prog.total && prog.done === prog.total) els.stripSkillBar.dataset.full = 'true';
+        else delete els.stripSkillBar.dataset.full;
+      }
+      if (els.stripSkillSub) {
+        els.stripSkillSub.textContent = prog.total && prog.done === prog.total
+          ? '全件取り込み済み'
+          : '残り ' + (prog.total - prog.done) + ' 件' + (prog.stale ? '（旧版のまま ' + prog.stale + ' 件）' : '');
+      }
+      const reports = state.reports || [];
+      if (els.stripReportNum) els.stripReportNum.textContent = String(reports.length);
+      if (els.stripReportSub) {
+        els.stripReportSub.textContent = reports.length ? '最新: ' + formatJst(reports[0].at) : '報告なし';
+      }
+      if (els.reportsMeta) els.reportsMeta.textContent = reports.length + ' 件';
+      if (els.skillsMeta) els.skillsMeta.textContent = prog.done + ' / ' + prog.total + ' 取り込み済み';
 
       /* --- ルール本文＋節インデックス --- */
       if (els.index) {
@@ -393,8 +437,36 @@
       if (text !== undefined) node.textContent = text;
       return node;
     }
+    function escId(id) { return window.CSS && CSS.escape ? CSS.escape(id) : id; }
+
+    /* スキルの取り込み状態: 現行版のサイン=current / 旧版のサイン=stale / 無し=none。
+     * 進捗の分子は current の一意件数だけ（全体・パック・ストリップで同一判定を使う）。 */
+    function skillStatus(skill) {
+      const ack = state.skillAcks && state.skillAcks[skill.id];
+      if (!ack) return 'none';
+      return ack.version >= (skill.version || 1) ? 'current' : 'stale';
+    }
+    function skillProgress(packId) {
+      const skills = ((MANIFEST && MANIFEST.skills) || []).filter((s) => !packId || s.pack === packId);
+      let done = 0, stale = 0;
+      for (const s of skills) {
+        const st = skillStatus(s);
+        if (st === 'current') done++;
+        else if (st === 'stale') stale++;
+      }
+      return { done, stale, total: skills.length };
+    }
+
+    /* 行内サインの確認バーが開いているスキルID（同時に1行だけ）。 */
+    let openConfirmId = null;
+    let rowError = null; // {id, text}
+    let rowNotice = null; // {id, text} 行内サインの成功表示（フィードバック欄が遠いため行にも出す）
 
     function renderPhase2() {
+      if (openConfirmId) {
+        const openSkill = ((MANIFEST && MANIFEST.skills) || []).find((s) => s.id === openConfirmId);
+        if (!openSkill || skillStatus(openSkill) === 'current') openConfirmId = null;
+      }
       if (!MANIFEST) {
         if (els.packs) els.packs.innerHTML = '<p class="mlink-loading">スキル目次がありません。</p>';
         return;
@@ -408,19 +480,52 @@
           const wrap = el('div', 'mlink-pack');
           const head = el('h3', 'mlink-section-title');
           head.appendChild(el('span', null, pack.id + ' ' + pack.title));
-          const done = (MANIFEST.skills || []).filter((s) => s.pack === pack.id && state.skillAcks && state.skillAcks[s.id]).length;
-          const total = (MANIFEST.skills || []).filter((s) => s.pack === pack.id).length;
-          head.appendChild(el('span', 'mlink-section-range', done + ' / ' + total + ' 取り込み済み'));
+          const prog = skillProgress(pack.id);
+          head.appendChild(el('span', 'mlink-section-range mlink-pack-count', prog.done + ' / ' + prog.total));
           wrap.appendChild(head);
+          const bar = el('div', 'mlink-pack-bar');
+          bar.setAttribute('role', 'progressbar');
+          bar.setAttribute('aria-label', pack.id + ' ' + pack.title + ' の取り込み進捗');
+          bar.setAttribute('aria-valuemin', '0');
+          bar.setAttribute('aria-valuemax', String(prog.total));
+          bar.setAttribute('aria-valuenow', String(prog.done));
+          const fill = el('div', 'mlink-pack-bar-fill');
+          fill.style.width = prog.total ? Math.round((prog.done / prog.total) * 100) + '%' : '0%';
+          if (prog.total && prog.done === prog.total) fill.dataset.full = 'true';
+          bar.appendChild(fill);
+          wrap.appendChild(bar);
           if (pack.aim) wrap.appendChild(el('p', 'mlink-guide', pack.aim));
           const table = el('div', 'mlink-skill-list');
           for (const s of (MANIFEST.skills || []).filter((x) => x.pack === pack.id)) {
             const row = el('div', 'mlink-skill-row');
+            row.id = 'mlink-skill-' + s.id;
             const main = el('div', 'mlink-skill-main');
             const nameLine = el('p', 'mlink-skill-name');
             nameLine.appendChild(el('span', 'mlink-skill-id', s.id));
+            nameLine.appendChild(el('span', 'mlink-skill-ver', 'v' + (s.version || 1)));
+            const side = el('span', 'mlink-skill-side');
+            const st = skillStatus(s);
             const acked = state.skillAcks && state.skillAcks[s.id];
-            nameLine.appendChild(el('span', acked ? 'mlink-badge mlink-badge-ok' : 'mlink-badge', acked ? '✓ 取り込み済み v' + acked.version : (s.class === 'B' ? '要約版 準備中' : '未取り込み')));
+            if (st === 'current') {
+              const badge = el('span', 'mlink-badge mlink-badge-ok', '✓ 取り込み済み v' + acked.version);
+              badge.tabIndex = -1;
+              badge.dataset.mlinkBadge = s.id;
+              side.appendChild(badge);
+            } else {
+              if (st === 'stale') {
+                const badge = el('span', 'mlink-badge mlink-badge-stale', '▲ v' + acked.version + ' → v' + (s.version || 1));
+                side.appendChild(badge);
+              }
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'mlink-sign-btn';
+              btn.dataset.mlinkSignOpen = s.id;
+              btn.setAttribute('aria-label', s.id + ' v' + (s.version || 1) + ' の取り込みサインを記録');
+              btn.setAttribute('aria-expanded', openConfirmId === s.id ? 'true' : 'false');
+              btn.textContent = st === 'stale' ? '更新…' : 'サイン…';
+              side.appendChild(btn);
+            }
+            nameLine.appendChild(side);
             main.appendChild(nameLine);
             main.appendChild(el('p', 'mlink-skill-summary', s.summary || ''));
             if (s.source) {
@@ -430,6 +535,32 @@
             } else if (s.sourceNote) {
               main.appendChild(el('p', 'mlink-skill-note-text', s.sourceNote));
             }
+            if (openConfirmId === s.id && st !== 'current') {
+              const bar2 = el('div', 'mlink-confirm');
+              bar2.tabIndex = -1;
+              bar2.appendChild(el('span', 'mlink-confirm-text', s.id + ' を v' + (s.version || 1) + ' で記録します'));
+              const ok = document.createElement('button');
+              ok.type = 'button';
+              ok.className = 'mlink-btn mlink-btn-primary mlink-confirm-ok';
+              ok.dataset.mlinkSignConfirm = s.id;
+              ok.textContent = '記録する';
+              const cancel = document.createElement('button');
+              cancel.type = 'button';
+              cancel.className = 'mlink-btn mlink-confirm-cancel';
+              cancel.dataset.mlinkSignCancel = s.id;
+              cancel.textContent = '取消';
+              bar2.appendChild(cancel);
+              bar2.appendChild(ok);
+              main.appendChild(bar2);
+            }
+            if (rowError && rowError.id === s.id) {
+              const err = el('p', 'mlink-row-error', rowError.text);
+              err.setAttribute('role', 'alert');
+              main.appendChild(err);
+            }
+            if (rowNotice && rowNotice.id === s.id) {
+              main.appendChild(el('p', 'mlink-row-ok', rowNotice.text));
+            }
             row.appendChild(main);
             table.appendChild(row);
           }
@@ -438,15 +569,28 @@
         }
       }
 
+      if (els.nextSkill) {
+        const next = (MANIFEST.skills || []).find((s) => skillStatus(s) !== 'current');
+        if (next) {
+          els.nextSkill.href = '#mlink-skill-' + next.id;
+          els.nextSkill.hidden = false;
+        } else {
+          els.nextSkill.hidden = true;
+        }
+      }
+
       if (els.skillAcks) {
         const entries = Object.entries(state.skillAcks || {}).sort((a, b) => (Date.parse(b[1].readAt) || 0) - (Date.parse(a[1].readAt) || 0));
         els.skillAcks.innerHTML = '';
         if (entries.length) {
+          els.skillAcks.appendChild(el('h3', 'mlink-history-title', '直近のサイン履歴'));
           const list = el('ul', 'mlink-ack-list');
           for (const [id, entry] of entries) {
             list.appendChild(el('li', null, id + ' v' + entry.version + '（' + formatJst(entry.readAt) + '）'));
           }
           els.skillAcks.appendChild(list);
+        } else {
+          els.skillAcks.appendChild(el('p', 'mlink-guide', '取り込みサインはまだありません。取り込んだスキルは各行の「サイン…」から記録してください。'));
         }
       }
 
@@ -626,17 +770,18 @@
           if (els.ackVersion) els.ackVersion.focus();
           return;
         }
-        state = {
+        const nextAckState = {
           version: 1,
           rules: state.rules,
           ack: { version, readAt: new Date().toISOString(), by: 'momo' },
           skillAcks: state.skillAcks || {},
           reports: state.reports || []
         };
-        if (!writeState(state)) {
+        if (!writeState(nextAckState)) {
           setAckFeedback('error', '▲ 読了サインを保存できませんでした。ブラウザの保存領域を確認してもう一度押してください。');
           return;
         }
+        state = nextAckState;
         const when = formatJst(state.ack.readAt);
         if (bridge && providerIsD1()) {
           setAckFeedback('success', '✓ ' + version + ' の読了サインを記録しました（' + when + '）。最上部の状態サマリーも更新済みです。');
@@ -656,30 +801,127 @@
       noteEl.textContent = text;
     }
 
+    /* スキル取り込みサインの記録（行内確認・手入力フォーム共通）。
+     * skillAcks はスキルID単位で保持され、同じIDは新しい記録で上書きされる。 */
+    function doSkillAck(id, version) {
+      const skillAcks = Object.assign({}, state.skillAcks || {});
+      skillAcks[id] = { version: Number.isInteger(version) && version > 0 ? version : 1, readAt: new Date().toISOString(), by: 'momo' };
+      const next = { version: 1, rules: state.rules, ack: state.ack, skillAcks, reports: state.reports || [] };
+      if (!writeState(next)) return null;
+      state = next;
+      return skillAcks[id];
+    }
+    function afterSkillAck(id, saved, fromRow) {
+      if (rowError && rowError.id === id) rowError = null;
+      if (!fromRow && rowNotice && rowNotice.id === id) rowNotice = null;
+      const synced = bridge && providerIsD1();
+      setFeedback(els.skillNote, synced ? 'success' : 'local',
+        '✓ ' + id + ' v' + saved.version + ' の取り込みサインを記録しました（' + formatJst(saved.readAt) + '）。' + (synced ? '' : '他端末と共有するには、ヘッダーからD1同期を有効化してください。'));
+      if (fromRow) {
+        rowNotice = { id, text: '✓ v' + saved.version + ' で記録しました（' + formatJst(saved.readAt) + '）' + (synced ? '' : ' ※この端末に記録（未同期）') };
+      }
+      render();
+      if (fromRow) {
+        const badge = rootEl.querySelector('[data-mlink-badge="' + escId(id) + '"]');
+        if (badge) badge.focus();
+      }
+      if (synced) runSync();
+    }
+
     if (els.btnSkillAck) {
       els.btnSkillAck.addEventListener('click', () => {
         const id = els.skillId ? els.skillId.value.trim() : '';
-        const version = parseInt(els.skillVersion ? els.skillVersion.value.trim() : '', 10);
         if (!id) {
           setFeedback(els.skillNote, 'error', '▲ スキルIDを入力してから押してください。');
           if (els.skillId) els.skillId.focus();
           return;
         }
-        if (MANIFEST && !(MANIFEST.skills || []).some((s) => s.id === id)) {
+        const skill = MANIFEST && (MANIFEST.skills || []).find((s) => s.id === id);
+        if (MANIFEST && !skill) {
           setFeedback(els.skillNote, 'error', '▲ 「' + id + '」は目次に無いスキルIDです。目次のIDをそのまま入力してください。');
           return;
         }
-        const skillAcks = Object.assign({}, state.skillAcks || {});
-        skillAcks[id] = { version: Number.isInteger(version) && version > 0 ? version : 1, readAt: new Date().toISOString(), by: 'momo' };
-        state = { version: 1, rules: state.rules, ack: state.ack, skillAcks, reports: state.reports || [] };
-        if (!writeState(state)) {
+        const versionText = (els.skillVersion ? els.skillVersion.value.trim() : '').replace(/^v/i, '');
+        if (!/^\d+$/.test(versionText)) {
+          setFeedback(els.skillNote, 'error', '▲ 版は数字で入力してください（例: 1）。');
+          if (els.skillVersion) els.skillVersion.focus();
+          return;
+        }
+        const inputVersion = parseInt(versionText, 10);
+        const currentVersion = skill ? (skill.version || 1) : inputVersion;
+        if (inputVersion < 1 || inputVersion > currentVersion) {
+          setFeedback(els.skillNote, 'error', '▲ 「' + id + '」の現行版は v' + currentVersion + ' です。1〜' + currentVersion + ' の範囲で入力してください。');
+          if (els.skillVersion) els.skillVersion.focus();
+          return;
+        }
+        const existingAck = state.skillAcks && state.skillAcks[id];
+        if (existingAck && existingAck.version > inputVersion) {
+          setFeedback(els.skillNote, 'error', '▲ 「' + id + '」には既に v' + existingAck.version + ' のサインがあります。古い版（v' + inputVersion + '）での上書きはしません。');
+          return;
+        }
+        const saved = doSkillAck(id, inputVersion);
+        if (!saved) {
           setFeedback(els.skillNote, 'error', '▲ 取り込みサインを保存できませんでした。ブラウザの保存領域を確認してもう一度押してください。');
           return;
         }
-        setFeedback(els.skillNote, (bridge && providerIsD1()) ? 'success' : 'local',
-          '✓ ' + id + ' の取り込みサインを記録しました（' + formatJst(skillAcks[id].readAt) + '）。' + ((bridge && providerIsD1()) ? '' : '他端末と共有するには、ヘッダーからD1同期を有効化してください。'));
-        render();
-        if (bridge && providerIsD1()) runSync();
+        afterSkillAck(id, saved, false);
+      });
+    }
+
+    /* 行内サイン（2段階確認）はパックコンテナへのイベント委譲で受ける。
+     * renderPhase2 が一覧を再構築しても、親が静的なのでリスナーは消えない。 */
+    if (els.packs) {
+      els.packs.addEventListener('click', (ev) => {
+        const openBtn = ev.target.closest('[data-mlink-sign-open]');
+        const confirmBtn = ev.target.closest('[data-mlink-sign-confirm]');
+        const cancelBtn = ev.target.closest('[data-mlink-sign-cancel]');
+        if (openBtn) {
+          const target = openBtn.dataset.mlinkSignOpen;
+          const wasOpen = openConfirmId === target;
+          openConfirmId = wasOpen ? null : target;
+          rowError = null;
+          rowNotice = null;
+          render();
+          if (!wasOpen) {
+            const cancel = rootEl.querySelector('[data-mlink-sign-cancel="' + escId(target) + '"]');
+            if (cancel) cancel.focus();
+          } else {
+            const back = rootEl.querySelector('[data-mlink-sign-open="' + escId(target) + '"]');
+            if (back) back.focus();
+          }
+          return;
+        }
+        if (cancelBtn) {
+          openConfirmId = null;
+          rowError = null;
+          render();
+          const back = rootEl.querySelector('[data-mlink-sign-open="' + escId(cancelBtn.dataset.mlinkSignCancel) + '"]');
+          if (back) back.focus();
+          return;
+        }
+        if (confirmBtn) {
+          const id = confirmBtn.dataset.mlinkSignConfirm;
+          const skill = (MANIFEST.skills || []).find((s) => s.id === id);
+          const saved = doSkillAck(id, skill ? (skill.version || 1) : 1);
+          if (!saved) {
+            rowError = { id, text: '▲ 保存できませんでした。ブラウザの保存領域を確認してもう一度押してください。' };
+            render();
+            return;
+          }
+          openConfirmId = null;
+          rowError = null;
+          afterSkillAck(id, saved, true);
+        }
+      });
+      els.packs.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape' && openConfirmId) {
+          const target = openConfirmId;
+          openConfirmId = null;
+          rowError = null;
+          render();
+          const back = rootEl.querySelector('[data-mlink-sign-open="' + escId(target) + '"]');
+          if (back) back.focus();
+        }
       });
     }
 
@@ -698,11 +940,12 @@
           text, at: new Date().toISOString(), by: 'momo'
         };
         const reports = normalizeReports([report, ...(state.reports || [])]);
-        state = { version: 1, rules: state.rules, ack: state.ack, skillAcks: state.skillAcks || {}, reports };
-        if (!writeState(state)) {
+        const nextReportState = { version: 1, rules: state.rules, ack: state.ack, skillAcks: state.skillAcks || {}, reports };
+        if (!writeState(nextReportState)) {
           setFeedback(els.reportNote, 'error', '▲ 報告を保存できませんでした。ブラウザの保存領域を確認してもう一度押してください。');
           return;
         }
+        state = nextReportState;
         if (els.reportText) els.reportText.value = '';
         setFeedback(els.reportNote, (bridge && providerIsD1()) ? 'success' : 'local',
           '✓ 報告を記録しました（' + formatJst(report.at) + '）。' + ((bridge && providerIsD1()) ? '' : '他端末と共有するには、ヘッダーからD1同期を有効化してください。'));
