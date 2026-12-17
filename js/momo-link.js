@@ -54,15 +54,52 @@
     return { version: ack.version, readAt: ack.readAt, by: typeof ack.by === 'string' ? ack.by : 'momo' };
   }
 
+  /* Phase 2: スキル取り込みサイン { skillId: {version, readAt, by} } */
+  function normalizeSkillAcks(value) {
+    const out = {};
+    if (!isObject(value)) return out;
+    for (const [id, entry] of Object.entries(value)) {
+      if (isObject(entry) && typeof entry.readAt === 'string') {
+        out[id] = {
+          version: Number.isInteger(entry.version) ? entry.version : 1,
+          readAt: entry.readAt,
+          by: typeof entry.by === 'string' ? entry.by : 'momo'
+        };
+      }
+    }
+    return out;
+  }
+
+  /* Phase 2: 報告欄 [{id, kind, text, at, by}] */
+  const REPORT_KINDS = ['progress', 'done', 'stuck', 'question', 'test'];
+  function normalizeReports(value) {
+    if (!Array.isArray(value)) return [];
+    return value
+      .filter((r) => isObject(r) && typeof r.id === 'string' && typeof r.text === 'string' && typeof r.at === 'string')
+      .map((r) => ({
+        id: r.id,
+        kind: REPORT_KINDS.includes(r.kind) ? r.kind : 'progress',
+        text: r.text.slice(0, 4000),
+        at: r.at,
+        by: typeof r.by === 'string' ? r.by : 'momo'
+      }))
+      .sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0))
+      .slice(0, 50);
+  }
+
   function normalizeState(value) {
     if (!isObject(value)) return null;
     const rules = normalizeRules(value.rules) || normalizeRules(DEFAULT_RULES);
     if (!rules) return null;
-    return { version: 1, rules, ack: normalizeAck(value.ack) };
+    return {
+      version: 1, rules, ack: normalizeAck(value.ack),
+      skillAcks: normalizeSkillAcks(value.skillAcks),
+      reports: normalizeReports(value.reports)
+    };
   }
 
   function seedState() {
-    return { version: 1, rules: normalizeRules(DEFAULT_RULES), ack: null };
+    return { version: 1, rules: normalizeRules(DEFAULT_RULES), ack: null, skillAcks: {}, reports: [] };
   }
 
   function readState() {
@@ -108,7 +145,23 @@
       ack = local.ack || remote.ack || null;
     }
 
-    return { version: 1, rules, ack };
+    /* スキル取り込みサインはスキルIDごとに新しい方、報告は id の和集合（新しい方優先）。 */
+    const skillAcks = {};
+    for (const src of [remote.skillAcks, local.skillAcks]) {
+      for (const [id, entry] of Object.entries(src || {})) {
+        if (!skillAcks[id] || (Date.parse(entry.readAt) || 0) >= (Date.parse(skillAcks[id].readAt) || 0)) {
+          skillAcks[id] = entry;
+        }
+      }
+    }
+    const reportById = new Map();
+    for (const r of [...(remote.reports || []), ...(local.reports || [])]) {
+      const prev = reportById.get(r.id);
+      if (!prev || (Date.parse(r.at) || 0) >= (Date.parse(prev.at) || 0)) reportById.set(r.id, r);
+    }
+    const reports = normalizeReports([...reportById.values()]);
+
+    return { version: 1, rules, ack, skillAcks, reports };
   }
 
   function formatJst(iso) {
@@ -154,8 +207,27 @@
       ackNote: rootEl.querySelector('[data-mlink-ack-note]'),
       btnSync: rootEl.querySelector('[data-mlink-action="sync"]'),
       btnEnable: rootEl.querySelector('[data-mlink-action="enable"]'),
-      btnAck: rootEl.querySelector('[data-mlink-action="ack"]')
+      btnAck: rootEl.querySelector('[data-mlink-action="ack"]'),
+      manifestVersion: rootEl.querySelector('[data-mlink-manifest-version]'),
+      manifestChangelog: rootEl.querySelector('[data-mlink-manifest-changelog]'),
+      packs: rootEl.querySelector('[data-mlink-packs]'),
+      skillId: rootEl.querySelector('[data-mlink-skill-id]'),
+      skillVersion: rootEl.querySelector('[data-mlink-skill-version]'),
+      skillNote: rootEl.querySelector('[data-mlink-skill-note]'),
+      skillAcks: rootEl.querySelector('[data-mlink-skill-acks]'),
+      btnSkillAck: rootEl.querySelector('[data-mlink-action="skill-ack"]'),
+      assets: rootEl.querySelector('[data-mlink-assets]'),
+      templates: rootEl.querySelector('[data-mlink-templates]'),
+      tests: rootEl.querySelector('[data-mlink-tests]'),
+      reportKind: rootEl.querySelector('[data-mlink-report-kind]'),
+      reportText: rootEl.querySelector('[data-mlink-report-text]'),
+      reportNote: rootEl.querySelector('[data-mlink-report-note]'),
+      reports: rootEl.querySelector('[data-mlink-reports]'),
+      btnReport: rootEl.querySelector('[data-mlink-action="report"]')
     };
+
+    const MANIFEST = (root.MLINK_MANIFEST && typeof root.MLINK_MANIFEST === 'object') ? root.MLINK_MANIFEST : null;
+    const REPORT_KIND_LABELS = { progress: '学習進捗', done: '完了', stuck: '詰まり', question: '確認事項', test: 'テストの答え' };
 
     let state = readState();
     if (!state) {
@@ -311,6 +383,132 @@
         els.ackVersion.value = label;
       }
       refreshMismatch();
+      renderPhase2();
+    }
+
+    /* --- Phase 2: スキル庫・資産庫・型・テスト・報告欄の描画（マニフェストは静的埋め込み） --- */
+    function el(tag, cls, text) {
+      const node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function renderPhase2() {
+      if (!MANIFEST) {
+        if (els.packs) els.packs.innerHTML = '<p class="mlink-loading">スキル目次がありません。</p>';
+        return;
+      }
+      if (els.manifestVersion) els.manifestVersion.textContent = MANIFEST.versionLabel || '';
+      if (els.manifestChangelog) els.manifestChangelog.textContent = MANIFEST.changelog || '';
+
+      if (els.packs) {
+        els.packs.innerHTML = '';
+        for (const pack of MANIFEST.packs || []) {
+          const wrap = el('div', 'mlink-pack');
+          const head = el('h3', 'mlink-section-title');
+          head.appendChild(el('span', null, pack.id + ' ' + pack.title));
+          const done = (MANIFEST.skills || []).filter((s) => s.pack === pack.id && state.skillAcks && state.skillAcks[s.id]).length;
+          const total = (MANIFEST.skills || []).filter((s) => s.pack === pack.id).length;
+          head.appendChild(el('span', 'mlink-section-range', done + ' / ' + total + ' 取り込み済み'));
+          wrap.appendChild(head);
+          if (pack.aim) wrap.appendChild(el('p', 'mlink-guide', pack.aim));
+          const table = el('div', 'mlink-skill-list');
+          for (const s of (MANIFEST.skills || []).filter((x) => x.pack === pack.id)) {
+            const row = el('div', 'mlink-skill-row');
+            const main = el('div', 'mlink-skill-main');
+            const nameLine = el('p', 'mlink-skill-name');
+            nameLine.appendChild(el('span', 'mlink-skill-id', s.id));
+            const acked = state.skillAcks && state.skillAcks[s.id];
+            nameLine.appendChild(el('span', acked ? 'mlink-badge mlink-badge-ok' : 'mlink-badge', acked ? '✓ 取り込み済み v' + acked.version : (s.class === 'B' ? '要約版 準備中' : '未取り込み')));
+            main.appendChild(nameLine);
+            main.appendChild(el('p', 'mlink-skill-summary', s.summary || ''));
+            if (s.source) {
+              const a = el('a', 'mlink-skill-src', s.source);
+              a.href = s.source; a.target = '_blank'; a.rel = 'noopener';
+              main.appendChild(a);
+            } else if (s.sourceNote) {
+              main.appendChild(el('p', 'mlink-skill-note-text', s.sourceNote));
+            }
+            row.appendChild(main);
+            table.appendChild(row);
+          }
+          wrap.appendChild(table);
+          els.packs.appendChild(wrap);
+        }
+      }
+
+      if (els.skillAcks) {
+        const entries = Object.entries(state.skillAcks || {}).sort((a, b) => (Date.parse(b[1].readAt) || 0) - (Date.parse(a[1].readAt) || 0));
+        els.skillAcks.innerHTML = '';
+        if (entries.length) {
+          const list = el('ul', 'mlink-ack-list');
+          for (const [id, entry] of entries) {
+            list.appendChild(el('li', null, id + ' v' + entry.version + '（' + formatJst(entry.readAt) + '）'));
+          }
+          els.skillAcks.appendChild(list);
+        }
+      }
+
+      if (els.assets) {
+        els.assets.innerHTML = '';
+        for (const a of MANIFEST.assets || []) {
+          const card = el('figure', 'mlink-asset');
+          if (a.kind === 'image') {
+            const img = el('img', 'mlink-asset-img');
+            img.src = a.url; img.alt = a.title; img.loading = 'lazy';
+            card.appendChild(img);
+          } else if (a.kind === 'video') {
+            const v = el('video', 'mlink-asset-video');
+            v.src = a.url; v.controls = true; v.preload = 'none';
+            if (a.poster) v.poster = a.poster;
+            card.appendChild(v);
+          }
+          const cap = el('figcaption', 'mlink-asset-cap');
+          cap.appendChild(el('span', 'mlink-asset-title', a.title));
+          if (a.note) cap.appendChild(el('span', 'mlink-asset-note', a.note));
+          card.appendChild(cap);
+          els.assets.appendChild(card);
+        }
+      }
+
+      if (els.templates) {
+        els.templates.innerHTML = '';
+        for (const t of MANIFEST.templates || []) {
+          const box = el('div', 'mlink-template');
+          box.appendChild(el('h4', 'mlink-template-title', t.title));
+          box.appendChild(el('p', 'mlink-template-body', t.body));
+          els.templates.appendChild(box);
+        }
+      }
+
+      if (els.tests) {
+        els.tests.innerHTML = '';
+        for (const t of MANIFEST.tests || []) {
+          const box = el('div', 'mlink-template');
+          box.appendChild(el('h4', 'mlink-template-title', t.title));
+          box.appendChild(el('p', 'mlink-template-body', '場面: ' + t.scene));
+          box.appendChild(el('p', 'mlink-template-body', '期待する挙動: ' + t.expected));
+          els.tests.appendChild(box);
+        }
+      }
+
+      if (els.reports) {
+        els.reports.innerHTML = '';
+        const reports = state.reports || [];
+        if (!reports.length) {
+          els.reports.appendChild(el('p', 'mlink-guide', 'まだ報告はありません。'));
+        }
+        for (const r of reports) {
+          const box = el('div', 'mlink-report');
+          const head = el('p', 'mlink-report-head');
+          head.appendChild(el('span', 'mlink-badge', REPORT_KIND_LABELS[r.kind] || r.kind));
+          head.appendChild(el('span', 'mlink-report-at', formatJst(r.at)));
+          box.appendChild(head);
+          box.appendChild(el('p', 'mlink-report-text', r.text));
+          els.reports.appendChild(box);
+        }
+      }
     }
 
     function refreshMismatch() {
@@ -431,7 +629,9 @@
         state = {
           version: 1,
           rules: state.rules,
-          ack: { version, readAt: new Date().toISOString(), by: 'momo' }
+          ack: { version, readAt: new Date().toISOString(), by: 'momo' },
+          skillAcks: state.skillAcks || {},
+          reports: state.reports || []
         };
         if (!writeState(state)) {
           setAckFeedback('error', '▲ 読了サインを保存できませんでした。ブラウザの保存領域を確認してもう一度押してください。');
@@ -446,6 +646,68 @@
           setAckFeedback('local', '✓ ' + version + ' の読了サインをこの端末に記録しました（' + when + '）。他端末と共有するには、ヘッダーからD1同期を有効化してください。');
           render();
         }
+      });
+    }
+
+    function setFeedback(noteEl, kind, text) {
+      if (!noteEl) return;
+      if (kind) noteEl.dataset.kind = kind;
+      else delete noteEl.dataset.kind;
+      noteEl.textContent = text;
+    }
+
+    if (els.btnSkillAck) {
+      els.btnSkillAck.addEventListener('click', () => {
+        const id = els.skillId ? els.skillId.value.trim() : '';
+        const version = parseInt(els.skillVersion ? els.skillVersion.value.trim() : '', 10);
+        if (!id) {
+          setFeedback(els.skillNote, 'error', '▲ スキルIDを入力してから押してください。');
+          if (els.skillId) els.skillId.focus();
+          return;
+        }
+        if (MANIFEST && !(MANIFEST.skills || []).some((s) => s.id === id)) {
+          setFeedback(els.skillNote, 'error', '▲ 「' + id + '」は目次に無いスキルIDです。目次のIDをそのまま入力してください。');
+          return;
+        }
+        const skillAcks = Object.assign({}, state.skillAcks || {});
+        skillAcks[id] = { version: Number.isInteger(version) && version > 0 ? version : 1, readAt: new Date().toISOString(), by: 'momo' };
+        state = { version: 1, rules: state.rules, ack: state.ack, skillAcks, reports: state.reports || [] };
+        if (!writeState(state)) {
+          setFeedback(els.skillNote, 'error', '▲ 取り込みサインを保存できませんでした。ブラウザの保存領域を確認してもう一度押してください。');
+          return;
+        }
+        setFeedback(els.skillNote, (bridge && providerIsD1()) ? 'success' : 'local',
+          '✓ ' + id + ' の取り込みサインを記録しました（' + formatJst(skillAcks[id].readAt) + '）。' + ((bridge && providerIsD1()) ? '' : '他端末と共有するには、ヘッダーからD1同期を有効化してください。'));
+        render();
+        if (bridge && providerIsD1()) runSync();
+      });
+    }
+
+    if (els.btnReport) {
+      els.btnReport.addEventListener('click', () => {
+        const text = els.reportText ? els.reportText.value.trim() : '';
+        const kind = els.reportKind ? els.reportKind.value : 'progress';
+        if (!text) {
+          setFeedback(els.reportNote, 'error', '▲ 報告の本文を入力してから押してください。');
+          if (els.reportText) els.reportText.focus();
+          return;
+        }
+        const report = {
+          id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+          kind: REPORT_KINDS.includes(kind) ? kind : 'progress',
+          text, at: new Date().toISOString(), by: 'momo'
+        };
+        const reports = normalizeReports([report, ...(state.reports || [])]);
+        state = { version: 1, rules: state.rules, ack: state.ack, skillAcks: state.skillAcks || {}, reports };
+        if (!writeState(state)) {
+          setFeedback(els.reportNote, 'error', '▲ 報告を保存できませんでした。ブラウザの保存領域を確認してもう一度押してください。');
+          return;
+        }
+        if (els.reportText) els.reportText.value = '';
+        setFeedback(els.reportNote, (bridge && providerIsD1()) ? 'success' : 'local',
+          '✓ 報告を記録しました（' + formatJst(report.at) + '）。' + ((bridge && providerIsD1()) ? '' : '他端末と共有するには、ヘッダーからD1同期を有効化してください。'));
+        render();
+        if (bridge && providerIsD1()) runSync();
       });
     }
 
