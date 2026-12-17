@@ -1,0 +1,205 @@
+/* MOMO LINK Phase 1 — /0723/momo-link/ 専用CSS（このページでのみ読み込まれる）
+   デザイン方針（Neon 提案＋ui-design-quality の要点を統合）:
+   - 関係を設計する: 最上部の状態サマリーが「版／変更／読了」の結論、
+     ルール本文が根拠、サイン欄が行動。3階層（結論＞節見出し＞本文・メタ）。
+   - 余白は 4/8px 体系。節間は大きく（32px）、項目内は詰める。
+   - 色は役割で分ける: ティール #7ce7dc は主ボタンと「読了済み」だけ。
+     番号・節の差し色は一段落とした #5fb8af。未読=アンバー、旧版・エラー=コーラル。
+     状態は色だけでなく記号＋文言でも示す。
+   - 同期状態の表示はヘッダー内のみ。フロートUIは作らない。 */
+
+/* フル画面ツールの作法: パンくず・記事見出し・グローバルヘッダーはCSSで消す */
+.meta-breadcrumb, .article-title, .post-title, .article-header,
+main article > header, h1:not(.mlink-title) { display: none !important; }
+body > div.fixed.inset-x-0.z-100, body > div.min-h-\[148px\] { display: none !important; }
+main article > section { margin-top: 0 !important; }
+body { background-color: #0b0f14 !important; }
+
+.mlink-root {
+  --mlink-bg: #0b0f14;
+  --mlink-surface: #12181f;
+  --mlink-raised: #18212b;
+  --mlink-input: #0d1218;
+  --mlink-line: #24303e;
+  --mlink-operable: #566d85;
+  --mlink-text: #dde6f0;
+  --mlink-muted: #a8b7c7;
+  --mlink-faint: #8a9cb0;
+  --mlink-accent: #7ce7dc;
+  --mlink-accent-dim: #5fb8af;
+  --mlink-accent-ink: #0b0f14;
+  --mlink-ok: #7ce7dc;
+  --mlink-ok-bg: #13282a;
+  --mlink-warn: #f2be6b;
+  --mlink-warn-bg: #262016;
+  --mlink-stale: #f58a6b;
+  --mlink-stale-bg: #291a18;
+  --mlink-err: #f58a6b;
+  box-sizing: border-box;
+  width: min(880px, calc(100% - 32px));
+  margin: 16px auto 72px;
+  color: var(--mlink-text);
+  font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  line-height: 1.7;
+}
+.mlink-root *, .mlink-root *::before, .mlink-root *::after { box-sizing: border-box; }
+.mlink-root [hidden] { display: none !important; }
+.mlink-root button { font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.mlink-root :focus-visible { outline: 2px solid var(--mlink-accent); outline-offset: 2px; }
+
+/* ヘッダー（同期表示はこの中だけ） */
+.mlink-header {
+  display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap;
+  padding: 8px 4px 16px; border-bottom: 1px solid var(--mlink-line);
+}
+.mlink-title { margin: 0 !important; font-size: 1.15rem !important; font-weight: 700; letter-spacing: .04em; font-feature-settings: "palt"; color: var(--mlink-text) !important; }
+.mlink-sub { margin: 4px 0 0; font-size: .75rem; color: var(--mlink-faint); }
+.mlink-header-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mlink-sync {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 6px 12px; border: 1px solid var(--mlink-operable); border-radius: 999px;
+  font-size: .75rem; font-weight: 700; color: var(--mlink-muted);
+}
+.mlink-sync-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mlink-faint); flex: 0 0 8px; }
+.mlink-sync[data-state="online"] { color: var(--mlink-ok); border-color: rgba(124, 231, 220, .45); }
+.mlink-sync[data-state="online"] .mlink-sync-dot { background: var(--mlink-ok); }
+.mlink-sync[data-state="working"] { color: var(--mlink-accent); border-color: rgba(124, 231, 220, .45); }
+.mlink-sync[data-state="working"] .mlink-sync-dot { background: var(--mlink-accent); }
+.mlink-sync[data-state="error"] { color: var(--mlink-err); border-color: rgba(245, 138, 107, .5); }
+.mlink-sync[data-state="error"] .mlink-sync-dot { background: var(--mlink-err); }
+.mlink-sync[data-state="conflict"] { color: var(--mlink-warn); border-color: rgba(242, 190, 107, .5); }
+.mlink-sync[data-state="conflict"] .mlink-sync-dot { background: var(--mlink-warn); }
+.mlink-btn {
+  min-height: 44px; padding: 8px 16px;
+  border: 1px solid var(--mlink-operable); border-radius: 8px;
+  background: var(--mlink-raised); color: var(--mlink-text);
+  font-size: .85rem; font-weight: 700;
+}
+.mlink-btn:hover { border-color: var(--mlink-accent); color: var(--mlink-accent); }
+.mlink-btn-primary { background: var(--mlink-accent); border-color: var(--mlink-accent); color: var(--mlink-accent-ink); }
+.mlink-btn-primary:hover { color: var(--mlink-accent-ink); opacity: .92; }
+.mlink-exit {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; min-height: 44px; padding: 8px 12px;
+  border: 1px solid var(--mlink-operable); border-radius: 8px;
+  color: var(--mlink-muted); text-decoration: none; font-size: .8rem; font-weight: 700; letter-spacing: .06em;
+}
+.mlink-exit:hover { color: var(--mlink-accent); border-color: var(--mlink-accent); }
+.mlink-sync-note { margin: 8px 4px 0; font-size: .8rem; color: var(--mlink-warn); }
+
+/* 状態サマリー（Tier 1: 開いた瞬間の結論） */
+.mlink-summary {
+  margin-top: 16px; padding: 16px;
+  border: 1px solid var(--mlink-line); border-left: 4px solid var(--mlink-warn);
+  border-radius: 12px; background: var(--mlink-surface);
+}
+.mlink-summary[data-state="current"] { border-left-color: var(--mlink-ok); background: var(--mlink-ok-bg); }
+.mlink-summary[data-state="unread"] { border-left-color: var(--mlink-warn); background: var(--mlink-warn-bg); }
+.mlink-summary[data-state="stale"] { border-left-color: var(--mlink-stale); background: var(--mlink-stale-bg); }
+.mlink-summary-top { display: flex; align-items: center; gap: 12px; }
+.mlink-summary-state { margin: 0; font-size: 1rem; font-weight: 700; line-height: 1.4; }
+.mlink-summary-symbol { margin-right: 4px; }
+.mlink-summary[data-state="current"] .mlink-summary-state { color: var(--mlink-ok); }
+.mlink-summary[data-state="unread"] .mlink-summary-state { color: var(--mlink-warn); }
+.mlink-summary[data-state="stale"] .mlink-summary-state { color: var(--mlink-stale); }
+.mlink-summary-version { margin: 0 0 0 auto; display: flex; align-items: baseline; gap: 8px; }
+.mlink-summary-version-cap { font-size: .75rem; font-weight: 600; color: var(--mlink-muted); }
+.mlink-summary-version-num { font-size: 1.25rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.mlink-summary-meta { margin-top: 8px; }
+.mlink-summary-meta-row { display: flex; align-items: baseline; gap: 12px; margin: 0; padding: 2px 0; font-size: .8rem; line-height: 1.5; }
+.mlink-meta-label { flex: 0 0 72px; color: var(--mlink-faint); font-weight: 600; }
+.mlink-meta-value { color: var(--mlink-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.mlink-summary-changelog { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--mlink-line); }
+.mlink-summary-changelog-title { margin: 0 !important; font-size: .85rem !important; font-weight: 600; color: var(--mlink-text) !important; }
+.mlink-summary-changelog-body { margin: 4px 0 0; font-size: .9rem; line-height: 1.65; color: var(--mlink-text); }
+.mlink-jump {
+  display: flex; align-items: center; justify-content: center;
+  min-height: 44px; margin-top: 12px; padding: 8px 16px;
+  border: 1px solid var(--mlink-operable); border-radius: 8px;
+  color: var(--mlink-text); text-decoration: none; font-size: .85rem; font-weight: 600;
+}
+.mlink-jump:hover { border-color: var(--mlink-accent); color: var(--mlink-accent); }
+
+/* パネル */
+.mlink-panel {
+  margin-top: 24px; padding: 20px;
+  border: 1px solid var(--mlink-line); border-radius: 12px; background: var(--mlink-surface);
+  scroll-margin-top: 16px;
+}
+.mlink-panel-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.mlink-panel-title { margin: 0 !important; font-size: 1rem !important; font-weight: 700; letter-spacing: .04em; font-feature-settings: "palt"; color: var(--mlink-text) !important; }
+.mlink-version { color: var(--mlink-accent-dim); font-variant-numeric: tabular-nums; }
+.mlink-loading { color: var(--mlink-muted); font-size: .9rem; }
+
+/* 節インデックス（全項目は常時展開。ここは見取り図と移動手段） */
+.mlink-index { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.mlink-index:empty { display: none; }
+.mlink-index-link {
+  display: flex; align-items: center; min-height: 40px; padding: 8px 12px;
+  border: 1px solid var(--mlink-line); border-radius: 8px;
+  color: var(--mlink-muted); text-decoration: none; font-size: .8rem; font-weight: 600; line-height: 1.4;
+}
+.mlink-index-link:hover { border-color: var(--mlink-accent-dim); color: var(--mlink-text); }
+
+/* ルール本文 */
+.mlink-section { margin-top: 32px; scroll-margin-top: 16px; }
+.mlink-section:first-child { margin-top: 16px; }
+.mlink-section-title {
+  display: flex; align-items: baseline; gap: 8px;
+  margin: 0 !important; padding: 8px 12px;
+  background: var(--mlink-raised); border-left: 3px solid var(--mlink-accent-dim); border-radius: 6px;
+  font-size: 1rem !important; font-weight: 700; line-height: 1.4; letter-spacing: .04em; font-feature-settings: "palt";
+  color: var(--mlink-text) !important;
+}
+.mlink-section-range { margin-left: auto; font-size: .75rem; font-weight: 400; color: var(--mlink-faint); font-variant-numeric: tabular-nums; }
+.mlink-items { list-style: none; margin: 0; padding: 0; }
+.mlink-item { display: flex; gap: 12px; padding: 12px 2px; font-size: .95rem; line-height: 1.75; }
+.mlink-item + .mlink-item { border-top: 1px solid var(--mlink-line); }
+.mlink-item-n {
+  flex: 0 0 32px; width: 32px; padding-top: 2px;
+  font-size: .85rem; font-weight: 600; color: var(--mlink-accent-dim);
+  font-variant-numeric: tabular-nums; text-align: right;
+}
+.mlink-item-text { flex: 1; min-width: 0; max-width: 640px; line-break: strict; overflow-wrap: anywhere; }
+
+/* 読了サイン */
+.mlink-ack-status {
+  margin-top: 16px; padding: 12px 16px;
+  border-radius: 8px; border-left: 4px solid var(--mlink-warn); background: var(--mlink-warn-bg);
+}
+.mlink-ack-status[data-state="current"] { border-left-color: var(--mlink-ok); background: var(--mlink-ok-bg); }
+.mlink-ack-status[data-state="stale"] { border-left-color: var(--mlink-stale); background: var(--mlink-stale-bg); }
+.mlink-ack-tag { margin: 0; font-size: .75rem; font-weight: 700; }
+.mlink-ack-status[data-state="unread"] .mlink-ack-tag { color: var(--mlink-warn); }
+.mlink-ack-status[data-state="current"] .mlink-ack-tag { color: var(--mlink-ok); }
+.mlink-ack-status[data-state="stale"] .mlink-ack-tag { color: var(--mlink-stale); }
+.mlink-ack-main { margin: 4px 0 0; font-size: .95rem; font-weight: 700; line-height: 1.5; }
+.mlink-ack-sub { margin: 4px 0 0; font-size: .85rem; color: var(--mlink-muted); line-height: 1.6; }
+.mlink-ack-form { display: grid; gap: 8px; margin-top: 16px; }
+.mlink-ack-field { display: grid; gap: 8px; font-size: .85rem; font-weight: 600; color: var(--mlink-muted); }
+.mlink-ack-field input {
+  height: 48px; width: 200px; max-width: 100%; padding: 8px 12px;
+  border: 1px solid var(--mlink-operable); border-radius: 8px;
+  background: var(--mlink-input); color: var(--mlink-text); font: inherit; font-size: 1rem; font-weight: 400;
+}
+.mlink-ack-guide { margin: 0; font-size: .8rem; color: var(--mlink-muted); }
+.mlink-ack-mismatch { margin: 0; font-size: .85rem; font-weight: 600; color: var(--mlink-stale); }
+.mlink-ack-btn { min-height: 48px; justify-self: start; min-width: 240px; font-size: .95rem; }
+.mlink-ack-feedback {
+  margin: 16px 0 0; padding: 12px; font-size: .85rem; line-height: 1.6; color: var(--mlink-faint);
+  border: 1px solid var(--mlink-line); border-radius: 8px;
+}
+.mlink-ack-feedback[data-kind="success"] { color: var(--mlink-text); border-color: var(--mlink-ok); background: var(--mlink-ok-bg); }
+.mlink-ack-feedback[data-kind="local"] { color: var(--mlink-text); border-color: var(--mlink-warn); background: var(--mlink-warn-bg); }
+.mlink-ack-feedback[data-kind="error"] { color: var(--mlink-text); border-color: var(--mlink-stale); background: var(--mlink-stale-bg); }
+
+@media (min-width: 640px) {
+  .mlink-summary, .mlink-panel { padding-left: 20px; padding-right: 20px; }
+}
+@media (max-width: 560px) {
+  .mlink-panel { padding: 16px; }
+  .mlink-header-actions { margin-left: 0; }
+  .mlink-index { grid-template-columns: 1fr; }
+  .mlink-ack-field input { width: 100%; }
+  .mlink-ack-btn { width: 100%; min-width: 0; }
+}
