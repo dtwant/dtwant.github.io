@@ -604,7 +604,8 @@ body.ps-page > :not(.ps-root):not(script):not(style):not(link) { display: none !
 /* ==========================================================================
    Mode switch + video (njav) mode (2026-12-19)
    The shelf holds manga and video collections in one state. Video mode
-   swaps the palette to a darker neon, uses landscape covers, and drops
+   keeps the manga glow at full strength in a deeper violet hue,
+   uses landscape covers, and drops
    the author affordances (dock tab is hidden by the rule below; cards
    and the form branch in JS).
    ========================================================================== */
@@ -615,26 +616,33 @@ body.ps-page > :not(.ps-root):not(script):not(style):not(link) { display: none !
 @media (max-width: 350px) { .ps-modebar { margin-left: 16px; margin-right: 16px; } }
 
 .ps-root[data-mode="video"] {
-  --ps-bg: #0a0609; --ps-panel: #150a12; --ps-panel-hi: #1e0f1a; --ps-panel-deep: #0d050a;
-  --ps-line: #3a2233; --ps-line-hi: #71405f;
-  --ps-muted: #a98ba0;
-  --ps-accent: #c14d8d; --ps-accent-2: #9c3570; --ps-neon: #d63384;
-  --ps-glow-edge: rgba(214, 51, 132, 0.40); --ps-glow-soft: rgba(214, 51, 132, 0.20);
-  --ps-glow-wash: rgba(214, 51, 132, 0.10); --ps-glow-ambient: rgba(214, 51, 132, 0.10);
-  --ps-grid-line: rgba(193, 77, 141, 0.028);
-  --ps-tone-0-hi: #47122e; --ps-tone-0-lo: #1a0611;
-  --ps-tone-1-hi: #3a1038; --ps-tone-1-lo: #16061a;
-  --ps-tone-2-hi: #42101d; --ps-tone-2-lo: #190509;
-  --ps-tone-3-hi: #28103c; --ps-tone-3-lo: #10061d;
-  --ps-tone-4-hi: #151238; --ps-tone-4-lo: #0a0819;
+  /* Same voltage as manga mode, different tube gas: deep violet neon.
+     Glow alphas and radii are copied 1:1 from the manga theme; only the
+     hue moves, to colours a step darker than the pink. */
+  --ps-bg: #0a0612; --ps-panel: #140b1f; --ps-panel-hi: #1e1230; --ps-panel-deep: #0c0516;
+  --ps-line: #372452; --ps-line-hi: #6a4a9e;
+  --ps-muted: #a491c4;
+  --ps-accent: #9d6bff; --ps-accent-2: #8b46e8; --ps-neon: #8232eb; --ps-accent-ink: #140826;
+  --ps-cyber: #8fb0ff;
+  --ps-glow-edge: rgba(157, 107, 255, 0.48); --ps-glow-soft: rgba(130, 50, 235, 0.24);
+  --ps-glow-wash: rgba(130, 50, 235, 0.14); --ps-glow-ambient: rgba(130, 50, 235, 0.075);
+  --ps-cyber-wash: rgba(143, 176, 255, 0.12); --ps-cyber-edge: rgba(143, 176, 255, 0.42); --ps-cyber-glow: rgba(143, 176, 255, 0.20);
+  --ps-specular: rgba(230, 220, 255, 0.28);
+  --ps-grid-line: rgba(157, 107, 255, 0.032);
+  --ps-tone-0-hi: #33135c; --ps-tone-0-lo: #120626;
+  --ps-tone-1-hi: #1d1450; --ps-tone-1-lo: #0a0620;
+  --ps-tone-2-hi: #0f2350; --ps-tone-2-lo: #050b1d;
+  --ps-tone-3-hi: #3a0f45; --ps-tone-3-lo: #17051c;
+  --ps-tone-4-hi: #101d45; --ps-tone-4-lo: #060a1a;
 }
-/* The neon-boost block above uses literal glow values; dim its biggest
-   carriers so video mode reads as the same room with the voltage lowered. */
-.ps-root[data-mode="video"] .ps-eyebrow { color: #eec3da; text-shadow: 0 0 1px rgba(255, 240, 248, 0.8), 0 0 6px rgba(214, 51, 132, 0.5), 0 0 14px rgba(214, 51, 132, 0.26); }
-.ps-root[data-mode="video"] .ps-section-head h2 { color: #f6e3ef; text-shadow: 0 0 1px rgba(255, 240, 248, 0.7), 0 0 7px rgba(214, 51, 132, 0.4), 0 0 16px rgba(214, 51, 132, 0.22); }
-.ps-root[data-mode="video"] .ps-dock { box-shadow: inset 0 1px 0 rgba(255, 240, 248, 0.5), inset 0 2px 7px rgba(214, 51, 132, 0.3), 0 -1px 3px rgba(255, 220, 240, 0.55), 0 -2px 10px rgba(214, 51, 132, 0.42), 0 -6px 24px rgba(214, 51, 132, 0.24); }
-.ps-root[data-mode="video"] .ps-cover { box-shadow: 0 0 0 1px rgba(230, 120, 180, 0.34), 0 0 8px rgba(214, 51, 132, 0.26), 0 10px 22px rgba(4, 1, 5, 0.68), inset 4px 0 rgba(0, 0, 0, 0.15), inset 6px 0 rgba(255, 255, 255, 0.04); }
-.ps-root[data-mode="video"] .ps-dock button.is-active { text-shadow: 0 0 1px rgba(255, 240, 248, 0.85), 0 0 6px rgba(214, 51, 132, 0.6); box-shadow: inset 0 1px 0 rgba(255, 240, 248, 0.4), inset 0 0 10px rgba(214, 51, 132, 0.16), 0 0 10px rgba(214, 51, 132, 0.24); }
+/* The neon-boost block above uses literal glow values. Video mode mirrors
+   those rules at the exact same intensity, hue-shifted to the violet. */
+.ps-root[data-mode="video"] .ps-eyebrow { color: #ece4ff; text-shadow: 0 0 1px rgba(248, 246, 255, 0.94), 0 0 5px rgba(157, 107, 255, 0.84), 0 0 13px rgba(130, 50, 235, 0.54), 0 0 24px rgba(130, 50, 235, 0.24); }
+.ps-root[data-mode="video"] .ps-section-head h2 { color: #f4efff; text-shadow: 0 0 1px rgba(245, 242, 255, 0.85), 0 0 7px rgba(157, 107, 255, 0.58), 0 0 16px rgba(130, 50, 235, 0.38), 0 0 30px rgba(130, 50, 235, 0.18); }
+.ps-root[data-mode="video"] .ps-dock { border-top: 1.5px solid #e2d6ff; border-left-color: rgba(157, 107, 255, 0.36); border-right-color: rgba(157, 107, 255, 0.36); border-bottom-color: rgba(106, 74, 158, 0.3); background-image: radial-gradient(ellipse 68% 2px at 50% 0%, rgba(250, 248, 255, 0.96), rgba(157, 107, 255, 0.58) 55%, transparent 100%), linear-gradient(180deg, rgba(130, 50, 235, 0.15) 0%, rgba(12, 6, 20, 0) 44%); box-shadow: inset 0 1px 0 rgba(248, 246, 255, 0.86), inset 0 2px 7px rgba(157, 107, 255, 0.56), inset 0 9px 18px -6px rgba(130, 50, 235, 0.32), 0 -1px 3px rgba(238, 230, 255, 0.92), 0 -2px 10px rgba(157, 107, 255, 0.78), 0 -6px 24px rgba(130, 50, 235, 0.48), 0 -12px 40px rgba(130, 50, 235, 0.22); }
+.ps-root[data-mode="video"] .ps-cover { border-color: rgba(178, 142, 255, 0.62); outline: 1px solid rgba(238, 230, 255, 0.42); outline-offset: -1px; box-shadow: 0 0 0 1px rgba(165, 120, 255, 0.46), 0 0 3px rgba(238, 230, 255, 0.64), 0 0 10px rgba(157, 107, 255, 0.44), 0 0 22px rgba(130, 50, 235, 0.24), 0 10px 22px rgba(4, 2, 10, 0.68), inset 4px 0 rgba(0, 0, 0, 0.15), inset 6px 0 rgba(255, 255, 255, 0.05); }
+.ps-root[data-mode="video"] .ps-cover::before { border-color: rgba(196, 168, 255, 0.55); box-shadow: inset 0 0 14px rgba(130, 50, 235, 0.28), inset 0 1px 0 rgba(246, 242, 255, 0.45), inset 0 -10px 18px -8px rgba(130, 50, 235, 0.35); }
+.ps-root[data-mode="video"] .ps-dock button.is-active { color: #f5f0ff; border-color: rgba(178, 142, 255, 0.7); background-image: radial-gradient(ellipse 86% 68% at 50% 0%, rgba(157, 107, 255, 0.24), rgba(130, 50, 235, 0.08) 58%, transparent 100%); text-shadow: 0 0 1px rgba(248, 246, 255, 0.95), 0 0 6px rgba(157, 107, 255, 0.88), 0 0 15px rgba(130, 50, 235, 0.56); box-shadow: inset 0 1px 0 rgba(245, 240, 255, 0.64), inset 0 0 10px rgba(157, 107, 255, 0.24), 0 0 4px rgba(230, 218, 255, 0.52), 0 0 14px rgba(130, 50, 235, 0.4); }
 
 /* Video covers: landscape stills. Without a still, the product code is
    the cover — big serif type on the tone gradient. */
