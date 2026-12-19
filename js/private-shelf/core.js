@@ -45,6 +45,27 @@ export function creatorLabel(book) {
   return [...new Set([...(book.authors || []), ...(book.circles || [])])].join(' / ');
 }
 
+// The shelf holds two collections in one state: manga (momon-ga) and
+// video (njav). Books without a mode are manga, so every existing shelf
+// keeps working unchanged.
+export function bookMode(book) {
+  return book?.mode === 'video' ? 'video' : 'manga';
+}
+
+// Videos are identified by the product code at the end of the page URL
+// (…/ja/stsk-134). Used as the card sub-label and the placeholder cover
+// text in video mode, where there is no author.
+export function videoCode(book) {
+  try {
+    const segments = new URL(String(book?.url || '')).pathname.split('/').filter(Boolean);
+    return segments[segments.length - 1] || '';
+  } catch { return ''; }
+}
+
+export function subLabel(book) {
+  return bookMode(book) === 'video' ? videoCode(book) : creatorLabel(book);
+}
+
 export function validateBook(input) {
   try {
     const url = new URL(String(input?.url || '').trim());
@@ -54,7 +75,8 @@ export function validateBook(input) {
     if (!String(input?.title || '').trim()) return { ok: false, error: 'title is required' };
     const authors = Array.isArray(input?.authors) ? input.authors.map((v) => String(v).trim()).filter(Boolean) : [];
     const circles = Array.isArray(input?.circles) ? input.circles.map(v => String(v).trim()).filter(Boolean) : [];
-    if (!authors.length) return { ok: false, error: 'author is required' };
+    // Authors are required for manga only; videos have no author field.
+    if (bookMode(input) !== 'video' && !authors.length) return { ok: false, error: 'author is required' };
     if (input.thumbnailUrl && !thumbnailUrl(input.thumbnailUrl)) return { ok: false, error: 'thumbnail URL is invalid' };
     return { ok: true };
   } catch (_) {
@@ -71,7 +93,7 @@ export function normalizeBook(input, now = new Date().toISOString()) {
   const tags = [...new Set((input.tags || []).map((v) => String(v).trim()).filter(Boolean))];
   return {
     ...input,
-    id: input.id || crypto.randomUUID(), url: parsed.href, urlKey: parsed.href,
+    id: input.id || crypto.randomUUID(), url: parsed.href, urlKey: parsed.href, mode: bookMode(input),
     title: String(input.title).trim(), authors, circles, thumbnailUrl: thumbnailUrl(input.thumbnailUrl), tags, favorite: Boolean(input.favorite),
     createdAt: input.createdAt || now, updatedAt: now, deletedAt: input.deletedAt || null,
   };
@@ -115,7 +137,7 @@ export function filterBooks(books, query) {
   const fold = value => String(value).normalize('NFKC').toLocaleLowerCase();
   const terms = fold(query || '').trim().split(/\s+/).filter(Boolean);
   if (!terms.length) return [...books];
-  return books.filter((book) => terms.every((term) => fold([book.title, ...(book.authors || []), ...(book.circles || []), ...(book.tags || [])].join('\u0000')).includes(term)));
+  return books.filter((book) => terms.every((term) => fold([book.title, book.url, ...(book.authors || []), ...(book.circles || []), ...(book.tags || [])].join('\u0000')).includes(term)));
 }
 
 export function filterBooksByTag(books, tag) {

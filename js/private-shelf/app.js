@@ -1,4 +1,4 @@
-import { addOpenEvent, authorIndex, bookMatchesCreator, creatorLabel, filterAuthors, filterBooks, filterBooksByTag, formatShelfDate, groupBooksByAuthor, lastOpenedByBook, mergeBackup, migrateShelfUrls, normalizeBook, rankBooks, recentBooks, sortAuthorIndex, thumbnailUrl } from './core.js';
+import { addOpenEvent, authorIndex, bookMatchesCreator, bookMode, creatorLabel, filterAuthors, filterBooks, filterBooksByTag, formatShelfDate, groupBooksByAuthor, lastOpenedByBook, mergeBackup, migrateShelfUrls, normalizeBook, rankBooks, recentBooks, sortAuthorIndex, subLabel, thumbnailUrl, videoCode } from './core.js';
 import { exportState, loadState, saveState } from './store.js';
 import { createShelfSync, setSyncEnabled, syncConfig, syncEnabled, syncMeta } from './sync.js';
 
@@ -38,10 +38,19 @@ const COLUMNS_KEY = 'dt_private_shelf_columns_v1';
 function savedColumns() {
   try { const v = localStorage.getItem(COLUMNS_KEY); return v === '3' || v === '4' ? Number(v) : 2; } catch { return 2; }
 }
+const MODE_KEY = 'dt_private_shelf_mode_v1';
+function savedMode() {
+  try { return localStorage.getItem(MODE_KEY) === 'video' ? 'video' : 'manga'; } catch { return 'manga'; }
+}
+let mode = savedMode();
 let view = 'shelf', query = '', tag = '', sort = 'new', period = 'all', columns = savedColumns(), creatorFilter = null, authorSort = 'count';
 let busy = false, openLock = false, toastTimer, returnFocus;
 const titles = { shelf: '本棚', authors: '著者', favorites: 'お気に入り', ranking: 'よく読む作品' };
 const liveBooks = () => state.books.filter(b => !b.deletedAt);
+const modeBooks = () => liveBooks().filter(b => bookMode(b) === mode);
+// Video covers are landscape stills, so the 4-column cover-only grid does
+// not apply there; the stored column choice itself is left untouched.
+const effColumns = () => (mode === 'video' && columns === 4 ? 3 : columns);
 const syncLabels = { off: '同期オフ', unconfigured: '同期未設定', syncing: '同期中', synced: '同期済み', error: '同期エラー' };
 function renderSyncBadge(status) {
   const badge = $('#ps-sync');
@@ -105,11 +114,18 @@ function creatorLinks(book) {
 }
 function card(book) {
   const thumb = thumbnailUrl(book.thumbnailUrl);
+  const video = bookMode(book) === 'video';
+  // Video covers without a fetched still show the product code in large
+  // type instead of the title art; the still replaces it after the first
+  // open fetches one (see openBook).
+  const coverInner = video && !thumb
+    ? `<span class="ps-cover-code">${esc(videoCode(book))}</span><span class="ps-cover-bottom">${esc(book.title)}</span>`
+    : `<span class="ps-cover-rule"></span><span class="ps-cover-title">${esc(book.title)}</span><span class="ps-cover-bottom">${esc(subLabel(book))}</span>`;
   return `<article class="ps-card">
     <button class="ps-card-open" data-open="${esc(book.id)}" aria-label="${esc(book.title)}を読む">
-      <span class="ps-cover ps-tone-${tone(book)}"><span class="ps-cover-rule"></span><span class="ps-cover-title">${esc(book.title)}</span><span class="ps-cover-bottom">${esc(creatorLabel(book))}</span>${thumb ? `<img class="ps-thumbnail" src="${esc(thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}${book.favorite ? `<span class="ps-fav-badge" aria-hidden="true">${icon('heart')}</span>` : ''}</span>
+      <span class="ps-cover ps-tone-${tone(book)}">${coverInner}${thumb ? `<img class="ps-thumbnail" src="${esc(thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}${book.favorite ? `<span class="ps-fav-badge" aria-hidden="true">${icon('heart')}</span>` : ''}</span>
     </button>
-    <div class="ps-card-meta"><button type="button" class="ps-book-title" data-open="${esc(book.id)}"><span class="ps-book-title-text">${esc(book.title)}</span></button><span class="ps-author">${creatorLinks(book)}</span></div>
+    <div class="ps-card-meta"><button type="button" class="ps-book-title" data-open="${esc(book.id)}"><span class="ps-book-title-text">${esc(book.title)}</span></button>${video ? `<span class="ps-author ps-code">${esc(videoCode(book))}</span>` : `<span class="ps-author">${creatorLinks(book)}</span>`}</div>
     <div class="ps-card-actions"><span class="ps-card-tag">${esc(book.tags[0] || 'タグなし')}</span><button class="ps-icon-button ps-fav${book.favorite ? ' is-favorite' : ''}" data-fav="${esc(book.id)}" aria-label="${esc(book.title)}のお気に入り" aria-pressed="${book.favorite}">${icon('heart')}</button><button class="ps-icon-button" data-edit="${esc(book.id)}" aria-label="${esc(book.title)}を編集">${icon('more')}</button></div>
   </article>`;
 }
@@ -117,34 +133,37 @@ function empty(title, description, action = '') {
   return `<div class="ps-empty"><span class="ps-empty-icon">${icon(view === 'favorites' ? 'heart' : 'shelf')}</span><h2>${title}</h2><p>${description}</p>${action}</div>`;
 }
 function libraryGrid(books) {
-  return `<div class="ps-grid ps-grid-${columns}">${books.map(card).join('')}</div>`;
+  return `<div class="ps-grid ps-grid-${effColumns()}">${books.map(card).join('')}</div>`;
 }
 function authorSections(books) {
   const groups = groupBooksByAuthor(books);
   return groups.map((group, index) => `<section class="ps-author-group" aria-labelledby="ps-author-${index}"><div class="ps-author-group-head"><h3 id="ps-author-${index}">${esc(group.author)}</h3><span>${group.books.length}作品</span></div>${libraryGrid(group.books)}</section>`).join('');
 }
 function render() {
+  if (mode === 'video' && view === 'authors') view = 'shelf';
+  root.dataset.mode = mode;
+  root.querySelectorAll('[data-mode]').forEach(el => { const active = el.dataset.mode === mode; el.classList.toggle('is-active', active); el.setAttribute('aria-pressed', String(active)); });
   $('.ps-content').setAttribute('aria-label', titles[view]);
   root.querySelectorAll('[data-view]').forEach(el => { el.classList.toggle('is-active', el.dataset.view === view); el.setAttribute('aria-current', el.dataset.view === view ? 'page' : 'false'); });
   $('.ps-search-wrap').hidden = view === 'ranking';
-  $('#ps-search').placeholder = view === 'authors' ? '著者名で絞り込み…' : 'タイトル・著者・タグで探す';
+  $('#ps-search').placeholder = view === 'authors' ? '著者名で絞り込み…' : mode === 'video' ? 'タイトル・品番・タグで探す' : 'タイトル・著者・タグで探す';
   $('#ps-clear').hidden = !query;
-  let books = filterBooks(liveBooks().filter(b => view !== 'favorites' || b.favorite), query);
+  let books = filterBooks(modeBooks().filter(b => view !== 'favorites' || b.favorite), query);
   books = filterBooksByTag(books, tag);
   if (creatorFilter) books = books.filter(b => bookMatchesCreator(b, creatorFilter));
   books.sort(sort === 'title' ? (a, b) => a.title.localeCompare(b.title, 'ja') : (a, b) => b.createdAt.localeCompare(a.createdAt));
   if (view === 'ranking') {
     const now = new Date();
     const since = period === 'week' ? now.getTime() - 7 * 86400000 : period === 'month' ? new Date(now.getFullYear(), now.getMonth(), 1).getTime() : null;
-    const rows = rankBooks(state, { since });
+    const rows = rankBooks(state, { since }).filter(row => bookMode(row.book) === mode);
     const lastOpened = lastOpenedByBook(state);
     let rank = 0;
-    $('#ps-results').innerHTML = `<div class="ps-period" aria-label="集計期間">${[['all', 'すべて'], ['month', '今月'], ['week', '7日間']].map(([key, label]) => `<button data-period="${key}" aria-pressed="${period === key}">${label}</button>`).join('')}</div><p class="ps-ranking-note">作品を開いた回数で集計</p>${rows.length ? `<div class="ps-ranking">${rows.map((row, i) => { if (!i || row.count !== rows[i - 1].count) rank = i + 1; const thumb = thumbnailUrl(row.book.thumbnailUrl); const last = lastOpened[row.book.id]; return `<button class="ps-rank-row" data-open="${esc(row.book.id)}"><b class="ps-rank-number">${String(rank).padStart(2, '0')}</b><span class="ps-rank-book ps-tone-${tone(row.book)}" aria-hidden="true">${icon('shelf')}${thumb ? `<img class="ps-rank-thumbnail" src="${esc(thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}</span><span class="ps-rank-info"><strong>${esc(row.book.title)}</strong><small>${esc(creatorLabel(row.book))}${last ? ` ・ 最終 ${esc(formatShelfDate(last))}` : ''}</small></span><span class="ps-rank-count">${row.count}<small>回</small></span></button>`; }).join('')}</div>` : empty('ランキングは空です', '作品を開くと回数が記録されます。')}`;
+    $('#ps-results').innerHTML = `<div class="ps-period" aria-label="集計期間">${[['all', 'すべて'], ['month', '今月'], ['week', '7日間']].map(([key, label]) => `<button data-period="${key}" aria-pressed="${period === key}">${label}</button>`).join('')}</div><p class="ps-ranking-note">作品を開いた回数で集計</p>${rows.length ? `<div class="ps-ranking">${rows.map((row, i) => { if (!i || row.count !== rows[i - 1].count) rank = i + 1; const thumb = thumbnailUrl(row.book.thumbnailUrl); const last = lastOpened[row.book.id]; return `<button class="ps-rank-row" data-open="${esc(row.book.id)}"><b class="ps-rank-number">${String(rank).padStart(2, '0')}</b><span class="ps-rank-book ps-tone-${tone(row.book)}" aria-hidden="true">${icon('shelf')}${thumb ? `<img class="ps-rank-thumbnail" src="${esc(thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}</span><span class="ps-rank-info"><strong>${esc(row.book.title)}</strong><small>${esc(subLabel(row.book))}${last ? ` ・ 最終 ${esc(formatShelfDate(last))}` : ''}</small></span><span class="ps-rank-count">${row.count}<small>回</small></span></button>`; }).join('')}</div>` : empty('ランキングは空です', '作品を開くと回数が記録されます。')}`;
     return;
   }
   if (view === 'authors') {
-    const index = sortAuthorIndex(filterAuthors(authorIndex(liveBooks()), query), authorSort);
-    const all = authorIndex(liveBooks());
+    const index = sortAuthorIndex(filterAuthors(authorIndex(modeBooks()), query), authorSort);
+    const all = authorIndex(modeBooks());
     if (!all.length) {
       $('#ps-results').innerHTML = empty('著者が登録された本がまだありません', '作品を追加すると、ここに著者が並びます。', '<button class="ps-primary" data-add>作品を追加</button>');
       return;
@@ -155,18 +174,20 @@ function render() {
     if (clearButton) clearButton.onclick = () => { query = ''; $('#ps-search').value = ''; render(); };
     return;
   }
-  if (!liveBooks().length) {
-    $('#ps-results').innerHTML = empty('本棚は空です', '作品のURLを追加してください。', '<button class="ps-primary" data-add>作品を追加</button>');
+  if (!modeBooks().length) {
+    $('#ps-results').innerHTML = mode === 'video'
+      ? empty('動画はまだありません', '作品のURLを追加してください。', '<button class="ps-primary" data-add>作品を追加</button>')
+      : empty('本棚は空です', '作品のURLを追加してください。', '<button class="ps-primary" data-add>作品を追加</button>');
     return;
   }
-  const recent = view === 'shelf' && !query && !tag && !creatorFilter ? recentBooks(state).slice(0, 6) : [];
+  const recent = view === 'shelf' && !query && !tag && !creatorFilter ? recentBooks(state).filter(b => bookMode(b) === mode).slice(0, 6) : [];
   const recentOpenedAt = Object.fromEntries((state.recent || []).map(r => [r.bookId, r.openedAt]));
-  const tags = [...new Set(liveBooks().flatMap(b => b.tags))].sort((a, b) => a.localeCompare(b, 'ja'));
-  $('#ps-results').innerHTML = `${recent.length ? `<section class="ps-recent-section"><div class="ps-section-head"><h2>最近読んだ作品</h2><span>最新${recent.length}件</span></div><div class="ps-recent">${recent.map((b, i) => { const thumb = thumbnailUrl(b.thumbnailUrl); const opened = recentOpenedAt[b.id]; return `<button class="ps-recent-item" data-open="${esc(b.id)}"><span class="ps-recent-cover ps-tone-${tone(b)}">${thumb ? `<img class="ps-recent-thumb" src="${esc(thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : String(i + 1).padStart(2, '0')}</span><span><strong>${esc(b.title)}</strong><small>${esc(creatorLabel(b))}${opened ? ` ・ ${esc(formatShelfDate(opened))}` : ''}</small></span></button>`; }).join('')}</div></section>` : ''}
+  const tags = [...new Set(modeBooks().flatMap(b => b.tags))].sort((a, b) => a.localeCompare(b, 'ja'));
+  $('#ps-results').innerHTML = `${recent.length ? `<section class="ps-recent-section"><div class="ps-section-head"><h2>最近読んだ作品</h2><span>最新${recent.length}件</span></div><div class="ps-recent">${recent.map((b, i) => { const thumb = thumbnailUrl(b.thumbnailUrl); const opened = recentOpenedAt[b.id]; return `<button class="ps-recent-item" data-open="${esc(b.id)}"><span class="ps-recent-cover ps-tone-${tone(b)}">${thumb ? `<img class="ps-recent-thumb" src="${esc(thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : String(i + 1).padStart(2, '0')}</span><span><strong>${esc(b.title)}</strong><small>${esc(subLabel(b))}${opened ? ` ・ ${esc(formatShelfDate(opened))}` : ''}</small></span></button>`; }).join('')}</div></section>` : ''}
     ${tags.length ? `<section class="ps-tag-filter" aria-label="タグで絞り込み"><div class="ps-section-head"><h2>タグで絞り込み</h2><span>${tag ? `選択中: ${esc(tag)}` : 'すべて'}</span></div><div class="ps-tags"><button data-tag="" aria-pressed="${!tag}">すべて</button>${tags.map(t => `<button data-tag="${esc(t)}" aria-pressed="${tag === t}">${esc(t)}</button>`).join('')}</div></section>` : ''}
     ${creatorFilter ? `<div class="ps-filter-chip"><span>${creatorFilter.kind === 'circle' ? 'サークル' : '著者'}「${esc(creatorFilter.name)}」で絞り込み中</span><button type="button" data-clear-creator>解除</button></div>` : ''}
-    <div class="ps-section-head ps-library-head"><h2>${query || tag || creatorFilter ? '検索結果' : view === 'favorites' ? 'お気に入り' : 'すべての作品'}<span class="ps-total">${books.length}</span></h2><select id="ps-sort" aria-label="並び順"><option value="new" ${sort === 'new' ? 'selected' : ''}>追加した順</option><option value="title" ${sort === 'title' ? 'selected' : ''}>タイトル順</option><option value="author" ${sort === 'author' ? 'selected' : ''}>作者順</option></select></div>
-    ${books.length ? sort === 'author' ? authorSections(books) : libraryGrid(books) : empty(view === 'favorites' && !query && !tag && !creatorFilter ? 'お気に入りはありません' : '作品が見つかりません', view === 'favorites' && !query && !tag && !creatorFilter ? '作品のハートから追加できます。' : '別の言葉やタグで探してみてください。')}`;
+    <div class="ps-section-head ps-library-head"><h2>${query || tag || creatorFilter ? '検索結果' : view === 'favorites' ? 'お気に入り' : 'すべての作品'}<span class="ps-total">${books.length}</span></h2><select id="ps-sort" aria-label="並び順"><option value="new" ${sort === 'new' ? 'selected' : ''}>追加した順</option><option value="title" ${sort === 'title' ? 'selected' : ''}>タイトル順</option>${mode === 'manga' ? `<option value="author" ${sort === 'author' ? 'selected' : ''}>作者順</option>` : ''}</select></div>
+    ${books.length ? sort === 'author' && mode === 'manga' ? authorSections(books) : libraryGrid(books) : empty(view === 'favorites' && !query && !tag && !creatorFilter ? 'お気に入りはありません' : '作品が見つかりません', view === 'favorites' && !query && !tag && !creatorFilter ? '作品のハートから追加できます。' : '別の言葉やタグで探してみてください。')}`;
 }
 function cleanupSheet() {
   // Undo the non-modal sheet scaffolding (own backdrop + inert background).
@@ -222,12 +243,14 @@ $('#ps-dialog').addEventListener('close', cleanupSheet);
 $('#ps-sheet-backdrop').onclick = () => requestSheetClose();
 function openForm(book = null) {
   const split = value => value.split(/[,、\n]/).map(v => v.trim()).filter(Boolean);
-  showSheet(`<form id="ps-form" class="ps-sheet"><header class="ps-sheet-head"><div><p class="ps-eyebrow">${book ? 'EDIT BOOK' : 'ADD TO SHELF'}</p><h2 id="ps-sheet-title">${book ? '作品を編集' : '本棚に追加'}</h2></div><button type="button" class="ps-icon-button" data-cancel aria-label="閉じる">${icon('close')}</button></header><div class="ps-sheet-body">
+  const formMode = book ? bookMode(book) : mode;
+  const videoForm = formMode === 'video';
+  showSheet(`<form id="ps-form" class="ps-sheet"><header class="ps-sheet-head"><div><p class="ps-eyebrow">${book ? 'EDIT BOOK' : 'ADD TO SHELF'}</p><h2 id="ps-sheet-title">${book ? '作品を編集' : videoForm ? '動画を追加' : '本棚に追加'}</h2></div><button type="button" class="ps-icon-button" data-cancel aria-label="閉じる">${icon('close')}</button></header><div class="ps-sheet-body">
     <label for="ps-url">作品のURL <small>必須</small></label><div class="ps-url-row"><input id="ps-url" name="url" type="url" required placeholder="https://…" value="${esc(book?.url || '')}" autocomplete="off"><button type="button" id="ps-paste">貼付け</button><button type="button" id="ps-fetch">取得</button></div><p class="ps-field-hint" id="ps-fetch-status" role="status" hidden></p>
     <label for="ps-title">タイトル <small>必須</small></label><input id="ps-title" name="title" required maxlength="200" value="${esc(book?.title || '')}" placeholder="作品名を入力">
-    <label for="ps-authors">著者 <small>必須</small></label><input id="ps-authors" name="authors" required value="${esc(book?.authors.join(', ') || '')}" placeholder="名前を入力すると候補が出ます" autocomplete="off"><div class="ps-suggestions" id="ps-authors-suggestions"></div>
-    <label for="ps-circles">サークル <small>任意</small></label><input id="ps-circles" name="circles" value="${esc((book?.circles || []).join(', '))}" placeholder="サークル名" autocomplete="off"><div class="ps-suggestions" id="ps-circles-suggestions"></div>
-    <label for="ps-tags">タグ <small>任意</small></label><input id="ps-tags" name="tags" value="${esc(book?.tags.join(', ') || '')}" placeholder="恋愛、あとで読む…" autocomplete="off"><div class="ps-suggestions" id="ps-tags-suggestions"></div><div class="ps-tag-chips" id="ps-tags-chips" aria-label="使ったことのあるタグ"></div><p class="ps-field-hint">著者・タグは「、」か「,」で複数追加できます。タグは下のチップからも選べます。</p>
+    ${videoForm ? '' : `<label for="ps-authors">著者 <small>必須</small></label><input id="ps-authors" name="authors" required value="${esc(book?.authors.join(', ') || '')}" placeholder="名前を入力すると候補が出ます" autocomplete="off"><div class="ps-suggestions" id="ps-authors-suggestions"></div>
+    <label for="ps-circles">サークル <small>任意</small></label><input id="ps-circles" name="circles" value="${esc((book?.circles || []).join(', '))}" placeholder="サークル名" autocomplete="off"><div class="ps-suggestions" id="ps-circles-suggestions"></div>`}
+    <label for="ps-tags">タグ <small>任意</small></label><input id="ps-tags" name="tags" value="${esc(book?.tags.join(', ') || '')}" placeholder="恋愛、あとで読む…" autocomplete="off"><div class="ps-suggestions" id="ps-tags-suggestions"></div><div class="ps-tag-chips" id="ps-tags-chips" aria-label="使ったことのあるタグ"></div><p class="ps-field-hint">${videoForm ? 'タグは「、」か「,」で複数追加できます。タグは下のチップからも選べます。' : '著者・タグは「、」か「,」で複数追加できます。タグは下のチップからも選べます。'}</p>
     <p class="ps-error" role="alert" hidden></p>${book ? '<button type="button" class="ps-danger" id="ps-delete">この作品を削除</button>' : ''}</div><footer class="ps-sheet-footer"><button type="button" class="ps-secondary" data-cancel>キャンセル</button><button type="submit" class="ps-primary" data-save>${book ? '変更を保存' : '本棚に追加'}</button></footer></form>`, { nonModal: true });
   const form = $('#ps-form');
   const initial = JSON.stringify([...new FormData(form)]);
@@ -237,6 +260,7 @@ function openForm(book = null) {
   form.querySelector('[data-cancel]').focus();
   for (const field of ['authors', 'circles', 'tags']) {
     const input = form.elements[field];
+    if (!input) continue;
     const suggestions = () => {
       const terms = input.value.split(/[,、\n]/);
       const prefix = terms.pop().trim().normalize('NFKC').toLocaleLowerCase();
@@ -256,7 +280,7 @@ function openForm(book = null) {
   // One-tap tag chips: every tag already used in the library, toggled in/out
   // of the tags input without typing.
   const tagInput = form.elements.tags;
-  const allTags = [...new Set(state.books.flatMap(b => b.tags || []))].sort((a, b) => a.localeCompare(b, 'ja'));
+  const allTags = [...new Set(state.books.filter(b => bookMode(b) === formMode).flatMap(b => b.tags || []))].sort((a, b) => a.localeCompare(b, 'ja'));
   const renderTagChips = () => {
     const selected = tagInput.value.split(/[,、\n]/).map(v => v.trim()).filter(Boolean);
     $('#ps-tags-chips').innerHTML = allTags.map(t => `<button type="button" data-tag-chip="${esc(t)}" aria-pressed="${selected.includes(t)}">${esc(t)}</button>`).join('');
@@ -284,7 +308,7 @@ function openForm(book = null) {
       const meta = await fetchMetadata(url);
       if (!form.isConnected) return;
       // Fill only fields that are still empty so manual input is never overwritten.
-      const fill = (name, value) => { if (value && !form.elements[name].value.trim()) form.elements[name].value = value; };
+      const fill = (name, value) => { const el = form.elements[name]; if (value && el && !el.value.trim()) el.value = value; };
       fill('title', meta.title);
       fill('authors', meta.authors.join(', '));
       fill('circles', meta.circles.join(', '));
@@ -322,7 +346,7 @@ function openForm(book = null) {
     busy = true; form.querySelector('[data-save]').disabled = true;
     try {
       const thumb = fetched && fetched.url === String(data.get('url')).trim() && fetched.thumbnailUrl && !book?.thumbnailUrl ? fetched.thumbnailUrl : book?.thumbnailUrl || '';
-      const next = normalizeBook({ ...book, url: data.get('url'), title: data.get('title'), authors: split(data.get('authors')), circles: split(data.get('circles')), tags: split(data.get('tags')), thumbnailUrl: thumb });
+      const next = normalizeBook({ ...book, mode: formMode, url: data.get('url'), title: data.get('title'), authors: data.get('authors') ? split(data.get('authors')) : book?.authors || [], circles: data.get('circles') ? split(data.get('circles')) : book?.circles || [], tags: split(data.get('tags')), thumbnailUrl: thumb });
       if (state.books.some(b => !b.deletedAt && b.id !== next.id && b.urlKey === next.urlKey)) throw new Error('このURLはすでに本棚にあります。');
       const vocabulary = [...(state.vocabulary || [])];
       for (const [kind, labels] of [['author', [...(book?.authors || []), ...next.authors]], ['circle', [...(book?.circles || []), ...next.circles]], ['tag', [...(book?.tags || []), ...next.tags]]]) {
@@ -341,7 +365,7 @@ function openForm(book = null) {
   };
 }
 function settings() {
-  showSheet(`<section class="ps-sheet"><header class="ps-sheet-head"><h2 id="ps-sheet-title">本棚の設定</h2><button class="ps-icon-button" data-cancel aria-label="閉じる">${icon('close')}</button></header><div class="ps-sheet-body"><h3>表示</h3><p class="ps-field-hint">作品カードの列数</p><div class="ps-column-toggle" role="group" aria-label="本棚の列数"><button type="button" data-columns="2" aria-pressed="${columns === 2}">2列</button><button type="button" data-columns="3" aria-pressed="${columns === 3}">3列</button><button type="button" data-columns="4" aria-pressed="${columns === 4}">4列（表紙のみ）</button></div><h3>同期</h3><p class="ps-field-hint" id="ps-sync-detail">状態を確認しています。</p><button class="ps-settings-action" id="ps-sync-now">今すぐ同期 ${icon('arrow')}</button><button class="ps-settings-action" id="ps-sync-toggle">同期をオフにする ${icon('arrow')}</button><h3>バックアップ</h3><p class="ps-field-hint">作品はこの端末にも保存されます。同期先の控えとして書き出しもできます。</p><button class="ps-settings-action" id="ps-export">JSONバックアップを書き出す ${icon('arrow')}</button><button class="ps-settings-action" id="ps-import">バックアップを読み込む ${icon('arrow')}</button><input type="file" id="ps-import-file" accept="application/json,.json" hidden><p class="ps-field-hint" id="ps-import-status" role="status"></p><button class="ps-primary" id="ps-import-confirm" hidden>この内容を本棚に取り込む</button><a class="ps-settings-action" href="/0723/">本棚を閉じる ${icon('arrow')}</a></div></section>`, { nonModal: true });
+  showSheet(`<section class="ps-sheet"><header class="ps-sheet-head"><h2 id="ps-sheet-title">本棚の設定</h2><button class="ps-icon-button" data-cancel aria-label="閉じる">${icon('close')}</button></header><div class="ps-sheet-body"><h3>表示</h3><p class="ps-field-hint">作品カードの列数</p><div class="ps-column-toggle" role="group" aria-label="本棚の列数"><button type="button" data-columns="2" aria-pressed="${effColumns() === 2}">2列</button><button type="button" data-columns="3" aria-pressed="${effColumns() === 3}">3列</button>${mode === 'video' ? '' : `<button type="button" data-columns="4" aria-pressed="${columns === 4}">4列（表紙のみ）</button>`}</div><h3>同期</h3><p class="ps-field-hint" id="ps-sync-detail">状態を確認しています。</p><button class="ps-settings-action" id="ps-sync-now">今すぐ同期 ${icon('arrow')}</button><button class="ps-settings-action" id="ps-sync-toggle">同期をオフにする ${icon('arrow')}</button><h3>バックアップ</h3><p class="ps-field-hint">作品はこの端末にも保存されます。同期先の控えとして書き出しもできます。</p><button class="ps-settings-action" id="ps-export">JSONバックアップを書き出す ${icon('arrow')}</button><button class="ps-settings-action" id="ps-import">バックアップを読み込む ${icon('arrow')}</button><input type="file" id="ps-import-file" accept="application/json,.json" hidden><p class="ps-field-hint" id="ps-import-status" role="status"></p><button class="ps-primary" id="ps-import-confirm" hidden>この内容を本棚に取り込む</button><a class="ps-settings-action" href="/0723/">本棚を閉じる ${icon('arrow')}</a></div></section>`, { nonModal: true });
   $('[data-cancel]').onclick = () => { if (!busy) closeSheet(); };
   $('#ps-dialog').oncancel = e => { if (busy) e.preventDefault(); };
   const syncDetail = () => {
@@ -416,6 +440,23 @@ async function openBook(id) {
     if (tab) { try { tab.close(); } catch { /* already closed */ } }
     openLock = false; toast('履歴を保存できませんでした。もう一度お試しください');
   }
+  // First-open thumbnail fetch: a book registered without a still (the
+  // njav imports, or a manga added by URL alone) gets one from the
+  // metadata endpoint the first time it is opened. Fire-and-forget —
+  // failures stay silent and the generated cover remains.
+  if (!thumbnailUrl(book.thumbnailUrl)) {
+    fetchMetadata(book.url).then(async meta => {
+      const current = state.books.find(b => b.id === id);
+      if (!current || current.deletedAt || thumbnailUrl(current.thumbnailUrl)) return;
+      // Adopt the fetched title only when it strictly extends the stored
+      // one (bookmark imports are truncated at 55 chars); a hand-edited
+      // or different title is never overwritten.
+      const extendedTitle = meta.title && meta.title.length > current.title.length && meta.title.startsWith(current.title) ? meta.title : null;
+      if (!meta.thumbnailUrl && !extendedTitle) return;
+      await commit({ ...state, books: state.books.map(b => b.id === id ? { ...b, ...(meta.thumbnailUrl ? { thumbnailUrl: meta.thumbnailUrl } : {}), ...(extendedTitle ? { title: extendedTitle } : {}), updatedAt: new Date().toISOString() } : b) });
+      render();
+    }).catch(() => {});
+  }
 }
 root.addEventListener('click', async e => {
   const button = e.target.closest('button'); if (!button) return;
@@ -430,6 +471,17 @@ root.addEventListener('click', async e => {
   }
   if (button.dataset.authorSort) { authorSort = button.dataset.authorSort; render(); return; }
   if (button.dataset.open) return openBook(button.dataset.open);
+  if (button.dataset.mode) {
+    const next = button.dataset.mode === 'video' ? 'video' : 'manga';
+    if (next !== mode) {
+      mode = next;
+      try { localStorage.setItem(MODE_KEY, mode); } catch {}
+      if (mode === 'video' && view === 'authors') view = 'shelf';
+      query = ''; tag = ''; creatorFilter = null; $('#ps-search').value = '';
+      render(); $('.ps-content').scrollTop = 0;
+    }
+    return;
+  }
   if (button.dataset.view) {
     view = button.dataset.view; query = ''; tag = ''; creatorFilter = null; $('#ps-search').value = ''; render(); $('.ps-content').scrollTop = 0;
     return;
