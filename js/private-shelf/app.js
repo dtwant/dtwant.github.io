@@ -109,7 +109,7 @@ function card(book) {
     <button class="ps-card-open" data-open="${esc(book.id)}" aria-label="${esc(book.title)}を読む">
       <span class="ps-cover ps-tone-${tone(book)}"><span class="ps-cover-rule"></span><span class="ps-cover-title">${esc(book.title)}</span><span class="ps-cover-bottom">${esc(creatorLabel(book))}</span>${thumb ? `<img class="ps-thumbnail" src="${esc(thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}${book.favorite ? `<span class="ps-fav-badge" aria-hidden="true">${icon('heart')}</span>` : ''}</span>
     </button>
-    <div class="ps-card-meta"><button type="button" class="ps-book-title" data-open="${esc(book.id)}">${esc(book.title)}</button><span class="ps-author">${creatorLinks(book)}</span></div>
+    <div class="ps-card-meta"><button type="button" class="ps-book-title" data-open="${esc(book.id)}"><span class="ps-book-title-text">${esc(book.title)}</span></button><span class="ps-author">${creatorLinks(book)}</span></div>
     <div class="ps-card-actions"><span class="ps-card-tag">${esc(book.tags[0] || 'タグなし')}</span><button class="ps-icon-button ps-fav${book.favorite ? ' is-favorite' : ''}" data-fav="${esc(book.id)}" aria-label="${esc(book.title)}のお気に入り" aria-pressed="${book.favorite}">${icon('heart')}</button><button class="ps-icon-button" data-edit="${esc(book.id)}" aria-label="${esc(book.title)}を編集">${icon('more')}</button></div>
   </article>`;
 }
@@ -168,18 +168,58 @@ function render() {
     <div class="ps-section-head ps-library-head"><h2>${query || tag || creatorFilter ? '検索結果' : view === 'favorites' ? 'お気に入り' : 'すべての作品'}<span class="ps-total">${books.length}</span></h2><select id="ps-sort" aria-label="並び順"><option value="new" ${sort === 'new' ? 'selected' : ''}>追加した順</option><option value="title" ${sort === 'title' ? 'selected' : ''}>タイトル順</option><option value="author" ${sort === 'author' ? 'selected' : ''}>作者順</option></select></div>
     ${books.length ? sort === 'author' ? authorSections(books) : libraryGrid(books) : empty(view === 'favorites' && !query && !tag && !creatorFilter ? 'お気に入りはありません' : '作品が見つかりません', view === 'favorites' && !query && !tag && !creatorFilter ? '作品のハートから追加できます。' : '別の言葉やタグで探してみてください。')}`;
 }
+function cleanupSheet() {
+  // Undo the non-modal sheet scaffolding (own backdrop + inert background).
+  // Idempotent: also runs from the dialog's close event.
+  $('#ps-sheet-backdrop').hidden = true;
+  for (const el of [$('.ps-topbar'), $('.ps-content'), $('.ps-dock')]) if (el) el.inert = false;
+  $('#ps-dialog').classList.remove('ps-dialog-nonmodal');
+}
 function closeSheet() {
-  $('#ps-dialog').close();
+  const dialog = $('#ps-dialog');
+  if (dialog.open) dialog.close();
+  cleanupSheet();
   if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
   else $('#ps-add').focus({ preventScroll: true });
 }
-function showSheet(html) {
+function requestSheetClose() {
+  const dialog = $('#ps-dialog');
+  if (!dialog.open) return;
+  const event = new Event('cancel', { cancelable: true });
+  dialog.dispatchEvent(event);
+  // A modal closes itself after an unprevented cancel; a sheet opened with
+  // show() does not, so close it here when no handler stepped in. A handler
+  // that closes the sheet itself (the form's dirty-check) prevents the
+  // default, which makes this a no-op.
+  if (!event.defaultPrevented && dialog.open) closeSheet();
+}
+function showSheet(html, { nonModal = false } = {}) {
   returnFocus = document.activeElement;
   const dialog = $('#ps-dialog');
   dialog.innerHTML = html;
-  dialog.showModal();
+  if (nonModal) {
+    // Trial (2026-12-19): iOS shows its paste-confirmation pill for
+    // navigator.clipboard.readText(), but the pill is not tappable while the
+    // sheet sits in the top layer via showModal() — the read promise never
+    // settles. Open sheets with show() instead and rebuild the modal
+    // behaviour by hand: own backdrop, inert background, Esc and backdrop
+    // taps routed through the sheet's existing cancel handler.
+    dialog.classList.add('ps-dialog-nonmodal');
+    $('#ps-sheet-backdrop').hidden = false;
+    for (const el of [$('.ps-topbar'), $('.ps-content'), $('.ps-dock')]) if (el) el.inert = true;
+    dialog.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); requestSheetClose(); } };
+    dialog.show();
+    // show() leaves focus on the (now inert) invoker; move it into the sheet
+    // like showModal() would, or Esc and keyboard use never reach the sheet.
+    dialog.querySelector('button, [href], input, select, textarea')?.focus({ preventScroll: true });
+  } else {
+    dialog.onkeydown = null;
+    dialog.showModal();
+  }
   dialog.scrollTop = 0;
 }
+$('#ps-dialog').addEventListener('close', cleanupSheet);
+$('#ps-sheet-backdrop').onclick = () => requestSheetClose();
 function openForm(book = null) {
   const split = value => value.split(/[,、\n]/).map(v => v.trim()).filter(Boolean);
   showSheet(`<form id="ps-form" class="ps-sheet"><header class="ps-sheet-head"><div><p class="ps-eyebrow">${book ? 'EDIT BOOK' : 'ADD TO SHELF'}</p><h2 id="ps-sheet-title">${book ? '作品を編集' : '本棚に追加'}</h2></div><button type="button" class="ps-icon-button" data-cancel aria-label="閉じる">${icon('close')}</button></header><div class="ps-sheet-body">
@@ -188,7 +228,7 @@ function openForm(book = null) {
     <label for="ps-authors">著者 <small>必須</small></label><input id="ps-authors" name="authors" required value="${esc(book?.authors.join(', ') || '')}" placeholder="名前を入力すると候補が出ます" autocomplete="off"><div class="ps-suggestions" id="ps-authors-suggestions"></div>
     <label for="ps-circles">サークル <small>任意</small></label><input id="ps-circles" name="circles" value="${esc((book?.circles || []).join(', '))}" placeholder="サークル名" autocomplete="off"><div class="ps-suggestions" id="ps-circles-suggestions"></div>
     <label for="ps-tags">タグ <small>任意</small></label><input id="ps-tags" name="tags" value="${esc(book?.tags.join(', ') || '')}" placeholder="恋愛、あとで読む…" autocomplete="off"><div class="ps-suggestions" id="ps-tags-suggestions"></div><div class="ps-tag-chips" id="ps-tags-chips" aria-label="使ったことのあるタグ"></div><p class="ps-field-hint">著者・タグは「、」か「,」で複数追加できます。タグは下のチップからも選べます。</p>
-    <p class="ps-error" role="alert" hidden></p>${book ? '<button type="button" class="ps-danger" id="ps-delete">この作品を削除</button>' : ''}</div><footer class="ps-sheet-footer"><button type="button" class="ps-secondary" data-cancel>キャンセル</button><button type="submit" class="ps-primary" data-save>${book ? '変更を保存' : '本棚に追加'}</button></footer></form>`);
+    <p class="ps-error" role="alert" hidden></p>${book ? '<button type="button" class="ps-danger" id="ps-delete">この作品を削除</button>' : ''}</div><footer class="ps-sheet-footer"><button type="button" class="ps-secondary" data-cancel>キャンセル</button><button type="submit" class="ps-primary" data-save>${book ? '変更を保存' : '本棚に追加'}</button></footer></form>`, { nonModal: true });
   const form = $('#ps-form');
   const initial = JSON.stringify([...new FormData(form)]);
   const cancel = () => { if (busy) return; if (JSON.stringify([...new FormData(form)]) !== initial && !confirm('入力中の内容を破棄しますか？')) return; closeSheet(); };
@@ -301,7 +341,7 @@ function openForm(book = null) {
   };
 }
 function settings() {
-  showSheet(`<section class="ps-sheet"><header class="ps-sheet-head"><h2 id="ps-sheet-title">本棚の設定</h2><button class="ps-icon-button" data-cancel aria-label="閉じる">${icon('close')}</button></header><div class="ps-sheet-body"><h3>表示</h3><p class="ps-field-hint">作品カードの列数</p><div class="ps-column-toggle" role="group" aria-label="本棚の列数"><button type="button" data-columns="2" aria-pressed="${columns === 2}">2列</button><button type="button" data-columns="3" aria-pressed="${columns === 3}">3列</button><button type="button" data-columns="4" aria-pressed="${columns === 4}">4列（表紙のみ）</button></div><h3>同期</h3><p class="ps-field-hint" id="ps-sync-detail">状態を確認しています。</p><button class="ps-settings-action" id="ps-sync-now">今すぐ同期 ${icon('arrow')}</button><button class="ps-settings-action" id="ps-sync-toggle">同期をオフにする ${icon('arrow')}</button><h3>バックアップ</h3><p class="ps-field-hint">作品はこの端末にも保存されます。同期先の控えとして書き出しもできます。</p><button class="ps-settings-action" id="ps-export">JSONバックアップを書き出す ${icon('arrow')}</button><button class="ps-settings-action" id="ps-import">バックアップを読み込む ${icon('arrow')}</button><input type="file" id="ps-import-file" accept="application/json,.json" hidden><p class="ps-field-hint" id="ps-import-status" role="status"></p><button class="ps-primary" id="ps-import-confirm" hidden>この内容を本棚に取り込む</button><a class="ps-settings-action" href="/0723/">本棚を閉じる ${icon('arrow')}</a></div></section>`);
+  showSheet(`<section class="ps-sheet"><header class="ps-sheet-head"><h2 id="ps-sheet-title">本棚の設定</h2><button class="ps-icon-button" data-cancel aria-label="閉じる">${icon('close')}</button></header><div class="ps-sheet-body"><h3>表示</h3><p class="ps-field-hint">作品カードの列数</p><div class="ps-column-toggle" role="group" aria-label="本棚の列数"><button type="button" data-columns="2" aria-pressed="${columns === 2}">2列</button><button type="button" data-columns="3" aria-pressed="${columns === 3}">3列</button><button type="button" data-columns="4" aria-pressed="${columns === 4}">4列（表紙のみ）</button></div><h3>同期</h3><p class="ps-field-hint" id="ps-sync-detail">状態を確認しています。</p><button class="ps-settings-action" id="ps-sync-now">今すぐ同期 ${icon('arrow')}</button><button class="ps-settings-action" id="ps-sync-toggle">同期をオフにする ${icon('arrow')}</button><h3>バックアップ</h3><p class="ps-field-hint">作品はこの端末にも保存されます。同期先の控えとして書き出しもできます。</p><button class="ps-settings-action" id="ps-export">JSONバックアップを書き出す ${icon('arrow')}</button><button class="ps-settings-action" id="ps-import">バックアップを読み込む ${icon('arrow')}</button><input type="file" id="ps-import-file" accept="application/json,.json" hidden><p class="ps-field-hint" id="ps-import-status" role="status"></p><button class="ps-primary" id="ps-import-confirm" hidden>この内容を本棚に取り込む</button><a class="ps-settings-action" href="/0723/">本棚を閉じる ${icon('arrow')}</a></div></section>`, { nonModal: true });
   $('[data-cancel]').onclick = () => { if (!busy) closeSheet(); };
   $('#ps-dialog').oncancel = e => { if (busy) e.preventDefault(); };
   const syncDetail = () => {

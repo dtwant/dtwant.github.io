@@ -546,6 +546,43 @@ body.ps-page > :not(.ps-root):not(script):not(style):not(link) { display: none !
   background: radial-gradient(ellipse 90% 45% at 50% 100% var(--in-oklab), rgba(255, 46, 147, 0.15), rgba(10, 5, 12, 0.78) 70%);
 }
 
+/* Non-modal sheet (form only, 2026-12-19 trial): show() has no ::backdrop and
+   no top layer, so the backdrop is a real element with the modal backdrop's
+   final look, and the dialog lifts above it explicitly. */
+.ps-sheet-backdrop {
+  position: fixed; inset: 0; z-index: 20;
+  background: radial-gradient(ellipse 90% 45% at 50% 100% var(--in-oklab), rgba(255, 46, 147, 0.15), rgba(10, 5, 12, 0.78) 70%);
+  backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);
+}
+.ps-root dialog.ps-dialog-nonmodal { z-index: 30; overscroll-behavior: contain; }
+
+/* Card meta + cover ratio (2026-12-19, Kaneko's screenshots):
+   - Cover box now matches the books themselves: JIS paper ratio 1:1.41
+     (B5/A5 covers), so object-fit:cover stops cropping the top/bottom of
+     most thumbnails. The recent-row covers already used ~1:1.4.
+   - Cards become flex columns with the action row pinned to the bottom, so
+     hearts line up across a row no matter how long a title is.
+   - The 2-line clamp moves to an inner span: -webkit-box directly on a
+     <button> does not clamp in iOS Safari, which is why titles ran to
+     5-9 lines. The title also reserves exactly 2 lines so author rows
+     align across a row.
+   - 3-column cards are ~108px wide: smaller title/author, 36px action
+     buttons, and the tag label is dropped (it was squeezed to "タ…"). */
+.ps-cover { aspect-ratio: 1 / 1.41; }
+.ps-card { display: flex; flex-direction: column; height: 100%; contain-intrinsic-size: auto 360px; }
+.ps-card-open { flex: none; }
+.ps-book-title { min-height: calc(13px * 1.55 * 2) !important; }
+.ps-book-title-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-align: left; }
+.ps-card-actions { margin-top: auto; padding-top: 6px; }
+.ps-grid-3 { gap: 18px 10px; }
+.ps-grid-3 .ps-card { contain-intrinsic-size: auto 250px; }
+.ps-grid-3 .ps-book-title { font-size: 12px; line-height: 1.5; min-height: calc(12px * 1.5 * 2) !important; }
+.ps-grid-3 .ps-author { font-size: 10px; }
+.ps-grid-3 .ps-card-tag { display: none; }
+.ps-grid-3 .ps-card-actions { justify-content: flex-end; }
+.ps-grid-3 .ps-card-actions .ps-icon-button { width: 36px; height: 36px; flex: 0 0 36px; min-width: 36px !important; min-height: 36px !important; }
+.ps-grid-3 .ps-card-actions svg { width: 17px; height: 17px; }
+
 /* 理由: Forced Colors環境では影とグラデーションが消えるため、境界と点灯状態をシステム色の実線へフォールバックする */
 @media (forced-colors: active) {
   .ps-dock,
