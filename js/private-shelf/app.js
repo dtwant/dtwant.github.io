@@ -396,11 +396,26 @@ async function openBook(id) {
   if (openLock || busy) return;
   const book = liveBooks().find(b => b.id === id); if (!book) return;
   openLock = true;
+  // Open the book in a new tab so that closing it returns to the shelf
+  // itself. Same-tab navigation put the gate / hub before the shelf in
+  // this tab's history, so the back gesture landed there instead.
+  // window.open must run synchronously from the tap (before any await)
+  // or the browser treats it as a popup; if no tab could be opened,
+  // fall back to the old same-tab navigation below.
+  let tab = null;
+  try { tab = window.open(book.url, '_blank'); } catch { tab = null; }
   try {
     await commit(addOpenEvent(state, id));
-    try { sessionStorage.setItem('dt_private_shelf_view_v1', JSON.stringify({ view, query, tag, sort, period, creatorFilter, scroll: $('.ps-content').scrollTop })); } catch {}
-    location.assign(book.url);
-  } catch { openLock = false; toast('履歴を保存できませんでした。もう一度お試しください'); }
+    if (!tab) {
+      try { sessionStorage.setItem('dt_private_shelf_view_v1', JSON.stringify({ view, query, tag, sort, period, creatorFilter, scroll: $('.ps-content').scrollTop })); } catch {}
+      location.assign(book.url);
+      return;
+    }
+    openLock = false;
+  } catch {
+    if (tab) { try { tab.close(); } catch { /* already closed */ } }
+    openLock = false; toast('履歴を保存できませんでした。もう一度お試しください');
+  }
 }
 root.addEventListener('click', async e => {
   const button = e.target.closest('button'); if (!button) return;
