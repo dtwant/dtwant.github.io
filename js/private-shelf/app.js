@@ -88,7 +88,43 @@ async function commit(next) {
 }
 function tone(book) { return [...book.id].reduce((sum, c) => sum + c.codePointAt(0), 0) % 5; }
 // Shelf metadata is fetched through the user's own sync Worker; the key never leaves this request header.
+// njav is the exception: its bot wall refuses server-side fetches, and the
+// reader-proxy fallback is rate-limited per IP (20/min anonymous), so from
+// the Worker's shared egress it is usually already exhausted (verified
+// 2026-12-23: repeated 429s). The same proxy answers CORS requests, so for
+// njav/missav URLs the browser asks it directly from the user's own IP
+// first; the Worker route stays as the fallback, and the add form's
+// provisional code+poster fill covers both failing.
+function njavReaderTarget(url) {
+  let parsed;
+  try { parsed = new URL(url); } catch { return null; }
+  if (!['njavtv.com', 'missav.live'].includes(parsed.hostname)) return null;
+  if (!/^\/(?:dm\d+\/)?ja\/[a-z0-9][a-z0-9-]*\/?$/i.test(parsed.pathname)) return null;
+  return `https://njavtv.com${parsed.pathname}`;
+}
+async function fetchNjavViaReader(url) {
+  const target = njavReaderTarget(url);
+  if (!target) throw new Error('unsupported_metadata_url');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(`https://r.jina.ai/${target}`, { headers: { Accept: 'text/plain' }, signal: controller.signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+    if (!response.ok) throw new Error('metadata_unavailable');
+    const text = await response.text();
+    const titleMatch = text.match(/^Title:[ \t]*(.+)$/m);
+    let title = titleMatch ? titleMatch[1].trim() : '';
+    const suffix = title.match(/^(.*?)\s*[|｜]\s*[^|｜]*njav[^|｜]*$/i);
+    if (suffix) title = suffix[1].trim();
+    if (!title || /just a moment/i.test(title)) throw new Error('metadata_not_found');
+    const code = videoCode({ url: target });
+    const imageMatch = text.match(/https:\/\/d\.surrit\.com\/[a-z0-9-]+\/cover\.jpg/i);
+    return { title: title.slice(0, 200), authors: [], circles: [], thumbnailUrl: thumbnailUrl(imageMatch?.[0] || (code ? `https://d.surrit.com/${code.toLowerCase()}/cover.jpg` : '')) };
+  } finally { clearTimeout(timer); }
+}
 async function fetchMetadata(url) {
+  if (njavReaderTarget(url)) {
+    try { return await fetchNjavViaReader(url); } catch { /* fall through to the Worker route */ }
+  }
   let base = '', key = '';
   try { base = localStorage.getItem('dt_sync_gateway_url') || ''; key = localStorage.getItem('dt_sync_gateway_key') || ''; } catch {}
   if (!/^https:\/\/[^\s/]+(?:\/[^\s]*)?$/.test(base) || key.length < 32) throw new Error('metadata_not_configured');
@@ -316,6 +352,21 @@ function openForm(book = null) {
       status.textContent = '取得しました。空欄の項目だけ補完しています。';
     } catch (err) {
       if (!form.isConnected) return;
+      // njav refuses every server-side fetch when its wall is up; the add
+      // can still proceed because the poster URL is deterministic and the
+      // product code identifies the video. Fill both provisionally.
+      let videoHost = false;
+      try { videoHost = ['njavtv.com', 'missav.live'].includes(new URL(url).hostname); } catch {}
+      if (videoHost && !['metadata_not_configured', 'unauthorized'].includes(err.message)) {
+        const code = videoCode({ url });
+        if (code) {
+          const titleEl = form.elements.title;
+          if (titleEl && !titleEl.value.trim()) titleEl.value = code.toUpperCase();
+          fetched = { url, thumbnailUrl: `https://d.surrit.com/${code.toLowerCase()}/cover.jpg` };
+          status.textContent = 'タイトルは取得できなかったので品番を仮タイトルにしました（あとから編集できます）。サムネは自動で入ります。';
+          return;
+        }
+      }
       const message = { metadata_not_configured: '同期設定が未設定のため自動取得できません。手入力で登録できます。', unsupported_metadata_url: 'このURLは自動取得に対応していません。手入力で登録できます。', unauthorized: '同期キーが無効なため自動取得できません。手入力で登録できます。' }[err.message] || '作品情報を取得できませんでした。手入力で登録できます。';
       status.innerHTML = err.message === 'metadata_not_configured'
         ? `${esc(message)} <a class="ps-inline-link" href="/project-x/sync-settings/">同期設定を開く</a>`
