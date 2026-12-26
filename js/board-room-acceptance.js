@@ -618,9 +618,36 @@
     };
   }
 
+  /* 変換経由で生じた複製の除去（検収版専用）:
+     同一 actor・同一 body で、時刻が1秒以内に一致し、kind が chat と post に
+     分かれているペアは、同一発言の変換複製とみなして post 側を落とす。
+     時刻が離れた同文の別投稿や、chat 同士・post 同士のペアは対象にしない。 */
+  function dropAdapterDuplicateMessages(messages) {
+    const drop = new Set();
+    for (let i = 0; i < messages.length; i += 1) {
+      const a = messages[i];
+      if (!a || a.kind !== 'post') continue;
+      const ta = parseTimeMs(a.at);
+      if (ta === null) continue;
+      for (let j = 0; j < messages.length; j += 1) {
+        if (i === j) continue;
+        const b = messages[j];
+        if (!b || b.kind !== 'chat') continue;
+        if (a.actor !== b.actor || a.body !== b.body) continue;
+        const tb = parseTimeMs(b.at);
+        if (tb !== null && Math.abs(ta - tb) <= 1000) { drop.add(i); break; }
+      }
+    }
+    if (!drop.size) return messages;
+    return messages.filter((_, i) => !drop.has(i))
+      .map((m, i) => ({ ...m, seq: i + 1 }));
+  }
+
   function mergeStates(local, remote) {
     const l = normalizeState(local);
     const r = normalizeState(remote);
+    if (l) for (const room of l.rooms) room.messages = dropAdapterDuplicateMessages(room.messages);
+    if (r) for (const room of r.rooms) room.messages = dropAdapterDuplicateMessages(room.messages);
     if (!l) return r;
     if (!r) return l;
     const map = new Map();
