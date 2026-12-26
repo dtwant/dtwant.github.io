@@ -289,7 +289,32 @@
     const active = rooms.some((r) => r.id === v.activeRoomId && !r.archived)
       ? v.activeRoomId
       : (rooms.find((r) => !r.archived) || rooms[0]).id;
-    return { version: 1, activeRoomId: active, rooms };
+    return { version: 1, activeRoomId: active, rooms, abolishedMessages: normalizeAbolished(v.abolishedMessages) };
+  }
+
+  /* 廃止履歴（検収版専用）: 変換複製として確定した発言の厳密な識別情報。
+     同期レコード内にだけ置かれ、マージ前に完全一致で照合して除外する。
+     連番はマージのたびに振り直されるため識別には使わない。 */
+  function normalizeAbolished(list) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const e of list) {
+      if (!isObject(e)) continue;
+      const entry = { roomId: e.roomId, actor: e.actor, kind: e.kind, at: e.at, body: e.body };
+      if ([entry.roomId, entry.actor, entry.kind, entry.at, entry.body]
+        .some((x) => typeof x !== 'string')) continue;
+      const k = JSON.stringify([entry.roomId, entry.actor, entry.kind, entry.at, entry.body]);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(entry);
+    }
+    return out;
+  }
+
+  function isAbolished(roomId, m, abolished) {
+    return abolished.some((e) => e.roomId === roomId && e.actor === m.actor
+      && e.kind === m.kind && e.at === m.at && e.body === m.body);
   }
 
   function parseTimeMs(iso) {
@@ -674,6 +699,12 @@
     }
     if (!l) return r;
     if (!r) return l;
+    const abolished = normalizeAbolished([...(l.abolishedMessages || []), ...(r.abolishedMessages || [])]);
+    if (abolished.length) {
+      for (const room of [...l.rooms, ...r.rooms]) {
+        room.messages = room.messages.filter((m) => !isAbolished(room.id, m, abolished));
+      }
+    }
     const map = new Map();
     for (const room of l.rooms) map.set(room.id, room);
     for (const room of r.rooms) map.set(room.id, mergeRoom(map.get(room.id), room));
@@ -681,7 +712,7 @@
     const active = rooms.some((x) => x.id === l.activeRoomId && !x.archived)
       ? l.activeRoomId
       : (rooms.find((x) => !x.archived) || rooms[0]).id;
-    return { version: 1, activeRoomId: active, rooms };
+    return { version: 1, activeRoomId: active, rooms, abolishedMessages: abolished };
   }
 
   function seedState() {
