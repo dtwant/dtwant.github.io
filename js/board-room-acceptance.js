@@ -618,36 +618,60 @@
     };
   }
 
-  /* 変換経由で生じた複製の除去（検収版専用）:
-     同一 actor・同一 body で、時刻が1秒以内に一致し、kind が chat と post に
-     分かれているペアは、同一発言の変換複製とみなして post 側を落とす。
-     時刻が離れた同文の別投稿や、chat 同士・post 同士のペアは対象にしない。 */
-  function dropAdapterDuplicateMessages(messages) {
-    const drop = new Set();
-    for (let i = 0; i < messages.length; i += 1) {
-      const a = messages[i];
-      if (!a || a.kind !== 'post') continue;
-      const ta = parseTimeMs(a.at);
-      if (ta === null) continue;
-      for (let j = 0; j < messages.length; j += 1) {
-        if (i === j) continue;
-        const b = messages[j];
-        if (!b || b.kind !== 'chat') continue;
-        if (a.actor !== b.actor || a.body !== b.body) continue;
-        const tb = parseTimeMs(b.at);
-        if (tb !== null && Math.abs(ta - tb) <= 1000) { drop.add(i); break; }
-      }
+  /* 変換経由で生じた複製の厳密な除去（検収版専用）:
+     次の全てを満たす場合だけ、片側の post を変換複製として落とす。
+     - 同じ部屋の片側に、その post と連番・投稿者・本文が同じで、時刻が
+       旧変換の再現（JST 表記・小数秒なし）と厳密に一致する chat がある
+     - その chat が、もう片側にも連番・時刻・投稿者・本文まで完全一致で存在する
+     - その post はもう片側に存在しない
+     - 候補が一意に定まる（複数候補など曖昧な場合は何も落とさない） */
+  function oldConversionAt(iso) {
+    const t = parseTimeMs(iso);
+    if (t === null) return null;
+    const d = new Date(t + 9 * 3600 * 1000);
+    const p2 = (n) => String(n).padStart(2, '0');
+    return d.getUTCFullYear() + '-' + p2(d.getUTCMonth() + 1) + '-' + p2(d.getUTCDate())
+      + 'T' + p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + ':' + p2(d.getUTCSeconds()) + '+09:00';
+  }
+
+  function sameMessage(a, b) {
+    return Boolean(a && b && a.seq === b.seq && a.at === b.at
+      && a.actor === b.actor && a.kind === b.kind && a.body === b.body);
+  }
+
+  function dropStrictAdapterDuplicate(sideMsgs, otherMsgs) {
+    let dropIdx = -1;
+    for (let i = 0; i < sideMsgs.length; i += 1) {
+      const post = sideMsgs[i];
+      if (!post || post.kind !== 'post') continue;
+      const twins = sideMsgs.filter((c) => c && c.kind === 'chat'
+        && c.seq === post.seq && c.actor === post.actor && c.body === post.body
+        && oldConversionAt(c.at) === post.at);
+      if (twins.length !== 1) continue;
+      if (!otherMsgs.some((o) => sameMessage(o, twins[0]))) continue;
+      if (otherMsgs.some((o) => sameMessage(o, post))) continue;
+      if (dropIdx !== -1) return sideMsgs;
+      dropIdx = i;
     }
-    if (!drop.size) return messages;
-    return messages.filter((_, i) => !drop.has(i))
-      .map((m, i) => ({ ...m, seq: i + 1 }));
+    if (dropIdx === -1) return sideMsgs;
+    return sideMsgs.filter((_, i) => i !== dropIdx);
   }
 
   function mergeStates(local, remote) {
     const l = normalizeState(local);
     const r = normalizeState(remote);
-    if (l) for (const room of l.rooms) room.messages = dropAdapterDuplicateMessages(room.messages);
-    if (r) for (const room of r.rooms) room.messages = dropAdapterDuplicateMessages(room.messages);
+    if (l && r) {
+      const rById = new Map(r.rooms.map((room) => [room.id, room]));
+      const lById = new Map(l.rooms.map((room) => [room.id, room]));
+      for (const room of l.rooms) {
+        const other = rById.get(room.id);
+        if (other) room.messages = dropStrictAdapterDuplicate(room.messages, other.messages);
+      }
+      for (const room of r.rooms) {
+        const other = lById.get(room.id);
+        if (other) room.messages = dropStrictAdapterDuplicate(room.messages, other.messages);
+      }
+    }
     if (!l) return r;
     if (!r) return l;
     const map = new Map();
