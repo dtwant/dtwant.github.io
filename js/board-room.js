@@ -230,7 +230,8 @@
       ? {
           at: typeof o.heartbeat.at === 'string' ? o.heartbeat.at : null,
           ack: typeof o.heartbeat.ack === 'string' ? o.heartbeat.ack : null,
-          phase: typeof o.heartbeat.phase === 'string' ? o.heartbeat.phase : ''
+          phase: typeof o.heartbeat.phase === 'string' ? o.heartbeat.phase : '',
+          seat: typeof o.heartbeat.seat === 'string' ? o.heartbeat.seat.slice(0, 32) : null
         }
       : null;
     return {

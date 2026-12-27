@@ -139,6 +139,21 @@
       if (id !== lastRoomId) { lastRoomId = id; refresh(); }
     }, 1000);
   }
+  var fastTimer = null, lastSeenUpdatedAt = null;
+  function fastPoll(running, updatedAt) {
+    if (updatedAt) {
+      if (lastSeenUpdatedAt && updatedAt !== lastSeenUpdatedAt) {
+        var syncBtn = document.querySelector('[data-br-sync]');
+        if (syncBtn) syncBtn.click();
+      }
+      lastSeenUpdatedAt = updatedAt;
+    }
+    if (running && !fastTimer) {
+      fastTimer = setInterval(refresh, 2500);
+    } else if (!running && fastTimer) {
+      clearInterval(fastTimer); fastTimer = null;
+    }
+  }
   async function refresh() {
     if (!bar) return;
     var room = currentRoom();
@@ -151,7 +166,12 @@
       var rroom = rec && rec.payload.rooms.find(function (r) { return r.id === room.id; });
       var ops = (rroom && rroom.ops) || room.ops;
       var view = controlView(ops.lastOpId ? { id: ops.lastOpId } : null, ops.heartbeat);
+      var seatNames = { umi: 'うみ', codex: 'Codex', neon: 'Neon' };
+      if (view === '議論中' && ops.heartbeat && ops.heartbeat.seat) {
+        view = '議論中（' + (seatNames[ops.heartbeat.seat] || ops.heartbeat.seat) + '）';
+      }
       statusEl.textContent = 'AI監視: ' + view;
+      fastPoll(!!(ops.heartbeat && ops.heartbeat.phase === 'running'), rec && rec.updatedAt);
       detail.push('PWA同期: 成功 ' + fmtTime(new Date().toISOString()));
       detail.push('記録の最終更新: ' + fmtTime(rec && rec.updatedAt));
       detail.push('AI監視: ' + view);
@@ -164,6 +184,7 @@
       });
       if (!Object.keys(last).length) detail.push('各席: この部屋にまだ投稿はありません');
     } catch (e) {
+      fastPoll(false, null);
       statusEl.textContent = 'AI監視: ' + controlView(null, undefined);
       detail.push('PWA同期: 失敗');
       detail.push('AI監視: ' + controlView(null, undefined));
