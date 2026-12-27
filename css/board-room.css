@@ -680,10 +680,16 @@ main .br-root a.br-btn-compact,
 
 .br-pane-page {
   min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
   font-size: 14px;
   line-height: 1.75;
   overflow-wrap: anywhere;
   word-break: normal;
+}
+
+.br-pane {
+  min-width: 0;
 }
 
 .br-pane-page h2 {
@@ -940,7 +946,7 @@ main .br-root a.br-btn-compact,
   padding: 10px 12px;
   font-size: 14px;
   line-height: 1.7;
-  white-space: pre-wrap;
+  white-space: normal;
   overflow-wrap: anywhere;
   word-break: normal;
   background: var(--br-surface);
@@ -1442,7 +1448,7 @@ dialog.br-help-dialog {
   }
 
   .br-pane-page {
-    max-width: 74ch;
+    width: 100%;
   }
 }
 
@@ -1511,4 +1517,109 @@ dialog.br-help-dialog {
   .br-ops-controls .br-ctl-toggle { display: inline-flex; align-items: center; }
   .br-ops-controls .br-ctl-btns { display: none; flex: 1 1 100%; }
   .br-ops-controls.expanded .br-ctl-btns { display: grid; }
+}
+
+/* リッチ本文 (Markdown + LaTeX) — 黒板 (.br-pane-page) と会話 (.br-msg-body) の共用書式。
+   色は既存パレット (surface/line/text/dim/accent) に合わせたダーク配色。
+   長い式・表・コードは、その部分だけが横スクロールする。 */
+.br-pane-page h1, .br-msg-body h1 { font-size: 1.32em; margin: 20px 0 8px; line-height: 1.4; }
+.br-pane-page h2, .br-msg-body h2 { font-size: 1.2em; margin: 20px 0 8px; line-height: 1.4; }
+.br-pane-page h3, .br-msg-body h3 { font-size: 1.1em; margin: 16px 0 6px; line-height: 1.4; }
+.br-pane-page > :first-child, .br-msg-body > :first-child { margin-top: 0; }
+.br-pane-page > :last-child, .br-msg-body > :last-child { margin-bottom: 0; }
+.br-pane-page li + li, .br-msg-body li + li { margin-top: 4px; }
+.br-pane-page h4, .br-msg-body h4,
+.br-pane-page h5, .br-msg-body h5,
+.br-pane-page h6, .br-msg-body h6 { font-size: 1em; margin: 10px 0 6px; line-height: 1.4; }
+.br-pane-page h1:first-child, .br-msg-body h1:first-child,
+.br-pane-page h2:first-child, .br-msg-body h2:first-child,
+.br-pane-page h3:first-child, .br-msg-body h3:first-child { margin-top: 0; }
+.br-pane-page p, .br-msg-body p { margin: 0 0 8px; }
+.br-pane-page p:last-child, .br-msg-body p:last-child { margin-bottom: 0; }
+.br-pane-page ul, .br-msg-body ul,
+.br-pane-page ol, .br-msg-body ol { margin: 0 0 8px; padding-left: 1.5em; }
+.br-pane-page li > ul, .br-msg-body li > ul,
+.br-pane-page li > ol, .br-msg-body li > ol { margin-bottom: 0; }
+.br-pane-page blockquote, .br-msg-body blockquote {
+  margin: 0 0 8px;
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid var(--br-line-strong);
+  color: var(--br-dim);
+}
+.br-pane-page a, .br-msg-body a { color: var(--br-accent); }
+.br-pane-page hr, .br-msg-body hr { border: none; border-top: 1px solid var(--br-line); margin: 12px 0; }
+.br-msg-body pre {
+  background: #080c18;
+  border: 1px solid var(--br-line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-size: 12.5px;
+  line-height: 1.6;
+  margin: 0 0 8px;
+}
+.br-pane-page code, .br-msg-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+.br-pane-page pre code, .br-msg-body pre code { font-size: 1em; }
+.br-msg-body :not(pre) > code {
+  background: rgba(255, 255, 255, 0.09);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.br-md-pre { overflow-x: auto; }
+.br-md-xscroll {
+  overflow-x: auto;
+  margin: 0 0 12px;
+  border: 1px solid var(--br-line);
+  border-radius: 8px;
+}
+.br-msg-body .br-md-xscroll { margin-bottom: 8px; }
+.br-md-xscroll table { width: 100%; border-collapse: collapse; font-size: 0.95em; }
+.br-md-xscroll th, .br-md-xscroll td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--br-line);
+  text-align: left;
+  vertical-align: top;
+}
+.br-md-xscroll th { white-space: nowrap; }
+.br-md-xscroll td { white-space: normal; min-width: 6em; max-width: 26ch; overflow-wrap: anywhere; }
+.br-md-xscroll th { background: var(--br-surface-2); font-weight: 600; }
+.br-md-xscroll tr:last-child td { border-bottom: none; }
+.br-md-imgalt { color: var(--br-dim); font-size: 0.9em; }
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 10px 4px 12px;
+  margin: 10px 0;
+  overscroll-behavior-x: contain;
+}
+.br-md-xscroll, .br-pane-page pre, .br-msg-body pre { overscroll-behavior-x: contain; }
+.katex { color: var(--br-text); }
+
+/* 長文メッセージ: 全文を描画した上で折り畳む (途中では切らない) */
+.br-msg-fold {
+  max-height: 11em;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 78%, transparent);
+  mask-image: linear-gradient(#000 78%, transparent);
+}
+.br-msg-fold.is-open {
+  max-height: none;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.br-msg-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  margin-top: 2px;
+  padding: 8px 12px 8px 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--br-accent);
 }

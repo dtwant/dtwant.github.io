@@ -27,7 +27,7 @@
   const REVISION_KEY = 'dt_d1_sync_revision_board_room';
   const BACKUP_KEY = 'dt_d1_pre_cutover_backup_board_room';
   const GUIDE_KEY = 'dt_board_room_guide_dismissed';
-  const BUILD = '20261227-8';
+  const BUILD = '20261228-1';
   /* 保存 adapter (board-room-storage.js)。無い環境では従来どおり localStorage。 */
   const store = (root.BOARD_STORAGE && root.BOARD_STORAGE.facade) || root.localStorage;
   let lastSyncDiag = null;
@@ -991,7 +991,7 @@
       els.paneBoard.innerHTML =
         '<div class="br-board-head"><h2>#' + p.pageNo + ' ' + esc(p.title || '黒板') + '</h2>' + pager + '</div>' +
         '<p class="br-board-meta">版 ' + p.revision + (p.author ? '・' + esc(p.author) : '') + '</p>' +
-        '<article class="br-pane-page">' + mdToHtml(p.body) + '</article>' +
+        '<article class="br-pane-page">' + richHtml(p.body) + '</article>' +
         '<div class="br-board-footer">' +
         '<button type="button" class="br-btn br-btn-small br-btn-compact" data-br-crosslink>このページについて会話で書く</button>' +
         '</div>';
@@ -1049,19 +1049,34 @@
     }
   }
 
+  /* --- リッチ描画 (Markdown + LaTeX)。黒板・会話共用 (board-room-render.js) --- */
+  function richHtml(text) {
+    return (window.BRRender && window.BRRender.render) ? window.BRRender.render(text) : mdToHtml(text);
+  }
+  function richHtmlChat(text) {
+    return (window.BRRender && window.BRRender.render)
+      ? window.BRRender.render(text)
+      : esc(text).replace(/\n/g, '<br>');
+  }
+  /* 長文は全文を描画してから折り畳む (構文の途中では切らない)。展開状態は再描画をまたいで保持する */
+  const expandedMsgs = new Set();
+
   function renderTimeline(room) {
     if (!room.messages.length) {
       els.timeline.innerHTML = '<p class="br-empty">まだ発言がありません。下の入力欄から議題や確認したいことを送ってください。</p>';
       return;
     }
-    els.timeline.innerHTML = room.messages.map((m) => {
+    els.timeline.innerHTML = room.messages.map((m, idx) => {
       const name = ACTORS[m.actor] || m.actor;
-      const split = splitLongText(m.body);
-      const bodyHtml = split.rest
-        ? '<span class="br-msg-preview">' + esc(split.head) + '</span>' +
-          '<details class="br-msg-more"><summary>全文を開く（残り ' + split.rest.length.toLocaleString() + ' 文字）</summary>' +
-          '<div class="br-msg-rest">' + esc(split.rest) + '</div></details>'
-        : esc(split.head);
+      const rich = richHtmlChat(m.body);
+      let bodyHtml = rich;
+      if (m.body && m.body.length > LONG_MSG_LIMIT) {
+        const key = room.id + '#' + idx + '#' + (m.at || '');
+        const open = expandedMsgs.has(key);
+        bodyHtml = '<div class="br-msg-fold' + (open ? ' is-open' : '') + '">' + rich + '</div>' +
+          '<button type="button" class="br-msg-toggle" data-br-toggle="' + esc(key) + '">' +
+          (open ? '閉じる' : '全文を開く（' + m.body.length.toLocaleString() + ' 文字）') + '</button>';
+      }
       return '<div class="br-msg" data-actor="' + esc(m.actor) + '">' +
         '<div class="br-msg-head"><span class="br-msg-name">' + esc(name) + '</span>' +
         '<span>' + esc(formatJst(m.at)) + '</span></div>' +
@@ -1487,6 +1502,21 @@
     els.timeline.addEventListener('scroll', () => {
       if (hasRendered) savePaneScroll('chat');
     }, { passive: true });
+    els.timeline.addEventListener('click', (ev) => {
+      const btn = ev.target.closest ? ev.target.closest('[data-br-toggle]') : null;
+      if (!btn) return;
+      const key = btn.getAttribute('data-br-toggle');
+      const fold = btn.previousElementSibling;
+      if (expandedMsgs.has(key)) {
+        expandedMsgs.delete(key);
+        if (fold) fold.classList.remove('is-open');
+        btn.textContent = '全文を開く';
+      } else {
+        expandedMsgs.add(key);
+        if (fold) fold.classList.add('is-open');
+        btn.textContent = '閉じる';
+      }
+    });
     els.pane.addEventListener('scroll', () => {
       if (hasRendered) savePaneScroll('board');
     }, { passive: true });
