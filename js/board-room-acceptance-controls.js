@@ -85,36 +85,43 @@
     if (isNaN(d)) return '—';
     return d.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', hour12: false });
   }
-  async function refresh(label) {
+  var bar = null, statusEl = null, dialogEl = null, detailEl = null;
+  var lastRoomId = null;
+  async function refresh() {
+    if (!bar) return;
     var roomId = currentRoomId();
-    var lines = [];
+    var detail = [];
     try {
       var data = await snapshot();
       var main = (data.records || []).find(function (r) { return r.recordKey === MAIN_KEY; });
       var ctrl = (data.records || []).find(function (r) { return r.recordKey === CONTROL_KEY; });
-      lines.push('PWA同期: 成功 ' + fmtTime(new Date().toISOString()) +
-                 '（記録の最終更新 ' + fmtTime(main && main.updatedAt) + '）');
       var entry = null;
       if (ctrl) {
         entry = roomId === MAIN_ROOM ? ctrl.payload
           : ((ctrl.payload.rooms || {})[roomId] || null);
       }
-      lines.push('AI監視: ' + controlView(entry, entry && entry.heartbeat));
+      var view = controlView(entry, entry && entry.heartbeat);
+      statusEl.textContent = 'AI監視: ' + view;
+      detail.push('PWA同期: 成功 ' + fmtTime(new Date().toISOString()) +
+                  '（記録の最終更新 ' + fmtTime(main && main.updatedAt) + '）');
+      detail.push('AI監視: ' + view);
+      detail.push('監視の最終確認: ' + fmtTime(entry && entry.heartbeat && entry.heartbeat.at));
     } catch (e) {
-      lines.push('PWA同期: 失敗（' + String(e).slice(0, 60) + '）');
-      lines.push('AI監視: ' + controlView(null, undefined));
+      statusEl.textContent = 'AI監視: ' + controlView(null, undefined);
+      detail.push('PWA同期: 失敗（' + String(e).slice(0, 60) + '）');
+      detail.push('AI監視: ' + controlView(null, undefined));
     }
     var room = localRoom(roomId);
     if (room && room.messages && room.messages.length) {
       var last = {};
       room.messages.forEach(function (m) { last[m.actor] = m.at; });
-      var seats = Object.keys(NAMES).filter(function (a) { return last[a]; })
-        .map(function (a) { return NAMES[a] + ' 最終 ' + fmtTime(last[a]); });
-      if (seats.length) lines.push('各席: ' + seats.join(' / '));
+      Object.keys(NAMES).filter(function (a) { return last[a]; }).forEach(function (a) {
+        detail.push(NAMES[a] + ' の最終投稿: ' + fmtTime(last[a]));
+      });
     } else {
-      lines.push('各席: この部屋にまだ投稿はありません');
+      detail.push('各席: この部屋にまだ投稿はありません');
     }
-    label.textContent = lines.join(' ／ ');
+    if (detailEl) detailEl.textContent = detail.join('\n');
   }
   function addButton(text, fn) {
     var b = document.createElement('button');
@@ -124,36 +131,56 @@
     b.addEventListener('click', function () { fn().catch(function (e) { alert(String(e)); }); });
     return b;
   }
-  var box = null;
-  function init() {
-    var head = document.querySelector('.br-header-actions');
-    if (!head) { setTimeout(init, 500); return; }
-    if (box && document.contains(box)) return;
-    box = document.createElement('div');
-    box.className = 'br-acceptance-controls';
-    box.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0;';
-    var label = document.createElement('span');
-    label.className = 'br-sync-state';
-    label.textContent = '検収制御: 読み込み中';
+  function buildBar() {
+    var header = document.querySelector('.br-header');
+    if (!header) { setTimeout(buildBar, 500); return; }
+    if (bar && document.contains(bar)) return;
+    bar = document.createElement('div');
+    bar.className = 'br-ctl-bar br-acceptance-controls';
+    statusEl = document.createElement('div');
+    statusEl.className = 'br-ctl-status';
+    statusEl.textContent = 'AI監視: 読み込み中';
+    var btns = document.createElement('div');
+    btns.className = 'br-ctl-btns';
     var roomId = function () { return currentRoomId(); };
-    box.appendChild(addButton('停止', function () {
-      return writeControl(roomId(), function (p) { p.status = 'stopped'; p.action = 'none'; }).then(function () { refresh(label); });
+    btns.appendChild(addButton('停止', function () {
+      return writeControl(roomId(), function (p) { p.status = 'stopped'; p.action = 'none'; }).then(refresh);
     }));
-    box.appendChild(addButton('再開', function () {
-      return writeControl(roomId(), function (p) { p.status = 'active'; p.action = 'none'; }).then(function () { refresh(label); });
+    btns.appendChild(addButton('再開', function () {
+      return writeControl(roomId(), function (p) { p.status = 'active'; p.action = 'none'; }).then(refresh);
     }));
-    box.appendChild(addButton('割り込み', function () {
-      return writeControl(roomId(), function (p) { p.action = 'interrupt'; p.interruptSeq = (p.interruptSeq || 0) + 1; }).then(function () { refresh(label); });
+    btns.appendChild(addButton('割り込み', function () {
+      return writeControl(roomId(), function (p) { p.action = 'interrupt'; p.interruptSeq = (p.interruptSeq || 0) + 1; }).then(refresh);
     }));
-    box.appendChild(addButton('状態更新', function () { return refresh(label); }));
-    box.appendChild(label);
-    head.appendChild(box);
-    refresh(label);
+    btns.appendChild(addButton('更新', function () { return refresh(); }));
+    btns.appendChild(addButton('詳細', function () {
+      return refresh().then(function () { if (dialogEl) dialogEl.showModal(); });
+    }));
+    dialogEl = document.createElement('dialog');
+    dialogEl.className = 'br-ctl-dialog';
+    detailEl = document.createElement('p');
+    detailEl.className = 'br-ctl-detail';
+    detailEl.textContent = '読み込み中';
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'br-btn';
+    close.textContent = '閉じる';
+    close.style.minHeight = '44px';
+    close.addEventListener('click', function () { dialogEl.close(); });
+    dialogEl.appendChild(detailEl);
+    dialogEl.appendChild(close);
+    bar.appendChild(statusEl);
+    bar.appendChild(btns);
+    bar.appendChild(dialogEl);
+    header.appendChild(bar);
+    lastRoomId = currentRoomId();
+    refresh();
+    setInterval(refresh, 20000);
     setInterval(function () {
-      if (!document.contains(box)) init();
-      else refresh(label);
-    }, 20000);
+      var id = currentRoomId();
+      if (id !== lastRoomId) { lastRoomId = id; refresh(); }
+    }, 1000);
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', buildBar);
+  else buildBar();
 })();

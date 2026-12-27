@@ -72,63 +72,104 @@
       return out;
     }
   }
-  function init() {
-    var head = document.querySelector('.br-header-actions');
-    if (!head) { setTimeout(init, 500); return; }
-    if (document.querySelector('.br-ops-controls')) return;
-    var box = document.createElement('div');
-    box.className = 'br-ops-controls';
-    box.style.display = 'none';
-    var label = document.createElement('span');
-    label.className = 'br-sync-state';
-    label.style.marginRight = '8px';
-    label.style.fontSize = '11px';
+  var bar = null, statusEl = null, dialogEl = null, detailEl = null;
+  var lastRoomId = null;
+  function buildBar() {
+    var header = document.querySelector('.br-header');
+    if (!header) { setTimeout(buildBar, 500); return; }
+    if (bar && document.contains(bar)) return;
+    bar = document.createElement('div');
+    bar.className = 'br-ctl-bar br-ops-controls';
+    bar.style.display = 'none';
+    statusEl = document.createElement('div');
+    statusEl.className = 'br-ctl-status';
+    statusEl.textContent = 'AI監視: 読み込み中';
+    var btns = document.createElement('div');
+    btns.className = 'br-ctl-btns';
     function addButton(text, fn) {
       var b = document.createElement('button');
       b.type = 'button';
-      b.className = 'br-btn br-btn-small br-btn-compact';
+      b.className = 'br-btn';
       b.textContent = text;
       b.addEventListener('click', function () {
         var room = currentRoom();
-        if (!room) return;
-        fn(room.id).then(function () { refresh(); }).catch(function () { refresh(); });
+        if (!room && fn) { fn(null); return; }
+        if (fn) fn(room ? room.id : null);
       });
       return b;
     }
-    box.appendChild(addButton('停止', function (roomId) {
-      return writeOps(roomId, function (ops) { ops.active = false; ops.epoch += 1; ops.action = 'none'; });
+    btns.appendChild(addButton('停止', function (roomId) {
+      if (!roomId) return;
+      writeOps(roomId, function (o) { o.active = false; o.epoch += 1; o.action = 'none'; }).then(refresh, refresh);
     }));
-    box.appendChild(addButton('再開', function (roomId) {
-      return writeOps(roomId, function (ops) { ops.active = true; ops.epoch += 1; ops.action = 'none'; });
+    btns.appendChild(addButton('再開', function (roomId) {
+      if (!roomId) return;
+      writeOps(roomId, function (o) { o.active = true; o.epoch += 1; o.action = 'none'; }).then(refresh, refresh);
     }));
-    box.appendChild(addButton('割り込み', function (roomId) {
-      return writeOps(roomId, function (ops) { ops.epoch += 1; ops.action = 'interrupt'; });
+    btns.appendChild(addButton('割り込み', function (roomId) {
+      if (!roomId) return;
+      writeOps(roomId, function (o) { o.epoch += 1; o.action = 'interrupt'; }).then(refresh, refresh);
     }));
-    box.appendChild(addButton('状態更新', function () { refresh(); return Promise.resolve(); }));
-    box.appendChild(label);
-    head.appendChild(box);
-    async function refresh() {
-      var room = currentRoom();
-      if (!room || !room.ops || !room.ops.enabled) { box.style.display = 'none'; return; }
-      box.style.display = '';
-      var lines = [];
-      try {
-        var data = await snapshot();
-        var rec = (data.records || []).find(function (r) { return r.recordKey === MAIN_KEY; });
-        var rroom = rec && rec.payload.rooms.find(function (r) { return r.id === room.id; });
-        var ops = (rroom && rroom.ops) || room.ops;
-        lines.push('PWA同期: 成功 ' + fmtTime(new Date().toISOString()));
-        lines.push('AI監視: ' + controlView(
-          ops.lastOpId ? { id: ops.lastOpId } : null, ops.heartbeat));
-      } catch (e) {
-        lines.push('PWA同期: 失敗');
-        lines.push('AI監視: ' + controlView(null, undefined));
-      }
-      label.textContent = lines.join(' ／ ');
-    }
+    btns.appendChild(addButton('更新', function () { refresh(); }));
+    btns.appendChild(addButton('詳細', function () {
+      refresh().then(function () { if (dialogEl) dialogEl.showModal(); });
+    }));
+    dialogEl = document.createElement('dialog');
+    dialogEl.className = 'br-ctl-dialog';
+    detailEl = document.createElement('p');
+    detailEl.className = 'br-ctl-detail';
+    detailEl.textContent = '読み込み中';
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'br-btn';
+    close.textContent = '閉じる';
+    close.style.minHeight = '44px';
+    close.addEventListener('click', function () { dialogEl.close(); });
+    dialogEl.appendChild(detailEl);
+    dialogEl.appendChild(close);
+    bar.appendChild(statusEl);
+    bar.appendChild(btns);
+    bar.appendChild(dialogEl);
+    header.appendChild(bar);
+    lastRoomId = (currentRoom() || {}).id || null;
     refresh();
     setInterval(refresh, 20000);
+    setInterval(function () {
+      var id = (currentRoom() || {}).id || null;
+      if (id !== lastRoomId) { lastRoomId = id; refresh(); }
+    }, 1000);
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
+  async function refresh() {
+    if (!bar) return;
+    var room = currentRoom();
+    if (!room || !room.ops || !room.ops.enabled) { bar.style.display = 'none'; return; }
+    bar.style.display = '';
+    var detail = [];
+    try {
+      var data = await snapshot();
+      var rec = (data.records || []).find(function (r) { return r.recordKey === MAIN_KEY; });
+      var rroom = rec && rec.payload.rooms.find(function (r) { return r.id === room.id; });
+      var ops = (rroom && rroom.ops) || room.ops;
+      var view = controlView(ops.lastOpId ? { id: ops.lastOpId } : null, ops.heartbeat);
+      statusEl.textContent = 'AI監視: ' + view;
+      detail.push('PWA同期: 成功 ' + fmtTime(new Date().toISOString()));
+      detail.push('記録の最終更新: ' + fmtTime(rec && rec.updatedAt));
+      detail.push('AI監視: ' + view);
+      detail.push('監視の最終確認: ' + fmtTime(ops.heartbeat && ops.heartbeat.at));
+      var last = {};
+      (rroom ? rroom.messages : room.messages || []).forEach(function (m) { last[m.actor] = m.at; });
+      var names = { kaneko: 'Kaneko', umi: 'うみ', codex: 'Codex', neon: 'Neon', system: 'システム' };
+      Object.keys(last).forEach(function (a) {
+        detail.push((names[a] || a) + ' の最終投稿: ' + fmtTime(last[a]));
+      });
+      if (!Object.keys(last).length) detail.push('各席: この部屋にまだ投稿はありません');
+    } catch (e) {
+      statusEl.textContent = 'AI監視: ' + controlView(null, undefined);
+      detail.push('PWA同期: 失敗');
+      detail.push('AI監視: ' + controlView(null, undefined));
+    }
+    if (detailEl) detailEl.textContent = detail.join('\n');
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', buildBar);
+  else buildBar();
 })();
