@@ -27,6 +27,16 @@
   const REVISION_KEY = 'dt_d1_sync_revision_board_room';
   const BACKUP_KEY = 'dt_d1_pre_cutover_backup_board_room';
   const GUIDE_KEY = 'dt_board_room_guide_dismissed';
+  const BUILD = '20261227-5';
+  /* 保存 adapter (board-room-storage.js)。無い環境では従来どおり localStorage。 */
+  const store = (root.BOARD_STORAGE && root.BOARD_STORAGE.facade) || root.localStorage;
+  let lastSyncDiag = null;
+  function storageMode() {
+    return root.BOARD_STORAGE ? root.BOARD_STORAGE.info().mode : 'local';
+  }
+  function isReadOnlyStorage() {
+    return storageMode() === 'memory';
+  }
 
   const ACTORS = {
     kaneko: 'Kaneko',
@@ -688,7 +698,7 @@
 
   function readState() {
     try {
-      const raw = root.localStorage.getItem(STORAGE_KEY);
+      const raw = store.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = normalizeState(JSON.parse(raw));
         if (parsed) return parsed;
@@ -701,11 +711,22 @@
 
   function writeState(next) {
     try {
-      root.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      return true;
+      store.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch (_) {
       return false;
     }
+    if (root.BOARD_STORAGE && storageMode() !== 'local') {
+      /* localStorage に書けない環境では IndexedDB の transaction 完了まで
+         保存成功とみなさない。失敗したら保存失敗として表示する。 */
+      root.BOARD_STORAGE.flush().then((okSave) => {
+        if (!okSave) {
+          reportStorageError('保存できませんでした（保存先: ' + storageMode() + '）。');
+        } else {
+          clearStorageErrorIfNeeded();
+        }
+      });
+    }
+    return true;
   }
 
   /* --- 画面状態 --- */
@@ -1206,7 +1227,7 @@
 
   function providerIsD1() {
     try {
-      return root.localStorage.getItem(PROVIDER_KEY) === 'd1';
+      return store.getItem(PROVIDER_KEY) === 'd1';
     } catch (_) {
       return false;
     }
@@ -1219,6 +1240,7 @@
     }
     if (!gatewayUrl || syncKey.length < 32) return null;
     return root.DTSyncAppBridge.create({
+      storage: store,
       appKey: APP_KEY,
       storageKey: STORAGE_KEY,
       recordKey: RECORD_KEY,
@@ -1297,6 +1319,7 @@
       if (options.enable) {
         const enabled = bridge.setProvider('d1');
         if (!enabled.ok) {
+          lastSyncDiag = { result: '設定の保存失敗（' + (enabled.reason || 'storage_error') + '）', at: new Date() };
           setSync('error', STATUS_LABELS.error, 'D1同期を有効化できませんでした。');
           return;
         }
@@ -1308,19 +1331,40 @@
     }
     setSync('working', STATUS_LABELS.working, '');
     const result = await bridge.queueSync({ delayMs: 0 });
+    const diagCounts = state ? state.rooms.length + '室・' + state.rooms.reduce((a, r) => a + r.messages.length, 0) + '件' : '';
     if (result.ok) {
+      if (root.BOARD_STORAGE && storageMode() !== 'local') {
+        const saved = await root.BOARD_STORAGE.flush();
+        if (!saved) {
+          lastSyncDiag = { result: '保存失敗（IndexedDB）', at: new Date(), counts: diagCounts };
+          reportStorageError('同期しましたが保存を確定できませんでした。');
+          render({ scrollToBottom: false });
+          return;
+        }
+      }
+      lastSyncDiag = { result: '成功', at: new Date(), counts: diagCounts };
       setSync('synced', STATUS_LABELS.synced, '');
     } else if (result.reason === 'conflict') {
+      lastSyncDiag = { result: '競合', at: new Date(), counts: diagCounts };
       setSync('conflict', STATUS_LABELS.conflict, '競合を検出したため、ローカルデータは変更していません。');
     } else if (result.reason === 'local_only') {
       refreshSyncUi({ revealHint: options.fromClick === true });
     } else if (result.reason === 'local_changed') {
       setSync('dirty', STATUS_LABELS.dirty, '同期中のローカル変更を保持しました。もう一度同期を押すと反映されます。');
     } else {
+      const reason = result.reason || 'network';
+      const diagResult =
+        reason === 'storage_error' ? '保存失敗（storage_error）'
+        : (reason === 'http_401' || reason === 'http_403') ? '認証拒否（' + reason + '）'
+        : reason === 'not_configured' ? '未設定・設定不備（not_configured）'
+        : reason === 'local_only' ? '無効（D1未有効）'
+        : reason === 'local_changed' ? '再試行が必要（local_changed）'
+        : '通信・その他（' + reason + '）';
+      lastSyncDiag = { result: diagResult, at: new Date(), counts: diagCounts };
       if (root.__brBoardConflictAt && Date.now() - root.__brBoardConflictAt < 15000) {
         setSync('conflict', '黒板の競合', '同じ版で本文が異なるため同期を停止しました。両方の原本は保持されています');
       } else {
-        setSync('error', STATUS_LABELS.error, '同期に失敗しました（' + (result.reason || 'network') + '）。データはこの端末に残っています。');
+        setSync('error', STATUS_LABELS.error, '同期に失敗しました（' + reason + '）。データはこの端末に残っています。');
       }
     }
     render({ scrollToBottom: false });
@@ -1339,6 +1383,34 @@
         ev.clientX <= rect.left + rect.width;
       if (!inside) dialog.close();
     });
+  }
+
+  function renderDiag() {
+    const list = document.querySelector('[data-br-diag-list]');
+    const buildEl = document.querySelector('[data-br-build]');
+    if (buildEl) buildEl.textContent = 'BUILD ' + BUILD;
+    if (!list) return;
+    const { gatewayUrl, syncKey } = gatewaySettings();
+    const info = root.BOARD_STORAGE ? root.BOARD_STORAGE.info() : { mode: 'local', lastErrorName: null };
+    const saveDest = info.mode === 'local' ? 'localStorage'
+      : info.mode === 'idb' ? 'IndexedDB（localStorage書込不可のため）'
+      : 'メモリ（読み取り専用）';
+    const rows = [
+      ['同期URL', gatewayUrl ? '設定あり' : '未設定'],
+      ['同期キー', syncKey && syncKey.length >= 32 ? '設定あり' : '未設定・不備'],
+      ['D1同期', providerIsD1() ? '有効' : '無効'],
+      ['直近の同期', lastSyncDiag
+        ? lastSyncDiag.result + ' / ' + lastSyncDiag.at.toLocaleString('ja-JP') + (lastSyncDiag.counts ? ' / ' + lastSyncDiag.counts : '')
+        : '未実施'],
+      ['保存先', saveDest],
+      ['直近の保存例外', info.lastErrorName || 'なし']
+    ];
+    list.innerHTML = rows.map(([k, v]) => {
+      const dt = document.createElement('dt'); dt.textContent = k;
+      const dd = document.createElement('dd'); dd.textContent = v;
+      const wrap = document.createElement('div'); wrap.append(dt, dd);
+      return wrap.outerHTML;
+    }).join('');
   }
 
   /* --- 初期化 --- */
@@ -1497,6 +1569,11 @@
       }
     });
     els.form.addEventListener('submit', (ev) => {
+      if (isReadOnlyStorage()) {
+        ev.preventDefault();
+        reportStorageError('保存先が使えないため読み取り専用です。下書きは保持されています。同期ボタンで再取得できます。');
+        return;
+      }
       ev.preventDefault();
       const body = els.text.value.trim();
       if (!body) return;
@@ -1557,6 +1634,11 @@
       els.createSubmit.disabled = !els.createTitle.value.trim();
     });
     els.createForm.addEventListener('submit', (ev) => {
+      if (isReadOnlyStorage()) {
+        ev.preventDefault();
+        reportStorageError('保存先が使えないため読み取り専用です。部屋の作成は保留されています。');
+        return;
+      }
       ev.preventDefault();
       const title = els.createTitle.value.trim();
       if (!title) return;
@@ -1712,7 +1794,7 @@
     });
 
     /* ヘルプ・同期 */
-    rootEl.querySelector('[data-br-help]').addEventListener('click', () => els.helpDialog.showModal());
+    rootEl.querySelector('[data-br-help]').addEventListener('click', () => { renderDiag(); els.helpDialog.showModal(); });
     rootEl.querySelector('[data-br-help-close]').addEventListener('click', () => els.helpDialog.close());
     els.sync.addEventListener('click', () => {
       if (storageErrorActive && els.syncBar && els.syncBar.hidden && lastStorageErrorMessage) {
@@ -1741,9 +1823,16 @@
     if (bridge && providerIsD1()) runSync();
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
+  function boot() {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+  }
+  if (root.BOARD_STORAGE && root.BOARD_STORAGE.ready) {
+    root.BOARD_STORAGE.ready.then(boot);
   } else {
-    init();
+    boot();
   }
 })(typeof window !== 'undefined' ? window : this);
