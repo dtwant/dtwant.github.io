@@ -13,6 +13,17 @@
 
   var STATE_KEY = 'dt_board_room_v1';
   var REV_KEY = 'dt_d1_sync_revision_board_room';
+  var META_KEY = 'dt_board_room_meta';
+  var writeSeq = 0;
+  var stateExtras = { hash: null, seq: 0 };
+  function fnv(str) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = (h * 0x01000193) >>> 0;
+    }
+    return ('0000000' + h.toString(16)).slice(-8);
+  }
   var MANAGED = [STATE_KEY, REV_KEY, 'dt_board_room_device_id', 'dt_d1_pre_cutover_backup_board_room'];
   var mem = new Map();
   var localOk = true;
@@ -35,12 +46,14 @@
     var n = parseInt(mem.get(REV_KEY) || '0', 10);
     return Number.isFinite(n) ? n : 0;
   }
-  function idbPut(key, value) {
+  function idbPut(key, value, extras) {
     if (!db) return Promise.resolve(false);
     var p = new Promise(function (resolve) {
       try {
         var tx = db.transaction('kv', 'readwrite');
-        tx.objectStore('kv').put({ key: key, value: value, rev: key === STATE_KEY ? currentRev() : null, at: Date.now() });
+        var row = { key: key, value: value, rev: key === STATE_KEY ? currentRev() : null, at: Date.now() };
+        if (key === STATE_KEY && extras) { row.hash = extras.hash; row.seq = extras.seq; }
+        tx.objectStore('kv').put(row);
         tx.oncomplete = function () { resolve(true); };
         tx.onerror = function () { noteError(tx.error); idbOk = false; resolve(false); };
         tx.onabort = function () { noteError(tx.error); idbOk = false; resolve(false); };
@@ -85,11 +98,21 @@
     setItem: function (key, value) {
       var v = String(value);
       mem.set(key, v);
+      if (key === STATE_KEY) {
+        /* 本文の書込成否に依らず、小さいメタ (rev/hash/連番) を先に残す。
+           起動時はこのメタと本文ハッシュの一致で「ローカル本文が最新か」を判定し、
+           同一 revision でも IDB 側の未同期分を旧本文で上書きしない。 */
+        writeSeq += 1;
+        stateExtras = { hash: fnv(v), seq: writeSeq };
+        try {
+          root.localStorage.setItem(META_KEY, JSON.stringify({ rev: currentRev(), hash: stateExtras.hash, seq: writeSeq }));
+        } catch (e) { noteError(e); }
+      }
       if (localOk) lsSet(key, v);
-      if (MANAGED.indexOf(key) >= 0) idbPut(key, v);
+      if (MANAGED.indexOf(key) >= 0) idbPut(key, v, key === STATE_KEY ? stateExtras : undefined);
       if (key === REV_KEY && mem.has(STATE_KEY)) {
         /* 状態行の rev を新しい revision に追随させる (復元判定の基準) */
-        idbPut(STATE_KEY, mem.get(STATE_KEY));
+        idbPut(STATE_KEY, mem.get(STATE_KEY), stateExtras);
       }
     },
     removeItem: function (key) {
@@ -126,8 +149,23 @@
       var localRev = currentRev();
       var idbRev = idbState && typeof idbState.rev === 'number' ? idbState.rev : -1;
       var localState = mem.get(STATE_KEY);
-      if (idbState && typeof idbState.value === 'string' &&
-          (localState == null || idbRev > localRev)) {
+      if (idbState && typeof idbState.seq === 'number') {
+        writeSeq = Math.max(writeSeq, idbState.seq);
+        stateExtras = { hash: idbState.hash || null, seq: idbState.seq };
+      }
+      var meta = null;
+      try { meta = JSON.parse(lsGet(META_KEY) || 'null'); } catch (e) { meta = null; }
+      var localHash = localState != null ? fnv(localState) : null;
+      var localConsistent = Boolean(meta && localHash !== null && meta.hash === localHash);
+      var metaSeq = meta && typeof meta.seq === 'number' ? meta.seq : -1;
+      var adoptIdb = false;
+      if (idbState && typeof idbState.value === 'string') {
+        if (localState == null) adoptIdb = true;
+        else if (idbState.hash && idbState.hash === localHash) adoptIdb = idbRev > localRev;
+        else if (!localConsistent) adoptIdb = true;      /* ローカル本文は部分書込・旧版の疑い */
+        else if (typeof idbState.seq === 'number' && idbState.seq > metaSeq) adoptIdb = true;
+      }
+      if (adoptIdb) {
         /* IDB の方が新しい: 復元する (localStorage へも書戻しを試みるが消さない) */
         mem.set(STATE_KEY, idbState.value);
         if (byKey[REV_KEY] && typeof byKey[REV_KEY].value === 'string') {
@@ -136,7 +174,7 @@
         if (localOk) { lsSet(STATE_KEY, idbState.value); if (mem.has(REV_KEY)) lsSet(REV_KEY, mem.get(REV_KEY)); }
       } else if (localState != null) {
         /* ローカルが正: 退避側を最新化しておく */
-        idbPut(STATE_KEY, localState);
+        idbPut(STATE_KEY, localState, stateExtras);
         if (mem.has(REV_KEY)) idbPut(REV_KEY, mem.get(REV_KEY));
       }
     }
