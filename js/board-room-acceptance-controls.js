@@ -1,11 +1,12 @@
-/* 検収専用コントロール（ラボ複製ページへの追加分）。
- * 停止・再開・割り込みは、本体レコードとは別の control レコードとして
- * ゲートウェイへ直接書く。本体 board-room.js の状態には触れない。
- * 同期キーは実行時に localStorage から読むだけで、ここには埋め込まない。 */
+// 検収版専用: 部屋ごとの停止/再開/割り込み + 接続状態・各席の状態表示。
+// 制御は control レコード (acceptance:control) に書く。本体 board-room には触れない。
 (function () {
-  'use strict';
-  var APP_KEY = 'board_room_acceptance';
+  var APP = 'board_room_acceptance';
+  var MAIN_KEY = 'localStorage:dt_board_room_acceptance_v1';
   var CONTROL_KEY = 'acceptance:control';
+  var STATE_KEY = 'dt_board_room_acceptance_v1';
+  var MAIN_ROOM = 'acceptance-room';
+  var NAMES = { kaneko: 'Kaneko', umi: 'うみ', codex: 'Codex', neon: 'Neon' };
 
   function settings() {
     return {
@@ -13,84 +14,130 @@
       key: localStorage.getItem('dt_sync_gateway_key') || ''
     };
   }
-
-  async function readControl() {
-    var s = settings();
-    var res = await fetch(s.url + '/v1/apps/' + APP_KEY + '/snapshot', {
-      headers: { 'X-DT-Sync-Key': s.key }
-    });
-    if (!res.ok) throw new Error('snapshot ' + res.status);
-    var data = await res.json();
-    var rec = (data.records || []).find(function (r) { return r.recordKey === CONTROL_KEY; });
-    return rec || null;
+  function currentRoomId() {
+    try {
+      var s = JSON.parse(localStorage.getItem(STATE_KEY) || 'null');
+      return (s && s.activeRoomId) || MAIN_ROOM;
+    } catch (e) { return MAIN_ROOM; }
   }
-
-  async function writeControl(mutator) {
-    var s = settings();
-    if (!s.url || s.key.length < 32) { alert('同期設定がありません'); return; }
-    var rec = await readControl();
-    var payload = rec ? rec.payload : { status: 'active', interruptSeq: 0 };
-    mutator(payload);
-    var res = await fetch(s.url + '/v1/apps/' + APP_KEY + '/changes', {
+  function localRoom(roomId) {
+    try {
+      var s = JSON.parse(localStorage.getItem(STATE_KEY) || 'null');
+      return ((s && s.rooms) || []).find(function (r) { return r.id === roomId; }) || null;
+    } catch (e) { return null; }
+  }
+  async function snapshot() {
+    var st = settings();
+    if (!st.url || !st.key) throw new Error('同期が未設定です');
+    var res = await fetch(st.url + '/v1/apps/' + APP + '/snapshot', {
+      headers: { 'X-DT-Sync-Key': st.key }
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }
+  async function writeControl(roomId, mutator) {
+    var st = settings();
+    var data = await snapshot();
+    var rec = (data.records || []).find(function (r) { return r.recordKey === CONTROL_KEY; });
+    var payload = rec ? JSON.parse(JSON.stringify(rec.payload)) : { status: 'stopped', interruptSeq: 0 };
+    if (roomId === MAIN_ROOM) {
+      mutator(payload);
+    } else {
+      payload.rooms = payload.rooms || {};
+      var entry = payload.rooms[roomId] || { status: 'stopped', interruptSeq: 0 };
+      mutator(entry);
+      payload.rooms[roomId] = entry;
+    }
+    var res = await fetch(st.url + '/v1/apps/' + APP + '/changes', {
       method: 'POST',
-      headers: { 'X-DT-Sync-Key': s.key, 'Content-Type': 'text/plain;charset=UTF-8' },
+      headers: { 'Content-Type': 'application/json', 'X-DT-Sync-Key': st.key },
       body: JSON.stringify({
-        deviceId: 'acceptance-page', clientVersion: 'acceptance-controls-v1',
-        changes: [{
-          recordKey: CONTROL_KEY, payload: payload,
-          expectedRevision: rec ? rec.revision : null,
-          updatedAt: new Date().toISOString(), deletedAt: null, source: 'unknown'
-        }]
+        deviceId: 'acceptance-controls', clientVersion: '1',
+        changes: [{ recordKey: CONTROL_KEY, payload: payload,
+                    expectedRevision: rec ? rec.revision : null,
+                    updatedAt: new Date().toISOString(), deletedAt: null, source: 'unknown' }]
       })
     });
-    if (!res.ok) throw new Error('changes ' + res.status);
-    refreshLabel();
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
   }
-
-  var label = null;
-  async function refreshLabel() {
-    if (!label) return;
+  function fmtTime(iso) {
+    if (!iso) return '—';
+    var d = new Date(iso);
+    if (isNaN(d)) return '—';
+    return d.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', hour12: false });
+  }
+  async function refresh(label) {
+    var roomId = currentRoomId();
+    var lines = [];
     try {
-      var rec = await readControl();
-      var p = rec ? rec.payload : { status: 'active', interruptSeq: 0 };
-      label.textContent = '検収制御: ' + (p.status === 'stopped' ? '停止中' : '稼働中') +
-        ' / 割り込み ' + (p.interruptSeq || 0) + ' 回';
-    } catch (_) {
-      label.textContent = '検収制御: 取得できません';
+      var data = await snapshot();
+      var main = (data.records || []).find(function (r) { return r.recordKey === MAIN_KEY; });
+      var ctrl = (data.records || []).find(function (r) { return r.recordKey === CONTROL_KEY; });
+      lines.push('接続: OK（最終通信 ' + fmtTime(main && main.updatedAt) + '）');
+      var entry = null;
+      if (ctrl) {
+        entry = roomId === MAIN_ROOM ? ctrl.payload
+          : ((ctrl.payload.rooms || {})[roomId] || null);
+      }
+      if (entry) {
+        lines.push('この部屋の制御: ' + (entry.status === 'active' ? '稼働中' : '停止中') +
+                   ' / 割込 ' + (entry.interruptSeq || 0) + ' 回');
+        if (entry.runtime) {
+          lines.push('試験システム: ' + entry.runtime.phase +
+                     (entry.runtime.note ? '（' + entry.runtime.note + '）' : '') +
+                     ' ' + fmtTime(entry.runtime.updatedAt));
+        }
+      } else {
+        lines.push('この部屋の制御: 未設定（停止扱い）');
+      }
+    } catch (e) {
+      lines.push('接続: できません（' + String(e).slice(0, 60) + '）');
     }
+    var room = localRoom(roomId);
+    if (room && room.messages && room.messages.length) {
+      var last = {};
+      room.messages.forEach(function (m) { last[m.actor] = m.at; });
+      var seats = Object.keys(NAMES).filter(function (a) { return last[a]; })
+        .map(function (a) { return NAMES[a] + ' 最終 ' + fmtTime(last[a]); });
+      if (seats.length) lines.push('各席: ' + seats.join(' / '));
+    } else {
+      lines.push('各席: この部屋にまだ投稿はありません');
+    }
+    label.textContent = lines.join(' ／ ');
   }
-
   function addButton(text, fn) {
     var b = document.createElement('button');
     b.type = 'button';
-    b.className = 'br-btn br-btn-small br-btn-compact';
+    b.className = 'br-btn';
     b.textContent = text;
     b.addEventListener('click', function () { fn().catch(function (e) { alert(String(e)); }); });
     return b;
   }
-
   function init() {
-    var actions = document.querySelector('.br-header-actions');
-    if (!actions) return;
-    label = document.createElement('span');
-    label.className = 'br-sync-label';
-    label.textContent = '検収制御: —';
-    actions.appendChild(addButton('停止', function () {
-      return writeControl(function (p) { p.status = 'stopped'; });
+    var head = document.querySelector('.br-head-actions') || document.querySelector('header') || document.body;
+    var box = document.createElement('div');
+    box.className = 'br-acceptance-controls';
+    box.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0;';
+    var label = document.createElement('span');
+    label.className = 'br-sync-state';
+    label.textContent = '検収制御: 読み込み中';
+    var roomId = function () { return currentRoomId(); };
+    box.appendChild(addButton('停止', function () {
+      return writeControl(roomId(), function (p) { p.status = 'stopped'; }).then(function () { refresh(label); });
     }));
-    actions.appendChild(addButton('再開', function () {
-      return writeControl(function (p) { p.status = 'active'; });
+    box.appendChild(addButton('再開', function () {
+      return writeControl(roomId(), function (p) { p.status = 'active'; }).then(function () { refresh(label); });
     }));
-    actions.appendChild(addButton('割り込み', function () {
-      return writeControl(function (p) { p.interruptSeq = (p.interruptSeq || 0) + 1; });
+    box.appendChild(addButton('割り込み', function () {
+      return writeControl(roomId(), function (p) { p.interruptSeq = (p.interruptSeq || 0) + 1; }).then(function () { refresh(label); });
     }));
-    actions.appendChild(label);
-    refreshLabel();
+    box.appendChild(addButton('状態更新', function () { return refresh(label); }));
+    box.appendChild(label);
+    head.appendChild(box);
+    refresh(label);
+    setInterval(function () { refresh(label); }, 20000);
   }
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-  } else {
-    init();
-  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
