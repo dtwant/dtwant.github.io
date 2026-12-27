@@ -114,9 +114,12 @@
     b.addEventListener('click', function () { fn().catch(function (e) { alert(String(e)); }); });
     return b;
   }
+  var box = null;
   function init() {
-    var head = document.querySelector('.br-head-actions') || document.querySelector('header') || document.body;
-    var box = document.createElement('div');
+    var head = document.querySelector('.br-header-actions');
+    if (!head) { setTimeout(init, 500); return; }
+    if (box && document.contains(box)) return;
+    box = document.createElement('div');
     box.className = 'br-acceptance-controls';
     box.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0;';
     var label = document.createElement('span');
@@ -136,7 +139,10 @@
     box.appendChild(label);
     head.appendChild(box);
     refresh(label);
-    setInterval(function () { refresh(label); }, 20000);
+    setInterval(function () {
+      if (!document.contains(box)) init();
+      else refresh(label);
+    }, 20000);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
