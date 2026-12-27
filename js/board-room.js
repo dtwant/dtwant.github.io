@@ -27,7 +27,7 @@
   const REVISION_KEY = 'dt_d1_sync_revision_board_room';
   const BACKUP_KEY = 'dt_d1_pre_cutover_backup_board_room';
   const GUIDE_KEY = 'dt_board_room_guide_dismissed';
-  const BUILD = '20261227-7';
+  const BUILD = '20261227-8';
   /* 保存 adapter (board-room-storage.js)。無い環境では従来どおり localStorage。 */
   const store = (root.BOARD_STORAGE && root.BOARD_STORAGE.facade) || root.localStorage;
   let lastSyncDiag = null;
@@ -1120,6 +1120,8 @@
     els.createMemo.value = '';
     const emptyRadio = els.createForm.querySelector('input[name="br-template"][value="empty"]');
     if (emptyRadio) emptyRadio.checked = true;
+    const aiBox = els.createForm.querySelector('[data-br-create-ai]');
+    if (aiBox) aiBox.checked = true;   /* AI自動参加は作成ごとに既定ONへ戻す */
     els.createSubmit.disabled = true;
   }
 
@@ -1154,7 +1156,7 @@
     render({ scrollToBottom: !scrollMemory.has(id + ':chat'), skipSaveScroll: true });
   }
 
-  function createRoom(title, memo, template) {
+  function createRoom(title, memo, template, aiAuto) {
     const now = new Date().toISOString();
     const id = 'room-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
     const boardPages = [];
@@ -1200,7 +1202,10 @@
       ],
       attachments: [],
       termLog: [],
-      browser: { url: '', note: '' }
+      browser: { url: '', note: '' },
+      ops: aiAuto
+        ? { enabled: true, active: true, epoch: 0, completed: [], lastOpId: '', heartbeat: null }
+        : { enabled: false, active: false, epoch: 0, completed: [], lastOpId: '', heartbeat: null }
     });
     const prevActiveRoomId = state.activeRoomId;
     state.rooms.unshift(room);
@@ -1645,7 +1650,8 @@
       const template = (els.createForm.querySelector('input[name="br-template"]:checked') || {}).value || 'empty';
       const prevRoomId = activeRoom().id;
       saveVisibleScroll(prevRoomId);
-      const created = createRoom(title, els.createMemo.value.trim(), template);
+      const aiBox = els.createForm.querySelector('[data-br-create-ai]');
+      const created = createRoom(title, els.createMemo.value.trim(), template, !aiBox || aiBox.checked);
       if (!created) {
         reportStorageError('保存領域に書き込めなかったため新しい部屋を作成できませんでした。入力内容はそのまま残っています。', { inDrawer: true });
         return;
