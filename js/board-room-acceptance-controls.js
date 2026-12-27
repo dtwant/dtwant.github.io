@@ -74,7 +74,8 @@
       var data = await snapshot();
       var main = (data.records || []).find(function (r) { return r.recordKey === MAIN_KEY; });
       var ctrl = (data.records || []).find(function (r) { return r.recordKey === CONTROL_KEY; });
-      lines.push('接続: OK（最終通信 ' + fmtTime(main && main.updatedAt) + '）');
+      lines.push('PWA同期: 成功 ' + fmtTime(new Date().toISOString()) +
+                 '（記録の最終更新 ' + fmtTime(main && main.updatedAt) + '）');
       var entry = null;
       if (ctrl) {
         entry = roomId === MAIN_ROOM ? ctrl.payload
@@ -84,15 +85,21 @@
         lines.push('この部屋の制御: ' + (entry.status === 'active' ? '稼働中' : '停止中') +
                    ' / 割込 ' + (entry.interruptSeq || 0) + ' 回');
         if (entry.runtime) {
-          lines.push('試験システム: ' + entry.runtime.phase +
-                     (entry.runtime.note ? '（' + entry.runtime.note + '）' : '') +
-                     ' ' + fmtTime(entry.runtime.updatedAt));
+          var age = (Date.now() - new Date(entry.runtime.updatedAt).getTime()) / 1000;
+          if (age <= 90) {
+            lines.push('AI監視: 稼働中（' + entry.runtime.phase + ' / 最終確認 ' +
+                       fmtTime(entry.runtime.updatedAt) + '）');
+          } else {
+            lines.push('AI監視: 応答なし（未接続）・最終確認 ' + fmtTime(entry.runtime.updatedAt));
+          }
+        } else {
+          lines.push('AI監視: 報告なし（対象外または未起動）');
         }
       } else {
         lines.push('この部屋の制御: 未設定（停止扱い）');
       }
     } catch (e) {
-      lines.push('接続: できません（' + String(e).slice(0, 60) + '）');
+      lines.push('PWA同期: 失敗（' + String(e).slice(0, 60) + '）');
     }
     var room = localRoom(roomId);
     if (room && room.messages && room.messages.length) {
