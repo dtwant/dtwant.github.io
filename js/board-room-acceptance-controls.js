@@ -37,29 +37,47 @@
   }
   async function writeControl(roomId, mutator) {
     var st = settings();
-    var data = await snapshot();
-    var rec = (data.records || []).find(function (r) { return r.recordKey === CONTROL_KEY; });
-    var payload = rec ? JSON.parse(JSON.stringify(rec.payload)) : { status: 'stopped', interruptSeq: 0 };
-    if (roomId === MAIN_ROOM) {
-      mutator(payload);
-    } else {
-      payload.rooms = payload.rooms || {};
-      var entry = payload.rooms[roomId] || { status: 'stopped', interruptSeq: 0 };
+    for (var attempt = 1; attempt <= 2; attempt++) {
+      var data = await snapshot();
+      var rec = (data.records || []).find(function (r) { return r.recordKey === CONTROL_KEY; });
+      var payload = rec ? JSON.parse(JSON.stringify(rec.payload)) : { status: 'stopped', interruptSeq: 0 };
+      var entry;
+      if (roomId === MAIN_ROOM) {
+        entry = payload;
+      } else {
+        payload.rooms = payload.rooms || {};
+        entry = payload.rooms[roomId] || { status: 'stopped', interruptSeq: 0 };
+        payload.rooms[roomId] = entry;
+      }
       mutator(entry);
-      payload.rooms[roomId] = entry;
+      entry.id = crypto.randomUUID();
+      var res = await fetch(st.url + '/v1/apps/' + APP + '/changes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-DT-Sync-Key': st.key },
+        body: JSON.stringify({
+          deviceId: 'acceptance-controls', clientVersion: '1',
+          changes: [{ recordKey: CONTROL_KEY, payload: payload,
+                      expectedRevision: rec ? rec.revision : null,
+                      updatedAt: new Date().toISOString(), deletedAt: null, source: 'unknown' }]
+        })
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      var out = await res.json();
+      var r0 = out && out.results && out.results[0];
+      if (r0 && r0.status === 'conflict') {
+        if (attempt === 2) throw new Error('制御の書き込みが競合しました');
+        continue;
+      }
+      return out;
     }
-    var res = await fetch(st.url + '/v1/apps/' + APP + '/changes', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-DT-Sync-Key': st.key },
-      body: JSON.stringify({
-        deviceId: 'acceptance-controls', clientVersion: '1',
-        changes: [{ recordKey: CONTROL_KEY, payload: payload,
-                    expectedRevision: rec ? rec.revision : null,
-                    updatedAt: new Date().toISOString(), deletedAt: null, source: 'unknown' }]
-      })
-    });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    return res.json();
+  }
+  function controlView(c, h, now) {
+    now = (now === undefined) ? Date.now() : now;
+    var age = now - Date.parse(h && h.at);
+    if (!Number.isFinite(age) || age < -5000 || age > 90000) return '監視未確認';
+    if (!c || !c.id || h.ack !== c.id) return '指示反映待ち';
+    return ({ paused: '停止中', running: '議論中', idle: '待機中',
+              error: '要確認', done: '完了', cancelled: '中断済み' })[h.phase] || '状態不明';
   }
   function fmtTime(iso) {
     if (!iso) return '—';
@@ -81,25 +99,10 @@
         entry = roomId === MAIN_ROOM ? ctrl.payload
           : ((ctrl.payload.rooms || {})[roomId] || null);
       }
-      if (entry) {
-        lines.push('この部屋の制御: ' + (entry.status === 'active' ? '稼働中' : '停止中') +
-                   ' / 割込 ' + (entry.interruptSeq || 0) + ' 回');
-        if (entry.runtime) {
-          var age = (Date.now() - new Date(entry.runtime.updatedAt).getTime()) / 1000;
-          if (age <= 90) {
-            lines.push('AI監視: 稼働中（' + entry.runtime.phase + ' / 最終確認 ' +
-                       fmtTime(entry.runtime.updatedAt) + '）');
-          } else {
-            lines.push('AI監視: 応答なし（未接続）・最終確認 ' + fmtTime(entry.runtime.updatedAt));
-          }
-        } else {
-          lines.push('AI監視: 報告なし（対象外または未起動）');
-        }
-      } else {
-        lines.push('この部屋の制御: 未設定（停止扱い）');
-      }
+      lines.push('AI監視: ' + controlView(entry, entry && entry.heartbeat));
     } catch (e) {
       lines.push('PWA同期: 失敗（' + String(e).slice(0, 60) + '）');
+      lines.push('AI監視: ' + controlView(null, undefined));
     }
     var room = localRoom(roomId);
     if (room && room.messages && room.messages.length) {
@@ -134,13 +137,13 @@
     label.textContent = '検収制御: 読み込み中';
     var roomId = function () { return currentRoomId(); };
     box.appendChild(addButton('停止', function () {
-      return writeControl(roomId(), function (p) { p.status = 'stopped'; }).then(function () { refresh(label); });
+      return writeControl(roomId(), function (p) { p.status = 'stopped'; p.action = 'none'; }).then(function () { refresh(label); });
     }));
     box.appendChild(addButton('再開', function () {
-      return writeControl(roomId(), function (p) { p.status = 'active'; }).then(function () { refresh(label); });
+      return writeControl(roomId(), function (p) { p.status = 'active'; p.action = 'none'; }).then(function () { refresh(label); });
     }));
     box.appendChild(addButton('割り込み', function () {
-      return writeControl(roomId(), function (p) { p.interruptSeq = (p.interruptSeq || 0) + 1; }).then(function () { refresh(label); });
+      return writeControl(roomId(), function (p) { p.action = 'interrupt'; p.interruptSeq = (p.interruptSeq || 0) + 1; }).then(function () { refresh(label); });
     }));
     box.appendChild(addButton('状態更新', function () { return refresh(label); }));
     box.appendChild(label);
