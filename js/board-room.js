@@ -27,7 +27,7 @@
   const REVISION_KEY = 'dt_d1_sync_revision_board_room';
   const BACKUP_KEY = 'dt_d1_pre_cutover_backup_board_room';
   const GUIDE_KEY = 'dt_board_room_guide_dismissed';
-  const BUILD = '20261227-6';
+  const BUILD = '20261227-7';
   /* 保存 adapter (board-room-storage.js)。無い環境では従来どおり localStorage。 */
   const store = (root.BOARD_STORAGE && root.BOARD_STORAGE.facade) || root.localStorage;
   let lastSyncDiag = null;

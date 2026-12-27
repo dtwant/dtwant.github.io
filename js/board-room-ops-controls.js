@@ -1,11 +1,18 @@
 /* 運用室の制御 (board_room): 部屋の ops を同じレコードへ CAS で書く。
-   操作ごとに id を更新し、監視の heartbeat.ack と突き合わせて状態を表示する。 */
+   状態の読み取りは本体と同じ BOARD_STORAGE.facade 経由 (localStorage が
+   書けない端末でも、IDB/メモリ上の最新状態で部屋判定する)。
+   操作ごとに id を更新し、監視の heartbeat.ack と突き合わせて状態を表示する。
+   表示中は記録の updatedAt 変化を検知して1手ずつ取り込み、
+   visibilitychange / pageshow / online でも即取得する (多重実行は防ぐ)。 */
 (function () {
   'use strict';
   var APP = 'board_room';
   var MAIN_KEY = 'localStorage:dt_board_room_v1';
   var STORAGE_KEY = 'dt_board_room_v1';
 
+  function store() {
+    return (window.BOARD_STORAGE && window.BOARD_STORAGE.facade) || window.localStorage;
+  }
   function settings() {
     return {
       url: (localStorage.getItem('dt_sync_gateway_url') || '').replace(/\/+$/, ''),
@@ -14,7 +21,7 @@
   }
   function currentRoom() {
     try {
-      var st = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+      var st = JSON.parse(store().getItem(STORAGE_KEY) || 'null');
       if (!st || !Array.isArray(st.rooms)) return null;
       return st.rooms.find(function (r) { return r.id === st.activeRoomId; }) || null;
     } catch (e) { return null; }
@@ -84,6 +91,15 @@
     statusEl = document.createElement('div');
     statusEl.className = 'br-ctl-status';
     statusEl.textContent = 'AI監視: 読み込み中';
+    var toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'br-btn br-ctl-toggle';
+    toggle.textContent = '操作';
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.addEventListener('click', function () {
+      var open = bar.classList.toggle('expanded');
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
     var btns = document.createElement('div');
     btns.className = 'br-ctl-btns';
     function addButton(text, fn) {
@@ -128,6 +144,7 @@
     dialogEl.appendChild(detailEl);
     dialogEl.appendChild(close);
     bar.appendChild(statusEl);
+    bar.appendChild(toggle);
     bar.appendChild(btns);
     bar.appendChild(dialogEl);
     header.appendChild(bar);
@@ -138,15 +155,33 @@
       var id = (currentRoom() || {}).id || null;
       if (id !== lastRoomId) { lastRoomId = id; refresh(); }
     }, 1000);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') refresh();
+    });
+    window.addEventListener('pageshow', function () { refresh(); });
+    window.addEventListener('online', function () { refresh(); });
   }
   var fastTimer = null, lastSeenUpdatedAt = null;
+  var lastSyncClickAt = 0;
+  function requestAppSync() {
+    var now = Date.now();
+    if (now - lastSyncClickAt < 4000) return false;   /* 同期の多重実行を防ぐ */
+    var label = document.querySelector('[data-br-sync-label]');
+    if (label && /同期中/.test(label.textContent || '')) return false;
+    var syncBtn = document.querySelector('[data-br-sync]');
+    if (!syncBtn) return false;
+    lastSyncClickAt = now;
+    syncBtn.click();
+    return true;
+  }
   function fastPoll(running, updatedAt) {
     if (updatedAt) {
       if (lastSeenUpdatedAt && updatedAt !== lastSeenUpdatedAt) {
-        var syncBtn = document.querySelector('[data-br-sync]');
-        if (syncBtn) syncBtn.click();
+        /* 取り込み要求が受け付けられた時だけ既読に進める (取りこぼし防止) */
+        if (requestAppSync()) lastSeenUpdatedAt = updatedAt;
+      } else {
+        lastSeenUpdatedAt = updatedAt;
       }
-      lastSeenUpdatedAt = updatedAt;
     }
     if (running && !fastTimer) {
       fastTimer = setInterval(refresh, 2500);
@@ -154,43 +189,61 @@
       clearInterval(fastTimer); fastTimer = null;
     }
   }
+  var refreshing = false;
   async function refresh() {
-    if (!bar) return;
-    var room = currentRoom();
-    if (!room || !room.ops || !room.ops.enabled) { bar.style.display = 'none'; return; }
-    bar.style.display = '';
-    var detail = [];
+    if (!bar || refreshing) return;
+    refreshing = true;
     try {
-      var data = await snapshot();
-      var rec = (data.records || []).find(function (r) { return r.recordKey === MAIN_KEY; });
-      var rroom = rec && rec.payload.rooms.find(function (r) { return r.id === room.id; });
-      var ops = (rroom && rroom.ops) || room.ops;
-      var view = controlView(ops.lastOpId ? { id: ops.lastOpId } : null, ops.heartbeat);
-      var seatNames = { umi: 'うみ', codex: 'Codex', neon: 'Neon' };
-      if (view === '議論中' && ops.heartbeat && ops.heartbeat.seat) {
-        view = '議論中（' + (seatNames[ops.heartbeat.seat] || ops.heartbeat.seat) + '）';
+      var room = currentRoom();
+      if (!room || !room.ops || !room.ops.enabled) { bar.style.display = 'none'; return; }
+      bar.style.display = '';
+      var detail = [];
+      try {
+        var data = await snapshot();
+        var rec = (data.records || []).find(function (r) { return r.recordKey === MAIN_KEY; });
+        var rroom = rec && rec.payload.rooms.find(function (r) { return r.id === room.id; });
+        var ops = (rroom && rroom.ops) || room.ops;
+        var view = controlView(ops.lastOpId ? { id: ops.lastOpId } : null, ops.heartbeat);
+        var seatNames = { umi: 'うみ', codex: 'Codex', neon: 'Neon' };
+        if (view === '議論中' && ops.heartbeat && ops.heartbeat.seat) {
+          view = '議論中（' + (seatNames[ops.heartbeat.seat] || ops.heartbeat.seat) + '）';
+        }
+        statusEl.textContent = 'AI監視: ' + view;
+        fastPoll(!!(ops.heartbeat && ops.heartbeat.phase === 'running'), rec && rec.updatedAt);
+        /* 記録より表示が遅れていたら取り込み直す (自己回復) */
+        if (rroom && room && Array.isArray(room.messages) &&
+            rroom.messages.length > room.messages.length) {
+          requestAppSync();
+        }
+        detail.push('PWA同期: 成功 ' + fmtTime(new Date().toISOString()));
+        detail.push('記録の最終更新: ' + fmtTime(rec && rec.updatedAt));
+        detail.push('AI監視: ' + view);
+        detail.push('監視の最終確認: ' + fmtTime(ops.heartbeat && ops.heartbeat.at));
+        var last = {};
+        (rroom ? rroom.messages : room.messages || []).forEach(function (m) { last[m.actor] = m.at; });
+        var names = { kaneko: 'Kaneko', umi: 'うみ', codex: 'Codex', neon: 'Neon', system: 'システム' };
+        Object.keys(last).forEach(function (a) {
+          detail.push((names[a] || a) + ' の最終投稿: ' + fmtTime(last[a]));
+        });
+        if (!Object.keys(last).length) detail.push('各席: この部屋にまだ投稿はありません');
+      } catch (e) {
+        fastPoll(false, null);
+        statusEl.textContent = 'AI監視: ' + controlView(null, undefined);
+        detail.push('PWA同期: 失敗');
+        detail.push('AI監視: ' + controlView(null, undefined));
       }
-      statusEl.textContent = 'AI監視: ' + view;
-      fastPoll(!!(ops.heartbeat && ops.heartbeat.phase === 'running'), rec && rec.updatedAt);
-      detail.push('PWA同期: 成功 ' + fmtTime(new Date().toISOString()));
-      detail.push('記録の最終更新: ' + fmtTime(rec && rec.updatedAt));
-      detail.push('AI監視: ' + view);
-      detail.push('監視の最終確認: ' + fmtTime(ops.heartbeat && ops.heartbeat.at));
-      var last = {};
-      (rroom ? rroom.messages : room.messages || []).forEach(function (m) { last[m.actor] = m.at; });
-      var names = { kaneko: 'Kaneko', umi: 'うみ', codex: 'Codex', neon: 'Neon', system: 'システム' };
-      Object.keys(last).forEach(function (a) {
-        detail.push((names[a] || a) + ' の最終投稿: ' + fmtTime(last[a]));
-      });
-      if (!Object.keys(last).length) detail.push('各席: この部屋にまだ投稿はありません');
-    } catch (e) {
-      fastPoll(false, null);
-      statusEl.textContent = 'AI監視: ' + controlView(null, undefined);
-      detail.push('PWA同期: 失敗');
-      detail.push('AI監視: ' + controlView(null, undefined));
+      if (detailEl) detailEl.textContent = detail.join('\n');
+    } finally {
+      refreshing = false;
     }
-    if (detailEl) detailEl.textContent = detail.join('\n');
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', buildBar);
-  else buildBar();
+  function boot() {
+    if (window.BOARD_STORAGE && window.BOARD_STORAGE.ready) {
+      window.BOARD_STORAGE.ready.then(buildBar);
+    } else {
+      buildBar();
+    }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
 })();
