@@ -221,6 +221,27 @@
   }
 
   /* --- 状態の正規化とマージ（現行 normalizeRoom と100%互換） --- */
+  function normalizeOps(o) {
+    if (!isObject(o)) return null;
+    const completed = Array.isArray(o.completed)
+      ? [...new Set(o.completed.filter((x) => typeof x === 'string'))]
+      : [];
+    const hb = isObject(o.heartbeat)
+      ? {
+          at: typeof o.heartbeat.at === 'string' ? o.heartbeat.at : null,
+          ack: typeof o.heartbeat.ack === 'string' ? o.heartbeat.ack : null,
+          phase: typeof o.heartbeat.phase === 'string' ? o.heartbeat.phase : ''
+        }
+      : null;
+    return {
+      enabled: o.enabled === true,
+      active: o.active === true,
+      epoch: Number.isInteger(o.epoch) && o.epoch >= 0 ? o.epoch : 0,
+      completed,
+      lastOpId: typeof o.lastOpId === 'string' ? o.lastOpId : '',
+      heartbeat: hb
+    };
+  }
   function normalizeRoom(r) {
     if (!isObject(r) || typeof r.id !== 'string') return null;
     const msgs = Array.isArray(r.messages)
@@ -278,7 +299,8 @@
         : [],
       browser: isObject(r.browser)
         ? { url: String(r.browser.url || ''), note: String(r.browser.note || '') }
-        : { url: '', note: '' }
+        : { url: '', note: '' },
+      ops: normalizeOps(r.ops)
     };
   }
 
@@ -599,7 +621,10 @@
     const pageMap = new Map();
     for (const p of [...local.boardPages, ...remote.boardPages]) {
       const cur = pageMap.get(p.pageNo);
-      if (!cur || p.revision >= cur.revision) pageMap.set(p.pageNo, p);
+      if (cur && p.revision === cur.revision && p.body !== cur.body) {
+        throw new Error('BOARD_CONFLICT');
+      }
+      if (!cur || p.revision > cur.revision) pageMap.set(p.pageNo, p);
     }
     const attSeen = new Set();
     const attachments = [];
@@ -609,12 +634,35 @@
       attSeen.add(ak);
       attachments.push(a);
     }
+    let ops = null;
+    if (local.ops || remote.ops) {
+      if (!local.ops) ops = remote.ops;
+      else if (!remote.ops) ops = local.ops;
+      else {
+        let control = local.ops;
+        if (remote.ops.epoch > local.ops.epoch) control = remote.ops;
+        else if (remote.ops.epoch === local.ops.epoch) {
+          const lt = local.ops.heartbeat ? Date.parse(local.ops.heartbeat.at) : NaN;
+          const rt = remote.ops.heartbeat ? Date.parse(remote.ops.heartbeat.at) : NaN;
+          if (Number.isFinite(rt) && (!Number.isFinite(lt) || rt > lt)) control = remote.ops;
+        }
+        ops = {
+          enabled: local.ops.enabled || remote.ops.enabled,
+          active: control.active,
+          epoch: Math.max(local.ops.epoch, remote.ops.epoch),
+          completed: [...new Set([...local.ops.completed, ...remote.ops.completed])],
+          lastOpId: control.lastOpId,
+          heartbeat: control.heartbeat
+        };
+      }
+    }
     return {
       ...newer,
       messages,
       boardPages: [...pageMap.values()].sort((a, b) => a.pageNo - b.pageNo),
       attachments,
-      termLog: newer.termLog.length ? newer.termLog : local.termLog
+      termLog: newer.termLog.length ? newer.termLog : local.termLog,
+      ops
     };
   }
 
@@ -1180,9 +1228,22 @@
       gatewayUrl,
       syncKey,
       createClient: root.DTSyncGatewayClient.createLive,
-      merge: mergeStates,
+      merge: (localValue, remoteValue) => {
+        try {
+          return mergeStates(localValue, remoteValue);
+        } catch (e) {
+          if (e && e.message === 'BOARD_CONFLICT') root.__brBoardConflictAt = Date.now();
+          throw e;
+        }
+      },
       preparePayload: (value) => value,
       onStatus: ({ kind, detail }) => {
+        if (kind === 'error' && root.__brBoardConflictAt &&
+            Date.now() - root.__brBoardConflictAt < 15000) {
+          setSync('conflict', '黒板の競合',
+            '同じ版で本文が異なるため同期を停止しました。両方の原本は保持されています');
+          return;
+        }
         const label = STATUS_LABELS[kind] || kind;
         const note = kind === 'error' || kind === 'conflict' ? String(detail || '') : '';
         setSync(kind, label, note);
@@ -1255,7 +1316,11 @@
     } else if (result.reason === 'local_changed') {
       setSync('dirty', STATUS_LABELS.dirty, '同期中のローカル変更を保持しました。もう一度同期を押すと反映されます。');
     } else {
-      setSync('error', STATUS_LABELS.error, '同期に失敗しました（' + (result.reason || 'network') + '）。データはこの端末に残っています。');
+      if (root.__brBoardConflictAt && Date.now() - root.__brBoardConflictAt < 15000) {
+        setSync('conflict', '黒板の競合', '同じ版で本文が異なるため同期を停止しました。両方の原本は保持されています');
+      } else {
+        setSync('error', STATUS_LABELS.error, '同期に失敗しました（' + (result.reason || 'network') + '）。データはこの端末に残っています。');
+      }
     }
     render({ scrollToBottom: false });
   }
